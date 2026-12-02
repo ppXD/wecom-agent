@@ -218,6 +218,87 @@ def init_plugin(plugin_type: str, out_dir: str, name: Optional[str] = None) -> D
         )
         created = [str(dest / "mcp.json"), str(rules_dir / f"{pkg_name}.mdc")]
 
+    elif plugin_type == "codex":
+        cfg_toml = dest / "config.toml"
+        cfg_toml.write_text(
+            '# BEGIN wecom-agent\n[mcp_servers.wecom-agent]\ncommand = "wecom-agent"\nargs = ["mcp"]\n# END wecom-agent\n',
+            encoding="utf-8",
+        )
+        skill_dir = dest / "skills" / pkg_name
+        skill_dir.mkdir(parents=True, exist_ok=True)
+        if SKILL_SRC.is_file():
+            shutil.copy2(SKILL_SRC, skill_dir / "SKILL.md")
+        created = [str(cfg_toml), str(skill_dir / "SKILL.md")]
+
+    elif plugin_type == "gemini_cli":
+        settings_json = dest / "settings.json"
+        settings_json.write_text(
+            json.dumps({"mcpServers": {"wecom-agent": {"command": "wecom-agent", "args": ["mcp"]}}}, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        skill_dir = dest / "skills" / pkg_name
+        skill_dir.mkdir(parents=True, exist_ok=True)
+        if SKILL_SRC.is_file():
+            shutil.copy2(SKILL_SRC, skill_dir / "SKILL.md")
+        created = [str(settings_json), str(skill_dir / "SKILL.md")]
+
+    elif plugin_type == "windsurf":
+        cfg = dest / "mcp_config.json"
+        cfg.write_text(
+            json.dumps({"mcpServers": {"wecom-agent": {"command": "wecom-agent", "args": ["mcp"]}}}, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        skill_dir = dest / "skills" / pkg_name
+        skill_dir.mkdir(parents=True, exist_ok=True)
+        if SKILL_SRC.is_file():
+            shutil.copy2(SKILL_SRC, skill_dir / "SKILL.md")
+        created = [str(cfg), str(skill_dir / "SKILL.md")]
+
+    elif plugin_type == "opencode":
+        cfg = dest / "opencode.json"
+        cfg.write_text(
+            json.dumps(
+                {
+                    "$schema": "https://opencode.ai/config.json",
+                    "mcp": {"wecom-agent": {"type": "local", "command": ["wecom-agent", "mcp"], "enabled": True}},
+                },
+                ensure_ascii=False,
+                indent=2,
+            ) + "\n",
+            encoding="utf-8",
+        )
+        skill_dir = dest / "skills" / pkg_name
+        skill_dir.mkdir(parents=True, exist_ok=True)
+        if SKILL_SRC.is_file():
+            shutil.copy2(SKILL_SRC, skill_dir / "SKILL.md")
+        created = [str(cfg), str(skill_dir / "SKILL.md")]
+
+    elif plugin_type == "vscode_copilot":
+        vs_dir = dest / ".vscode"
+        vs_dir.mkdir(parents=True, exist_ok=True)
+        cfg = vs_dir / "mcp.json"
+        cfg.write_text(
+            json.dumps(
+                {"servers": {"wecom-agent": {"type": "stdio", "command": "wecom-agent", "args": ["mcp"]}}},
+                ensure_ascii=False,
+                indent=2,
+            ) + "\n",
+            encoding="utf-8",
+        )
+        created = [str(cfg)]
+
+    elif plugin_type == "zed":
+        cfg = dest / "settings.json"
+        cfg.write_text(
+            json.dumps(
+                {"context_servers": {"wecom-agent": {"command": {"path": "wecom-agent", "args": ["mcp"], "env": {}}}}},
+                ensure_ascii=False,
+                indent=2,
+            ) + "\n",
+            encoding="utf-8",
+        )
+        created = [str(cfg)]
+
     elif plugin_type == "custom_bot":
         bot_py = dest / "bot.py"
         bot_py.write_text(
@@ -269,6 +350,8 @@ def init_plugin(plugin_type: str, out_dir: str, name: Optional[str] = None) -> D
         created = [str(adapter_py)]
 
     else:
-        raise ValueError(f"Unsupported plugin_type '{plugin_type}'. Choose: antigravity, claude_code, cursor, custom_bot, custom_adapter.")
+        raise ValueError(
+            f"Unsupported plugin_type '{plugin_type}'. Choose: antigravity, claude_code, cursor, codex, gemini_cli, windsurf, opencode, vscode_copilot, zed, custom_bot, custom_adapter."
+        )
 
     return {"plugin_type": plugin_type, "out_dir": str(dest), "created_files": created}

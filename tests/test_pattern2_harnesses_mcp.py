@@ -1,4 +1,4 @@
-"""Pattern 2 Rigorous Tests: All 10 Harnesses Idempotency/Rollback & Real Subprocess MCP + Daemon Proxy."""
+"""Pattern 2 Rigorous Tests: All 13 Harnesses Idempotency/Rollback & Real Subprocess MCP + Daemon Proxy."""
 
 from __future__ import annotations
 
@@ -40,9 +40,9 @@ def _mcp_rpc(proc: subprocess.Popen, payload: dict) -> dict:
 
 
 class TestPattern2HarnessesAndMCP(unittest.TestCase):
-    def test_all_10_harnesses_idempotent_setup_backup_doctor_uninstall(self) -> None:
+    def test_all_13_harnesses_idempotent_setup_backup_doctor_uninstall(self) -> None:
         all_clients = list(get_harness_registry().keys())
-        self.assertEqual(len(all_clients), 10)
+        self.assertEqual(len(all_clients), 13)
 
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -55,6 +55,10 @@ class TestPattern2HarnessesAndMCP(unittest.TestCase):
                     spec.mcp_config.write_text('model = "gpt-5"\n[mcp_servers.existing]\ncommand = "echo"\n', encoding="utf-8")
                 elif spec.config_format == "json_opencode":
                     spec.mcp_config.write_text(json.dumps({"mcp": {"existing": {"type": "local", "command": ["echo"]}}}), encoding="utf-8")
+                elif spec.config_format == "json_vscode_servers":
+                    spec.mcp_config.write_text(json.dumps({"servers": {"existing": {"type": "stdio", "command": "echo"}}}), encoding="utf-8")
+                elif spec.config_format == "json_zed":
+                    spec.mcp_config.write_text(json.dumps({"context_servers": {"existing": {"command": {"path": "echo", "args": [], "env": {}}}}}), encoding="utf-8")
                 else:
                     spec.mcp_config.write_text(json.dumps({"mcpServers": {"existing": {"command": "echo"}}}), encoding="utf-8")
 
@@ -67,14 +71,22 @@ class TestPattern2HarnessesAndMCP(unittest.TestCase):
             self.assertEqual(codex_text.count("[mcp_servers.wecom-agent]"), 1)
             self.assertIn("[mcp_servers.existing]", codex_text)
 
-            # Doctor must report ALL 10 clients aligned
+            # VS Code Copilot & Zed schemas must use their native top-level keys
+            vsc_data = json.loads(reg["vscode_copilot"].mcp_config.read_text(encoding="utf-8"))
+            self.assertIn("wecom-agent", vsc_data["servers"])
+            self.assertEqual(vsc_data["servers"]["wecom-agent"]["type"], "stdio")
+            zed_data = json.loads(reg["zed"].mcp_config.read_text(encoding="utf-8"))
+            self.assertIn("wecom-agent", zed_data["context_servers"])
+            self.assertIn("path", zed_data["context_servers"]["wecom-agent"]["command"])
+
+            # Doctor must report ALL 13 clients aligned
             doc = run_doctor(client_filter=all_clients, daemon_url="http://127.0.0.1:1", home_override=home)
             for r in doc["registrations"]:
                 self.assertEqual(r["state"], "aligned", f"Harness {r['client']} not aligned: {r}")
 
-            # Uninstall ALL 10 cleanly and verify unrelated configs survive untouched
+            # Uninstall ALL 13 cleanly and verify unrelated configs survive untouched
             un = uninstall_harnesses(all_clients, dry_run=False, home_override=home)
-            self.assertEqual(len(un["clients"]), 10)
+            self.assertEqual(len(un["clients"]), 13)
             for cid, spec in reg.items():
                 raw = spec.mcp_config.read_text(encoding="utf-8")
                 self.assertNotIn("wecom-agent", raw, f"wecom-agent leftover in {cid}")

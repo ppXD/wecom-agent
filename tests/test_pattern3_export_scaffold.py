@@ -97,13 +97,36 @@ class TestPattern3ExportAndScaffold(unittest.TestCase):
             self.assertIn("wecom-agent", json.loads((root / "cur-plug" / "mcp.json").read_text())["mcpServers"])
             self.assertTrue((root / "cur-plug" / ".cursor" / "rules" / "dev-wecom.mdc").is_file())
 
-            # 4. Custom bot: verify valid Python AST
+            # 4. Codex, Gemini CLI, Windsurf, OpenCode, VS Code Copilot, Zed scaffolds
+            init_plugin("codex", str(root / "codex-plug"), name="codex-wecom")
+            self.assertIn("[mcp_servers.wecom-agent]", (root / "codex-plug" / "config.toml").read_text(encoding="utf-8"))
+            self.assertTrue((root / "codex-plug" / "skills" / "codex-wecom" / "SKILL.md").is_file())
+
+            init_plugin("gemini_cli", str(root / "gem-plug"), name="gem-wecom")
+            self.assertIn("wecom-agent", json.loads((root / "gem-plug" / "settings.json").read_text())["mcpServers"])
+            self.assertTrue((root / "gem-plug" / "skills" / "gem-wecom" / "SKILL.md").is_file())
+
+            init_plugin("windsurf", str(root / "ws-plug"), name="ws-wecom")
+            self.assertIn("wecom-agent", json.loads((root / "ws-plug" / "mcp_config.json").read_text())["mcpServers"])
+            self.assertTrue((root / "ws-plug" / "skills" / "ws-wecom" / "SKILL.md").is_file())
+
+            init_plugin("opencode", str(root / "oc-plug"), name="oc-wecom")
+            self.assertIn("wecom-agent", json.loads((root / "oc-plug" / "opencode.json").read_text())["mcp"])
+            self.assertTrue((root / "oc-plug" / "skills" / "oc-wecom" / "SKILL.md").is_file())
+
+            init_plugin("vscode_copilot", str(root / "vsc-plug"))
+            self.assertIn("wecom-agent", json.loads((root / "vsc-plug" / ".vscode" / "mcp.json").read_text())["servers"])
+
+            init_plugin("zed", str(root / "zed-plug"))
+            self.assertIn("wecom-agent", json.loads((root / "zed-plug" / "settings.json").read_text())["context_servers"])
+
+            # 5. Custom bot: verify valid Python AST
             init_plugin("custom_bot", str(root / "my-bot"))
             bot_src = (root / "my-bot" / "bot.py").read_text(encoding="utf-8")
             ast.parse(bot_src)
             self.assertIn("WeComAgent", bot_src)
 
-            # 5. Custom adapter: actually EXECUTE it as a subprocess (works even without `pip install -e .`)!
+            # 6. Custom adapter: actually EXECUTE it as a subprocess (works even without `pip install -e .`)!
             init_plugin("custom_adapter", str(root / "my-adapter"))
             out = subprocess.check_output(
                 [sys.executable, str(root / "my-adapter" / "my_adapter.py")],
@@ -112,6 +135,36 @@ class TestPattern3ExportAndScaffold(unittest.TestCase):
                 env=_repo_env(),
             )
             self.assertIn("MyCustomIMAdapter", out)
+
+    def test_repo_harnesses_dropin_packages_are_complete_and_valid(self) -> None:
+        harnesses_dir = REPO_ROOT / "harnesses"
+        expected_dirs = {
+            "antigravity-plugin",
+            "claude-code-plugin",
+            "claude-desktop",
+            "cursor-plugin",
+            "codex",
+            "gemini-cli",
+            "windsurf",
+            "cline-vscode",
+            "opencode",
+            "trae",
+            "vscode-copilot",
+            "roo-code",
+            "zed",
+        }
+        actual_dirs = {p.name for p in harnesses_dir.iterdir() if p.is_dir()}
+        self.assertTrue(expected_dirs.issubset(actual_dirs), f"Missing harness dirs: {expected_dirs - actual_dirs}")
+        self.assertTrue((harnesses_dir / "README.md").is_file())
+
+        json_files = list(harnesses_dir.rglob("*.json"))
+        self.assertGreaterEqual(len(json_files), 12)
+        for jf in json_files:
+            parsed = json.loads(jf.read_text(encoding="utf-8"))
+            self.assertIsInstance(parsed, dict, f"{jf} must be a JSON object")
+
+        codex_toml = (harnesses_dir / "codex" / "config.toml").read_text(encoding="utf-8")
+        self.assertIn("[mcp_servers.wecom-agent]", codex_toml)
 
 
 if __name__ == "__main__":

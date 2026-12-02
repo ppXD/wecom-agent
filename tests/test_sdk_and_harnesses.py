@@ -58,8 +58,8 @@ class TestSDKAndHarnesses(unittest.TestCase):
         self.assertEqual(len(received), 1)
         self.assertEqual(received[0]["message"]["content"], "hello sdk")
 
-    def test_10_harnesses_setup_doctor_and_uninstall_json_and_toml(self) -> None:
-        self.assertEqual(len(get_harness_registry()), 10)
+    def test_13_harnesses_setup_doctor_and_uninstall_json_and_toml(self) -> None:
+        self.assertEqual(len(get_harness_registry()), 13)
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             # Pre-seed unrelated user config to verify preservation
@@ -72,12 +72,12 @@ class TestSDKAndHarnesses(unittest.TestCase):
             (home / ".codex" / "config.toml").write_text('model = "gpt-5"\n', encoding="utf-8")
 
             # Dry-run first
-            plan = setup_harnesses(["antigravity", "codex", "opencode"], dry_run=True, home_override=home)
+            plan = setup_harnesses(["antigravity", "codex", "opencode", "vscode_copilot", "zed"], dry_run=True, home_override=home)
             self.assertTrue(plan["dry_run"])
-            self.assertEqual(len(plan["clients"]), 3)
+            self.assertEqual(len(plan["clients"]), 5)
 
             # Real setup
-            applied = setup_harnesses(["antigravity", "codex", "opencode"], dry_run=False, home_override=home)
+            applied = setup_harnesses(["antigravity", "codex", "opencode", "vscode_copilot", "zed"], dry_run=False, home_override=home)
             self.assertFalse(applied["dry_run"])
 
             # Verify unrelated config preserved
@@ -90,12 +90,12 @@ class TestSDKAndHarnesses(unittest.TestCase):
             self.assertIn('model = "gpt-5"', codex_raw)
             self.assertIn("[mcp_servers.wecom-agent]", codex_raw)
 
-            # Doctor reports aligned for all 3
-            doc = run_doctor(client_filter=["antigravity", "codex", "opencode"], daemon_url="http://127.0.0.1:1", home_override=home)
+            # Doctor reports aligned for all 5
+            doc = run_doctor(client_filter=["antigravity", "codex", "opencode", "vscode_copilot", "zed"], daemon_url="http://127.0.0.1:1", home_override=home)
             self.assertEqual({r["state"] for r in doc["registrations"]}, {"aligned"})
 
             # Uninstall cleanly removes wecom-agent while keeping other-server and model
-            un = uninstall_harnesses(["antigravity", "codex", "opencode"], home_override=home)
+            un = uninstall_harnesses(["antigravity", "codex", "opencode", "vscode_copilot", "zed"], home_override=home)
             self.assertTrue(all(c["removed_mcp"] for c in un["clients"]))
             agy_after = json.loads((home / ".gemini" / "config" / "mcp_config.json").read_text(encoding="utf-8"))
             self.assertIn("other-server", agy_after["mcpServers"])

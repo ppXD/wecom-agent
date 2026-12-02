@@ -1,0 +1,5 @@
+# BEGIN wecom-agent
+[mcp_servers.wecom-agent]
+command = "wecom-agent"
+args = ["mcp"]
+# END wecom-agent

@@ -1,0 +1,11 @@
+{
+  "context_servers": {
+    "wecom-agent": {
+      "command": {
+        "path": "wecom-agent",
+        "args": ["mcp"],
+        "env": {}
+      }
+    }
+  }
+}

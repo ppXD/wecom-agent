@@ -1,0 +1,10 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "wecom-agent": {
+      "type": "local",
+      "command": ["wecom-agent", "mcp"],
+      "enabled": true
+    }
+  }
+}

@@ -1,0 +1,10 @@
+---
+description: Operate local WeCom (企业微信) safely via wecom-agent MCP tools
+alwaysApply: false
+---
+
+Use the `wecom-agent` MCP server (48 generic IM actions) to read sessions, search local Shadow history, filter/extract media, poll events, draft messages, and send replies safely.
+
+- Prefer `wecom_search_history` / `wecom_filter_messages` before switching chats.
+- Verify exact chat names via `wecom_list_sessions` before sending.
+- Prefer `wecom_set_draft` or `dry_run: true` unless the user explicitly instructs sending.

@@ -20,7 +20,7 @@ SERVER_NAME = "wecom-agent"
 class HarnessSpec:
     id: str
     display_name: str
-    config_format: str  # json_mcp_servers | json_opencode | toml_codex
+    config_format: str  # json_mcp_servers | json_opencode | json_vscode_servers | json_zed | toml_codex
     mcp_config: Path
     skill_dir: Optional[Path] = None
     detect_dir: Optional[Path] = None
@@ -125,6 +125,30 @@ def get_harness_registry(home_override: Optional[Path] = None) -> Dict[str, Harn
             skill_dir=None,
             detect_dir=app_sup / "Trae",
         ),
+        HarnessSpec(
+            id="vscode_copilot",
+            display_name="VS Code / GitHub Copilot",
+            config_format="json_vscode_servers",
+            mcp_config=app_sup / "Code" / "User" / "mcp.json",
+            skill_dir=None,
+            detect_dir=app_sup / "Code" / "User",
+        ),
+        HarnessSpec(
+            id="roo_code",
+            display_name="Roo Code (VS Code)",
+            config_format="json_mcp_servers",
+            mcp_config=app_sup / "Code" / "User" / "globalStorage" / "rooveterinaryinc.roo-cline" / "settings" / "mcp_settings.json",
+            skill_dir=None,
+            detect_dir=app_sup / "Code" / "User" / "globalStorage" / "rooveterinaryinc.roo-cline",
+        ),
+        HarnessSpec(
+            id="zed",
+            display_name="Zed Editor",
+            config_format="json_zed",
+            mcp_config=xdg / "zed" / "settings.json",
+            skill_dir=None,
+            detect_dir=xdg / "zed",
+        ),
     ]
     return {s.id: s for s in specs}
 
@@ -186,13 +210,24 @@ def _inspect_registration(spec: HarnessSpec, expected_cmd: str, expected_args: L
                     state = "aligned" if json.dumps(expected_cmd) in raw else "config_drift"
             else:
                 data = json.loads(raw)
-                key = "mcp" if spec.config_format == "json_opencode" else "mcpServers"
+                key_map = {
+                    "json_opencode": "mcp",
+                    "json_vscode_servers": "servers",
+                    "json_zed": "context_servers",
+                }
+                key = key_map.get(spec.config_format, "mcpServers")
                 entry = (data.get(key) or {}).get(SERVER_NAME)
                 if entry:
                     if spec.config_format == "json_opencode":
                         cmd_list = entry.get("command") or []
                         registered_cmd = cmd_list
                         state = "aligned" if cmd_list == [expected_cmd, *expected_args] else "config_drift"
+                    elif spec.config_format == "json_zed":
+                        cobj = entry.get("command") or {}
+                        c = cobj.get("path") if isinstance(cobj, dict) else None
+                        a = (cobj.get("args") or []) if isinstance(cobj, dict) else []
+                        registered_cmd = [c, *a] if c else []
+                        state = "aligned" if (c == expected_cmd and a == expected_args) else "config_drift"
                     else:
                         c = entry.get("command")
                         a = entry.get("args") or []
@@ -275,6 +310,20 @@ def setup_harnesses(
                 "enabled": True,
             }
             spec.mcp_config.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        elif spec.config_format == "json_vscode_servers":
+            data = json.loads(spec.mcp_config.read_text(encoding="utf-8")) if (spec.mcp_config.is_file() and spec.mcp_config.stat().st_size > 0) else {}
+            data.setdefault("servers", {})[SERVER_NAME] = {
+                "type": "stdio",
+                "command": cmd,
+                "args": args,
+            }
+            spec.mcp_config.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        elif spec.config_format == "json_zed":
+            data = json.loads(spec.mcp_config.read_text(encoding="utf-8")) if (spec.mcp_config.is_file() and spec.mcp_config.stat().st_size > 0) else {}
+            data.setdefault("context_servers", {})[SERVER_NAME] = {
+                "command": {"path": cmd, "args": args, "env": {}},
+            }
+            spec.mcp_config.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         else:
             data = json.loads(spec.mcp_config.read_text(encoding="utf-8")) if (spec.mcp_config.is_file() and spec.mcp_config.stat().st_size > 0) else {}
             data.setdefault("mcpServers", {})[SERVER_NAME] = {"command": cmd, "args": args}
@@ -316,7 +365,12 @@ def uninstall_harnesses(
                         removed_mcp = True
                 else:
                     data = json.loads(spec.mcp_config.read_text(encoding="utf-8"))
-                    key = "mcp" if spec.config_format == "json_opencode" else "mcpServers"
+                    key_map = {
+                        "json_opencode": "mcp",
+                        "json_vscode_servers": "servers",
+                        "json_zed": "context_servers",
+                    }
+                    key = key_map.get(spec.config_format, "mcpServers")
                     if SERVER_NAME in (data.get(key) or {}):
                         del data[key][SERVER_NAME]
                         spec.mcp_config.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -359,16 +413,29 @@ def run_doctor(
         except Exception as exc:
             os_checks["accessibility_error"] = str(exc)
 
-    # Check if local daemon is running
+    # Check if local daemon is running (supports 0600 bearer token auth cleanly)
     daemon_running = False
     daemon_info: Dict[str, Any] = {}
     try:
-        with urllib.request.urlopen(f"{daemon_url.rstrip('/')}/api/status", timeout=1.5) as resp:
+        from ..transports.http_server import read_daemon_token
+
+        headers = {}
+        tok = read_daemon_token()
+        if tok:
+            headers["Authorization"] = f"Bearer {tok}"
+        req = urllib.request.Request(f"{daemon_url.rstrip('/')}/api/status", headers=headers)
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
             body = json.loads(resp.read().decode("utf-8"))
             daemon_running = bool(body.get("ok"))
             daemon_info = body.get("data") or {}
     except Exception:
-        daemon_running = False
+        try:
+            with urllib.request.urlopen(f"{daemon_url.rstrip('/')}/v1/health", timeout=1.5) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+                daemon_running = bool(body.get("ok"))
+                daemon_info = body.get("data") or {}
+        except Exception:
+            daemon_running = False
 
     targets = [reg[c] for c in client_filter if c in reg] if client_filter else list(reg.values())
     registrations = [_inspect_registration(spec, cmd, args) for spec in targets]

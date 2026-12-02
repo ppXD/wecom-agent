@@ -1,0 +1,9 @@
+{
+  "servers": {
+    "wecom-agent": {
+      "type": "stdio",
+      "command": "wecom-agent",
+      "args": ["mcp"]
+    }
+  }
+}

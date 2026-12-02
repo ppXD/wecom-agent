@@ -112,7 +112,23 @@ def main(argv: list[str] | None = None) -> int:
     p_exp.add_argument("--out", default=None, help="Optional output JSON file path")
 
     p_init = sub.add_parser("init-plugin", help="Scaffold a standalone custom Harness plugin, SDK bot, or custom IM adapter")
-    p_init.add_argument("--type", required=True, choices=["antigravity", "claude_code", "cursor", "custom_bot", "custom_adapter"])
+    p_init.add_argument(
+        "--type",
+        required=True,
+        choices=[
+            "antigravity",
+            "claude_code",
+            "cursor",
+            "codex",
+            "gemini_cli",
+            "windsurf",
+            "opencode",
+            "vscode_copilot",
+            "zed",
+            "custom_bot",
+            "custom_adapter",
+        ],
+    )
     p_init.add_argument("--out", required=True, help="Target directory to create")
     p_init.add_argument("--name", default=None)
 
