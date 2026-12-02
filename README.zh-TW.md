@@ -6,7 +6,7 @@
 
 <img src="assets/logo.svg" alt="wecom-agent logo" width="148">
 
-### 一套本機優先的企業微信底層自動化核心，貫通 SDK、應用與各大 AI Agent。
+### 簡單、安全地將 AI 融入企業微信。
 
 **從任何 Agent Harness 或程式碼中，直接讀取、擬稿、發送與監聽本機企業微信。**
 

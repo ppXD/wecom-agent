@@ -6,7 +6,7 @@
 
 <img src="assets/logo.svg" alt="wecom-agent logo" width="148">
 
-### One local-first automation core for WeCom across SDKs, apps, and AI agents.
+### Simple, safe AI integration for WeCom.
 
 **Read, draft, send, and listen to local WeCom—from any harness or codebase.**
 
