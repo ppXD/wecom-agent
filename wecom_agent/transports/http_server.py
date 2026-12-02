@@ -120,6 +120,7 @@ def _llm_chat_complete(
 def make_handler(bus: CommandBus, enable_web_ui: bool = True):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
 
         def log_message(self, format: str, *args: Any) -> None:
             return
@@ -799,6 +800,15 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
 class ReusableThreadingHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
+    # Default socketserver.TCPServer.request_queue_size is 5, which overflows macOS's accept
+    # backlog under concurrent bursts (sending TCP RST / Errno 54). Use 128 to match somaxconn.
+    request_queue_size = 128
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        _, exc, _ = sys.exc_info()
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+            return
+        super().handle_error(request, client_address)
 
 
 def create_http_server(

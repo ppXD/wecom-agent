@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+import socket
 import threading
 import time
 import unittest
@@ -201,6 +202,63 @@ class TestPattern4DaemonWebAndSSE(unittest.TestCase):
                 self.assertTrue(ai_body["data"]["text"])
         finally:
             srv.shutdown()
+            srv.server_close()
+
+    def test_listen_backlog_and_burst_connections_zero_rst(self) -> None:
+        """Regression test for macOS accept-queue overflow (Errno 54 RST when request_queue_size=5)."""
+        agent = WeComAgent(adapter="mock")
+        srv = create_http_server(agent.bus, host="127.0.0.1", port=0, enable_web_ui=False)
+        port = srv.server_address[1]
+        self.assertGreaterEqual(srv.request_queue_size, 128)
+
+        # 1. Queue 32 raw TCP connections BEFORE serve_forever() begins draining accept().
+        #    With default request_queue_size=5 this deterministically overflows & resets/stalls on macOS.
+        socks: list[socket.socket] = []
+        server_started = False
+        try:
+            for _ in range(32):
+                s = socket.create_connection(("127.0.0.1", port), timeout=2.0)
+                s.sendall(b"GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+                socks.append(s)
+
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            server_started = True
+
+            for s in socks:
+                resp = s.recv(512)
+                self.assertTrue(resp.startswith(b"HTTP/1.1 200"), f"Unexpected HTTP response: {resp[:80]!r}")
+            for s in socks:
+                s.close()
+            socks.clear()
+
+            # 2. 50-way synchronized barrier burst (200 total concurrent requests) -> 0 RSTs
+            base = f"http://127.0.0.1:{port}"
+            barrier = threading.Barrier(50)
+
+            def worker(idx: int) -> list[int]:
+                barrier.wait(timeout=5.0)
+                codes: list[int] = []
+                for step in range(4):
+                    url = f"{base}/v1/health" if (idx + step) % 2 == 0 else f"{base}/v1/sessions?limit=5"
+                    with urllib.request.urlopen(url, timeout=8) as r:
+                        codes.append(r.status)
+                        r.read()
+                return codes
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=50) as pool:
+                nested = list(pool.map(worker, range(50)))
+            flat = [c for sub in nested for c in sub]
+            self.assertEqual(len(flat), 200)
+            self.assertTrue(all(c == 200 for c in flat))
+        finally:
+            for s in socks:
+                try:
+                    s.close()
+                except Exception:
+                    pass
+            if server_started:
+                srv.shutdown()
             srv.server_close()
 
 

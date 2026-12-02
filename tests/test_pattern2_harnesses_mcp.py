@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,15 @@ from wecom_agent import (
     uninstall_harnesses,
 )
 from wecom_agent.transports import create_http_server
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _repo_env() -> dict[str, str]:
+    env = os.environ.copy()
+    existing = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{REPO_ROOT}{os.pathsep}{existing}" if existing else str(REPO_ROOT)
+    return env
 
 
 def _mcp_rpc(proc: subprocess.Popen, payload: dict) -> dict:
@@ -84,6 +94,7 @@ class TestPattern2HarnessesAndMCP(unittest.TestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            env=_repo_env(),
         )
         try:
             init = _mcp_rpc(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}})
@@ -134,6 +145,7 @@ class TestPattern2HarnessesAndMCP(unittest.TestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            env=_repo_env(),
         )
         try:
             _mcp_rpc(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})

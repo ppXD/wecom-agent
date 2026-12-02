@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -12,7 +13,15 @@ from pathlib import Path
 
 from wecom_agent import WeComAgent, export_tools, init_plugin
 
-SPEC_PATH = Path(__file__).resolve().parent.parent / "wecom_agent" / "spec" / "actions.schema.json"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SPEC_PATH = REPO_ROOT / "wecom_agent" / "spec" / "actions.schema.json"
+
+
+def _repo_env() -> dict[str, str]:
+    env = os.environ.copy()
+    existing = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{REPO_ROOT}{os.pathsep}{existing}" if existing else str(REPO_ROOT)
+    return env
 
 
 class TestPattern3ExportAndScaffold(unittest.TestCase):
@@ -94,12 +103,13 @@ class TestPattern3ExportAndScaffold(unittest.TestCase):
             ast.parse(bot_src)
             self.assertIn("WeComAgent", bot_src)
 
-            # 5. Custom adapter: actually EXECUTE it as a subprocess and verify exit code 0!
+            # 5. Custom adapter: actually EXECUTE it as a subprocess (works even without `pip install -e .`)!
             init_plugin("custom_adapter", str(root / "my-adapter"))
             out = subprocess.check_output(
                 [sys.executable, str(root / "my-adapter" / "my_adapter.py")],
                 text=True,
                 timeout=10,
+                env=_repo_env(),
             )
             self.assertIn("MyCustomIMAdapter", out)
 
