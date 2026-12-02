@@ -693,11 +693,74 @@
     }
 
     .composer-box {
+      position: relative;
       background: var(--bg-input);
       border: 1px solid var(--border);
       border-radius: 16px;
       padding: 10px 12px 8px;
       transition: border-color 0.18s var(--ease), box-shadow 0.18s var(--ease);
+    }
+
+    /* Native WeCom-style Floating @ Mention Picker */
+    .mention-popup {
+      position: absolute;
+      left: 8px;
+      bottom: calc(100% + 8px);
+      width: 248px;
+      max-height: 240px;
+      overflow-y: auto;
+      padding: 6px;
+      border-radius: 12px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      box-shadow: var(--shadow-lg);
+      backdrop-filter: blur(18px);
+      display: none;
+      flex-direction: column;
+      gap: 2px;
+      z-index: 60;
+      animation: mentionIn 0.14s var(--ease) both;
+    }
+    .mention-popup.show { display: flex; }
+    @keyframes mentionIn {
+      from { opacity: 0; transform: translateY(6px) scale(0.98); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .mention-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 11px;
+      border-radius: 8px;
+      font-size: 13.5px;
+      font-weight: 500;
+      color: var(--text-primary);
+      cursor: pointer;
+      user-select: none;
+      transition: background 0.1s ease, color 0.1s ease;
+    }
+    .mention-item:hover { background: var(--bg-surface-hover); }
+    .mention-item.active {
+      background: var(--accent);
+      color: #fff;
+    }
+    .mention-item .mention-sub {
+      font-size: 11px;
+      opacity: 0.72;
+      flex-shrink: 0;
+    }
+    .mention-empty {
+      padding: 10px 12px;
+      font-size: 12px;
+      color: var(--text-muted);
+      text-align: center;
+    }
+    .session-footer-status {
+      text-align: center;
+      padding: 10px 8px 14px;
+      font-size: 11.5px;
+      color: var(--text-muted);
     }
     .composer-box:focus-within {
       border-color: var(--accent);
@@ -1089,7 +1152,8 @@
         <div id="stagedMedia" class="staged-media"></div>
 
         <div class="composer-box">
-          <textarea id="msgInput" rows="2" placeholder="輸入訊息…（支援拖曳圖片 / 影片 / 檔案，Cmd + Enter 發送）"></textarea>
+          <div id="mentionPopup" class="mention-popup" role="listbox"></div>
+          <textarea id="msgInput" rows="2" placeholder="輸入訊息…（輸入 @ 選擇成員，支援拖曳圖片 / 影片 / 檔案，Cmd + Enter 發送）"></textarea>
           <div class="composer-footer">
             <div class="composer-tools">
               <input id="filePicker" type="file" multiple hidden onchange="handleFileSelect(event)" />
@@ -1100,7 +1164,9 @@
               <button class="icon-btn" title="傳送檔案" onclick="document.getElementById('filePicker').click()">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
               </button>
-              <input id="atInput" class="at-inline" type="text" placeholder="@成員 (選填)" />
+              <button class="icon-btn" title="@提及群組成員" onclick="triggerAtButton()">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.92 7.94"/></svg>
+              </button>
             </div>
             <div class="composer-right">
               <label class="dry-toggle">
@@ -1430,27 +1496,105 @@
       renderSessions();
     }
 
-    async function loadSessions() {
+    let sessionsNextOffset = 0;
+    let sessionsHasMore = true;
+    let isLoadingMoreSessions = false;
+    const syncedAvatarVersion = {}; // sessionName -> timestamp version
+
+    async function syncSessionAvatars(offset, limit) {
+      if (!screenCaptureEnabled || limit <= 0) return;
       try {
-        sessionsCache = await api("/api/sessions?limit=40");
+        const res = await api("/api/sessions/sync_avatars", {
+          method: "POST",
+          body: JSON.stringify({ offset, limit }),
+        });
+        const names = res.names || [];
+        if (!names.length) return;
+        const ver = Date.now();
+        for (const nm of names) {
+          syncedAvatarVersion[nm] = ver;
+          const url = `/api/media/crop?key=${encodeURIComponent("sess:" + nm)}&v=${ver}`;
+          avatarCache[nm] = url;
+        }
+        // Patch matching avatar DOM nodes in-place (zero scroll jump!)
+        document.querySelectorAll("#sessionList .avatar[data-sess-name]").forEach(el => {
+          const nm = el.getAttribute("data-sess-name");
+          if (names.includes(nm)) {
+            const url = avatarCache[nm];
+            let img = el.querySelector("img");
+            if (!img) {
+              img = document.createElement("img");
+              img.alt = "";
+              img.onerror = function() { this.remove(); };
+              el.appendChild(img);
+            }
+            img.src = url;
+          }
+        });
+        if (currentChat && names.includes(currentChat)) {
+          updateChatHeader(currentChat);
+        }
+      } catch (_) {}
+    }
+
+    async function loadSessions(reset = true) {
+      if (isLoadingMoreSessions) return;
+      if (!reset && !sessionsHasMore) return;
+      isLoadingMoreSessions = true;
+      if (reset) {
+        sessionsNextOffset = 0;
+        sessionsHasMore = true;
+      }
+      const reqOffset = sessionsNextOffset;
+      const pageSize = 40;
+      if (!reset) renderSessions();
+      try {
+        const batch = await api(`/api/sessions?limit=${pageSize}&offset=${reqOffset}`);
+        if (reset) {
+          sessionsCache = batch || [];
+        } else if (batch && batch.length) {
+          const seen = new Set(sessionsCache.map(s => s.index));
+          for (const item of batch) {
+            if (!seen.has(item.index)) {
+              sessionsCache.push(item);
+              seen.add(item.index);
+            }
+          }
+        }
+        if (batch && batch.length > 0) {
+          const maxIdx = Math.max(...batch.map(s => s.index));
+          sessionsNextOffset = maxIdx + 1;
+          sessionsHasMore = batch.length >= 25;
+        } else {
+          sessionsHasMore = false;
+        }
         renderSessions();
+        if (batch && batch.length > 0) {
+          // Non-blocking background sync of real WeCom avatars for this page
+          const startIdx = Math.min(...batch.map(s => s.index));
+          syncSessionAvatars(startIdx, batch.length);
+        }
       } catch (e) {
         toast("讀取會話失敗：" + e.message);
+      } finally {
+        isLoadingMoreSessions = false;
+        renderSessions();
       }
     }
 
     function renderSessions() {
       const q = document.getElementById("sessionFilter").value.trim().toLowerCase();
       const wrap = document.getElementById("sessionList");
+      const prevScroll = wrap.scrollTop;
       const filtered = sessionsCache.filter(s => {
         if (sessionFilterMode === "unread" && !s.unread) return false;
         if (q && !s.name.toLowerCase().includes(q) && !(s.preview || "").toLowerCase().includes(q)) return false;
         return true;
       });
       wrap._filtered = filtered;
-      wrap.innerHTML = filtered.map((s, i) => `
+      const cardsHtml = filtered.map((s, i) => `
         <div class="session-card ${s.name === currentChat ? "active" : ""}" data-idx="${i}">
-          <div class="avatar" style="background:${hashColor(s.name)}">${renderAvatarInner(s.name, s.avatar_rect)}</div>
+          <div class="avatar" data-sess-name="${esc(s.name)}" style="background:${hashColor(s.name)}">${renderAvatarInner(s.name, s.avatar_rect)}</div>
           <div class="session-body">
             <div class="session-row-top">
               <span class="session-title">${esc(s.name)}</span>
@@ -1462,8 +1606,20 @@
             </div>
           </div>
         </div>
-      `).join("") || `<div style="text-align:center;color:var(--text-muted);font-size:12.5px;padding:24px;">沒有符合的會話</div>`;
+      `).join("");
+      const footerHtml = filtered.length
+        ? `<div class="session-footer-status">${isLoadingMoreSessions ? "正在載入更多會話..." : (sessionsHasMore ? "向下捲動載入更多會話" : `已載入全部 ${sessionsCache.length} 個會話`)}</div>`
+        : `<div style="text-align:center;color:var(--text-muted);font-size:12.5px;padding:24px;">沒有符合的會話</div>`;
+      wrap.innerHTML = cardsHtml + footerHtml;
+      wrap.scrollTop = prevScroll;
     }
+
+    document.getElementById("sessionList").addEventListener("scroll", (e) => {
+      const el = e.currentTarget;
+      if (sessionsHasMore && !isLoadingMoreSessions && el.scrollTop + el.clientHeight >= el.scrollHeight - 180) {
+        loadSessions(false);
+      }
+    });
 
     document.getElementById("sessionList").addEventListener("click", (e) => {
       const card = e.target.closest(".session-card");
@@ -1505,6 +1661,9 @@
         updateChatHeader(currentChat, `${currentMessages.length} 則近期訊息`);
         renderSessions();
         renderMessages(currentMessages);
+        pickedMentions.clear();
+        closeMentionPopup();
+        prefetchGroupMembers(currentChat);
       } catch (e) {
         toast("切換失敗：" + e.message);
       } finally {
@@ -1831,13 +1990,173 @@
       }
     }
 
+    // --- Native WeCom-Style Inline @ Mention Picker ---
+    const groupMembersByChat = {}; // chat -> string[]
+    const pickedMentions = new Set();
+    let mentionState = { open: false, start: -1, query: "", items: [], activeIdx: 0 };
+
+    function getMentionCandidates(chat) {
+      const seen = new Set();
+      const list = [];
+      for (const nm of groupMembersByChat[chat] || []) {
+        if (nm && !seen.has(nm)) { seen.add(nm); list.push(nm); }
+      }
+      for (const m of currentMessages || []) {
+        const s = (m.sender || "").trim();
+        if (s && !seen.has(s)) { seen.add(s); list.push(s); }
+      }
+      return list;
+    }
+
+    async function prefetchGroupMembers(chat) {
+      if (!chat || groupMembersByChat[chat]) return;
+      try {
+        const res = await api("/api/group/members?limit=150");
+        const names = (res.members || []).map(m => (m.name || "").trim()).filter(Boolean);
+        groupMembersByChat[chat] = names;
+        if (mentionState.open && currentChat === chat) updateMentionPopup();
+      } catch (_) {
+        groupMembersByChat[chat] = [];
+      }
+    }
+
+    function closeMentionPopup() {
+      mentionState.open = false;
+      const pop = document.getElementById("mentionPopup");
+      if (pop) pop.classList.remove("show");
+    }
+
+    function renderMentionPopup() {
+      const pop = document.getElementById("mentionPopup");
+      if (!pop) return;
+      if (!mentionState.open) {
+        pop.classList.remove("show");
+        return;
+      }
+      const items = mentionState.items;
+      if (!items.length) {
+        pop.innerHTML = `<div class="mention-empty">查無符合的群組成員</div>`;
+      } else {
+        pop.innerHTML = items.map((it, idx) => `
+          <div class="mention-item ${idx === mentionState.activeIdx ? "active" : ""}" data-midx="${idx}" role="option">
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(it.label)}</span>
+            ${it.sub ? `<span class="mention-sub">${esc(it.sub)}</span>` : ""}
+          </div>
+        `).join("");
+      }
+      pop.classList.add("show");
+      const activeEl = pop.querySelector(".mention-item.active");
+      if (activeEl) activeEl.scrollIntoView({ block: "nearest" });
+    }
+
+    function updateMentionPopup() {
+      const input = document.getElementById("msgInput");
+      const pos = input.selectionStart || 0;
+      const before = input.value.slice(0, pos);
+      const match = before.match(/(?:^|[\s\n])@([^@\s\n]{0,24})$/);
+      if (!match) {
+        closeMentionPopup();
+        return;
+      }
+      const query = match[1] || "";
+      const atStart = pos - query.length - 1;
+      const qLow = query.toLowerCase();
+      const members = getMentionCandidates(currentChat);
+      const items = [];
+      if (members.length > 0 && (!qLow || "所有人".includes(qLow) || "all".includes(qLow) || "everyone".includes(qLow))) {
+        items.push({ value: "所有人", label: `所有人 (${members.length})`, sub: "" });
+      }
+      for (const nm of members) {
+        if (!qLow || nm.toLowerCase().includes(qLow)) {
+          items.push({ value: nm, label: nm, sub: "" });
+        }
+      }
+      if (!groupMembersByChat[currentChat]) {
+        prefetchGroupMembers(currentChat);
+      }
+      mentionState = {
+        open: true,
+        start: atStart,
+        query,
+        items,
+        activeIdx: Math.min(mentionState.activeIdx, Math.max(0, items.length - 1)),
+      };
+      renderMentionPopup();
+    }
+
+    function selectMentionItem(idx) {
+      const item = mentionState.items[idx];
+      if (!item) return;
+      const input = document.getElementById("msgInput");
+      const pos = input.selectionStart || 0;
+      const prefix = input.value.slice(0, mentionState.start);
+      const suffix = input.value.slice(pos);
+      const inserted = `@${item.value} `;
+      input.value = prefix + inserted + suffix;
+      const nextPos = prefix.length + inserted.length;
+      input.setSelectionRange(nextPos, nextPos);
+      input.focus();
+      pickedMentions.add(item.value);
+      closeMentionPopup();
+    }
+
+    function triggerAtButton() {
+      const input = document.getElementById("msgInput");
+      const pos = input.selectionStart ?? input.value.length;
+      const before = input.value.slice(0, pos);
+      const needsSpace = before.length > 0 && !/[\s\n]$/.test(before);
+      const ins = (needsSpace ? " @" : "@");
+      input.value = before + ins + input.value.slice(pos);
+      const nextPos = pos + ins.length;
+      input.focus();
+      input.setSelectionRange(nextPos, nextPos);
+      updateMentionPopup();
+    }
+
+    function insertMentionDirect(name) {
+      const input = document.getElementById("msgInput");
+      const pos = input.selectionStart ?? input.value.length;
+      const before = input.value.slice(0, pos);
+      const needsSpace = before.length > 0 && !/[\s\n]$/.test(before);
+      const ins = `${needsSpace ? " " : ""}@${name} `;
+      input.value = before + ins + input.value.slice(pos);
+      const nextPos = pos + ins.length;
+      input.focus();
+      input.setSelectionRange(nextPos, nextPos);
+      pickedMentions.add(name);
+    }
+
+    document.getElementById("mentionPopup").addEventListener("mousedown", (e) => {
+      const row = e.target.closest(".mention-item");
+      if (!row) return;
+      e.preventDefault();
+      selectMentionItem(Number(row.dataset.midx));
+    });
+
+    document.getElementById("msgInput").addEventListener("input", () => updateMentionPopup());
+    document.getElementById("msgInput").addEventListener("click", () => updateMentionPopup());
+    document.getElementById("msgInput").addEventListener("blur", () => setTimeout(closeMentionPopup, 140));
+
     async function sendComposite() {
       const input = document.getElementById("msgInput");
-      const content = input.value;
-      const atRaw = document.getElementById("atInput").value.trim();
+      const rawContent = input.value;
       const dry_run = document.getElementById("dryRunToggle").checked;
 
-      if (!content.trim() && !atRaw && !stagedFiles.length) return;
+      if (!rawContent.trim() && !stagedFiles.length) return;
+
+      // Detect inline @mentions picked via the popup (or @所有人)
+      const at_members = [];
+      let sendBody = rawContent;
+      const candidateSet = new Set(["所有人", ...pickedMentions, ...getMentionCandidates(currentChat)]);
+      const sortedCands = Array.from(candidateSet).sort((a, b) => b.length - a.length);
+      for (const nm of sortedCands) {
+        const token = `@${nm}`;
+        if (sendBody.includes(token)) {
+          if (!at_members.includes(nm)) at_members.push(nm);
+          sendBody = sendBody.split(token).join("").replace(/\s{2,}/g, " ");
+        }
+      }
+      sendBody = sendBody.trim();
 
       try {
         // 1. Send staged multimedia first
@@ -1858,16 +2177,16 @@
         }
 
         // 2. Send text or @mention
-        if (content.trim() || atRaw) {
-          if (atRaw) {
-            const at_members = atRaw.split(",").map(s => s.trim()).filter(Boolean);
-            await api("/api/messages/send_at", { method: "POST", body: JSON.stringify({ content, at_members, dry_run }) });
+        if (rawContent.trim()) {
+          if (at_members.length) {
+            await api("/api/messages/send_at", { method: "POST", body: JSON.stringify({ content: sendBody, at_members, dry_run }) });
           } else {
-            await api("/api/messages/send", { method: "POST", body: JSON.stringify({ content, dry_run }) });
+            await api("/api/messages/send", { method: "POST", body: JSON.stringify({ content: rawContent, dry_run }) });
           }
           if (!dry_run) {
             input.value = "";
-            document.getElementById("atInput").value = "";
+            pickedMentions.clear();
+            closeMentionPopup();
           }
         }
 
@@ -1879,6 +2198,36 @@
     }
 
     document.getElementById("msgInput").addEventListener("keydown", e => {
+      if (mentionState.open) {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          if (mentionState.items.length) {
+            mentionState.activeIdx = (mentionState.activeIdx + 1) % mentionState.items.length;
+            renderMentionPopup();
+          }
+          return;
+        }
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          if (mentionState.items.length) {
+            mentionState.activeIdx = (mentionState.activeIdx - 1 + mentionState.items.length) % mentionState.items.length;
+            renderMentionPopup();
+          }
+          return;
+        }
+        if (e.key === "Enter" || e.key === "Tab") {
+          if (mentionState.items.length) {
+            e.preventDefault();
+            selectMentionItem(mentionState.activeIdx);
+            return;
+          }
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          closeMentionPopup();
+          return;
+        }
+      }
       if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
         e.preventDefault();
         sendComposite();
@@ -2033,8 +2382,8 @@
       if (!btn) return;
       const m = (document.getElementById("groupMembers")._members || [])[Number(btn.dataset.idx)];
       if (m) {
-        document.getElementById("atInput").value = m.name;
-        toast("已填入 @" + m.name);
+        insertMentionDirect(m.name);
+        toast("已加入 @" + m.name);
       }
     });
 

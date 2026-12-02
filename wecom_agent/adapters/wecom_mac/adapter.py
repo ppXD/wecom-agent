@@ -921,6 +921,98 @@ class WeComMacAdapter(BaseIMAdapter):
     def capture_media_thumbnail(self, x: float, y: float, w: float, h: float) -> Optional[bytes]:
         return ax.capture_window_rect_png(self.pid, x, y, w, h)
 
+    def capture_session_avatars(
+        self, offset: int = 0, limit: int = 40, skip_names: Optional[Sequence[str]] = None
+    ) -> Dict[str, bytes]:
+        """Silently scroll session_table in background to capture crisp real WeCom avatars for [offset..offset+limit], then restore scroll position."""
+        if not ax.has_screen_capture_permission():
+            return {}
+        skip = set(skip_names or ())
+        captured: Dict[str, bytes] = {}
+        with self._ui_lock:
+            panes = self._locate_panes()
+            table = panes.get("session_table")
+            if not table:
+                return {}
+            vp_y = self._table_viewport_y(table, panes.get("window"))
+            if not vp_y:
+                return {}
+            sa_top, sa_bot = vp_y
+            rows = ax.get_rows(table)
+            total_rows = len(rows)
+            if total_rows == 0 or offset >= total_rows:
+                return {}
+            end_idx = min(total_rows, offset + max(1, limit) + 4)
+
+            # Locate vertical AXScrollBar of session_table's parent AXScrollArea
+            sb = None
+            err, parent_raw = ax.get_attr_raw(table, "AXParent")
+            if err == 0 and parent_raw:
+                sa = ax.AXRef(parent_raw, retain=False)
+                for ch in ax.get_children(sa):
+                    if ax.get_str(ch, "AXRole") == "AXScrollBar" and ax.get_str(ch, "AXOrientation") == "AXVerticalOrientation":
+                        sb = ch
+                        break
+            orig_scroll = ax.get_float(sb, "AXValue") if sb else None
+
+            def _scan_visible_slice() -> Tuple[int, int]:
+                """Capture any target rows currently inside vp_y; returns (target_total, remaining_uncached)."""
+                target_seen = 0
+                remaining = 0
+                for idx in range(offset, end_idx):
+                    if target_seen >= limit:
+                        break
+                    cells = ax.get_children(rows[idx])
+                    if not cells:
+                        continue
+                    name = ""
+                    av_rect = None
+                    for ch in ax.get_children(cells[0]):
+                        role = ax.get_str(ch, "AXRole")
+                        if role == "AXStaticText" and not name:
+                            name = (ax.get_str(ch, "AXValue") or "").strip()
+                        elif role == "AXImage" and av_rect is None:
+                            sz = ax.get_size(ch)
+                            if sz and 32 <= sz[0] <= 54 and 32 <= sz[1] <= 54:
+                                pt = ax.get_point(ch)
+                                if pt and sa_top <= pt[1] and pt[1] + sz[1] <= sa_bot:
+                                    av_rect = (pt[0], pt[1], sz[0], sz[1])
+                    if not name:
+                        continue
+                    target_seen += 1
+                    if name in skip or name in captured:
+                        continue
+                    if av_rect:
+                        png = ax.capture_window_rect_png(self.pid, *av_rect)
+                        if png:
+                            captured[name] = png
+                        else:
+                            remaining += 1
+                    else:
+                        remaining += 1
+                return target_seen, remaining
+
+            try:
+                _, rem = _scan_visible_slice()
+                if rem > 0 and sb is not None and total_rows > 1:
+                    vis_rows = max(1, int((sa_bot - sa_top) // 64))
+                    max_scroll_rows = max(1, total_rows - vis_rows)
+                    step = max(1, vis_rows - 2)
+                    pos_idx = offset
+                    while pos_idx < end_idx and rem > 0:
+                        frac = min(1.0, max(0.0, pos_idx / float(max_scroll_rows)))
+                        ax.set_float(sb, "AXValue", frac)
+                        time.sleep(0.07)
+                        _, rem = _scan_visible_slice()
+                        pos_idx += step
+            finally:
+                if sb is not None and orig_scroll is not None:
+                    try:
+                        ax.set_float(sb, "AXValue", orig_scroll)
+                    except Exception:
+                        pass
+        return captured
+
     def extract_message_media(self, msg_index: int, out_dir: str) -> Dict[str, Any]:
         """Scroll message row visible and extract full-res image / MP4 video / file via native WeCom Copy, with visual snapshot fallback."""
         import uuid

@@ -29,8 +29,8 @@ UPLOAD_DIR = Path(tempfile.gettempdir()) / "wecom_agent_uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 _MEDIA_CACHE_LOCK = threading.Lock()
 _MEDIA_CACHE: Dict[str, Tuple[float, bytes]] = {}
-_MEDIA_CACHE_TTL = 300.0
-_MEDIA_CACHE_MAX = 256
+_MEDIA_CACHE_TTL = 1800.0
+_MEDIA_CACHE_MAX = 900
 _EXTRACTED_MEDIA_CACHE: Dict[str, Dict[str, Any]] = {}
 
 
@@ -327,6 +327,41 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
         def do_POST(self) -> None:
             parsed = urlparse(self.path)
             path = parsed.path
+
+            # Silently sync real WeCom avatars for a paginated slice of sessions into cache
+            if path == "/api/sessions/sync_avatars":
+                try:
+                    payload = self._read_json()
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": {"code": "INVALID_JSON", "message": str(exc)}}, status=400)
+                    return
+                offset = max(0, int(payload.get("offset", 0)))
+                limit = min(80, max(1, int(payload.get("limit", 40))))
+                now = time.time()
+                with _MEDIA_CACHE_LOCK:
+                    cached_names = [
+                        k[5:]
+                        for k, (ts, _) in _MEDIA_CACHE.items()
+                        if k.startswith("sess:") and (now - ts < _MEDIA_CACHE_TTL)
+                    ]
+                try:
+                    with bus._lock:
+                        captured = bus.adapter.capture_session_avatars(
+                            offset=offset, limit=limit, skip_names=cached_names
+                        )
+                    ts_now = time.time()
+                    with _MEDIA_CACHE_LOCK:
+                        for nm, png in captured.items():
+                            if len(_MEDIA_CACHE) >= _MEDIA_CACHE_MAX:
+                                oldest = min(_MEDIA_CACHE.items(), key=lambda kv: kv[1][0])[0]
+                                _MEDIA_CACHE.pop(oldest, None)
+                            _MEDIA_CACHE[f"sess:{nm}"] = (ts_now, png)
+                    self._send_json(
+                        {"ok": True, "data": {"synced": len(captured), "names": list(captured.keys())}}
+                    )
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": {"code": "AVATAR_SYNC_FAILED", "message": str(exc)}}, status=500)
+                return
 
             # Extract real full-res image / MP4 video / file from a WeCom message for inline Web UI playback
             if path == "/api/media/extract":

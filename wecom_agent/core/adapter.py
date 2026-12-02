@@ -105,6 +105,11 @@ class BaseIMAdapter(ABC):
     def capture_media_thumbnail(self, x: float, y: float, w: float, h: float) -> Optional[bytes]:
         return None
 
+    def capture_session_avatars(
+        self, offset: int = 0, limit: int = 40, skip_names: Optional[Sequence[str]] = None
+    ) -> Dict[str, bytes]:
+        return {}
+
     def extract_message_media(self, msg_index: int, out_dir: str) -> Dict[str, Any]:
         raise IMAdapterError("extract_message_media not supported", code="CAPABILITY_UNSUPPORTED")
 
