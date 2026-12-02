@@ -582,6 +582,55 @@ class ShadowStore:
             )
             self._conn.commit()
 
+    def apply_verified_ownership(self, chat: str, ownership: Dict[int, Dict[str, Any]]) -> int:
+        """Apply viewport-verified (is_self, sender) ground truth to cached messages and recompute signatures."""
+        if not chat or not ownership:
+            return 0
+        updated = 0
+        now = time.time()
+        with self._lock:
+            cur = self._conn.cursor()
+            for idx_raw, info in ownership.items():
+                if not isinstance(info, dict) or "is_self" not in info:
+                    continue
+                idx = int(idx_raw)
+                v_self = 1 if info["is_self"] else 0
+                v_sender = "" if v_self else str(info.get("sender") or "")
+                row = cur.execute(
+                    """
+                    SELECT rowid, msg_type, content, sender, time_str, is_self, quote_json, reactions_json, card_json
+                    FROM messages
+                    WHERE chat = ? AND msg_index = ? AND msg_type != 'system'
+                    """,
+                    (chat, idx),
+                ).fetchone()
+                if not row:
+                    continue
+                cur_self = row["is_self"]
+                cur_sender = str(row["sender"] or "")
+                new_sender = "" if v_self else (v_sender or cur_sender)
+                if cur_self != v_self or cur_sender != new_sender:
+                    sig = message_signature(
+                        {
+                            "msg_type": row["msg_type"],
+                            "content": row["content"],
+                            "sender": new_sender,
+                            "time": row["time_str"],
+                            "is_self": bool(v_self),
+                            "quote": json.loads(row["quote_json"]) if row["quote_json"] else None,
+                            "reactions": json.loads(row["reactions_json"]) if row["reactions_json"] else None,
+                            "card": json.loads(row["card_json"]) if row["card_json"] else None,
+                        }
+                    )
+                    cur.execute(
+                        "UPDATE messages SET is_self = ?, sender = ?, msg_sig = ?, updated_at = ? WHERE rowid = ?",
+                        (v_self, new_sender, sig, now, row["rowid"]),
+                    )
+                    updated += 1
+            if updated:
+                self._conn.commit()
+        return updated
+
     def search_messages(self, query: str, chat: Optional[str] = None, limit: int = 30) -> List[Dict[str, Any]]:
         q = (query or "").strip()
         if not q:

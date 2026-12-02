@@ -112,6 +112,38 @@ class TestShadowStore(unittest.TestCase):
             finally:
                 store2.close()
 
+    def test_apply_verified_ownership_updates_sig_and_ignores_system(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "shadow_own.db"
+            store = ShadowStore(db_path=db_path)
+            try:
+                msgs = [
+                    ChatMessage(index=0, msg_type="system", content="你撤回了一条消息", sender="", time="", is_self=None),
+                    ChatMessage(index=1, msg_type="media", content="[圖片 / 媒體卡片]", sender="", time="13:45", is_self=False),
+                    ChatMessage(index=2, msg_type="text", content="ok", sender="", time="", is_self=True),
+                ]
+                store.replace_chat_messages("KE.S", msgs, mark_clean=True)
+                updated = store.apply_verified_ownership(
+                    "KE.S",
+                    {
+                        0: {"is_self": True, "sender": ""},
+                        1: {"is_self": True, "sender": ""},
+                        2: {"is_self": False, "sender": ""},
+                    },
+                )
+                self.assertEqual(updated, 2)
+                after = store.get_messages("KE.S", limit=10)
+                self.assertIsNone(after[0]["is_self"])  # system message untouched
+                self.assertTrue(after[1]["is_self"])
+                self.assertFalse(after[2]["is_self"])
+                # Second identical pass must be a 0-write no-op
+                self.assertEqual(
+                    store.apply_verified_ownership("KE.S", {1: {"is_self": True, "sender": ""}, 2: {"is_self": False, "sender": ""}}),
+                    0,
+                )
+            finally:
+                store.close()
+
 
 class TestRealtimeSyncerAndDirtyBus(unittest.TestCase):
     def test_mtime_wakeup_emits_realtime_events_and_prevents_stale_reads(self) -> None:

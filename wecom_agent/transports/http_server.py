@@ -489,6 +489,7 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                     )
                     av_map = assets.get("avatars") or {}
                     med_map = assets.get("media") or {}
+                    own_map = assets.get("ownership") or {}
                     ts_now = time.time()
                     with _MEDIA_CACHE_LOCK:
                         for key, png in av_map.items():
@@ -501,11 +502,16 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                                 oldest = min(_MEDIA_CACHE.items(), key=lambda kv: kv[1][0])[0]
                                 _MEDIA_CACHE.pop(oldest, None)
                             _MEDIA_CACHE[f"mthumb:{chat_name}:{midx}"] = (ts_now, png)
+                    ownership_updated = 0
                     if bus.shadow:
                         for key, png in av_map.items():
                             bus.shadow.put_asset(f"msg:{key}", png)
                         for midx, png in med_map.items():
                             bus.shadow.put_asset(f"mthumb:{chat_name}:{midx}", png)
+                        if chat_name and own_map:
+                            ownership_updated = bus.shadow.apply_verified_ownership(chat_name, own_map)
+                            if ownership_updated > 0 and getattr(bus, "events", None):
+                                bus.events.publish({"type": "chat_synced", "chat": chat_name})
                     self._send_json(
                         {
                             "ok": True,
@@ -514,6 +520,7 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                                 "keys": list(av_map.keys()),
                                 "media_synced": len(med_map),
                                 "media_indices": sorted(med_map.keys()),
+                                "ownership_updated": ownership_updated,
                             },
                         }
                     )

@@ -792,14 +792,38 @@ class WeComMacAdapter(BaseIMAdapter):
             table_size = ax.get_size(table)
             mid_x = (table_pos[0] + table_size[0] / 2.0) if (table_pos and table_size) else None
             msg_vp_y = self._table_viewport_y(table, panes.get("window"))
+            has_member_table = "member_table" in panes
 
             rows = ax.get_rows(table)
             # AppKit AXRows is strictly ordered 0..N-1 (oldest -> newest); NEVER re-sort by Y
             # because unmaterialized offscreen rows can return None point and invert past newest rows!
             sliced = rows[-limit:] if limit > 0 else rows
             start_idx = max(0, len(rows) - len(sliced))
-            messages: List[ChatMessage] = []
 
+            _NON_SENDER_BTN_TITLES = frozenset(
+                (
+                    "按钮",
+                    "按鈕",
+                    "Button",
+                    "转发",
+                    "轉發",
+                    "下载",
+                    "下載",
+                    "更多",
+                    "播放",
+                    "暂停",
+                    "暫停",
+                    "重新编辑",
+                    "重新編輯",
+                    "打开",
+                    "打開",
+                    "保存",
+                    "查看",
+                )
+            )
+
+            # Pass 1: collect raw AX signals and message classification for every row
+            parsed_rows: List[Dict[str, Any]] = []
             for offset, row in enumerate(sliced):
                 orig_idx = start_idx + offset
                 cells = ax.get_children(row)
@@ -816,9 +840,10 @@ class WeComMacAdapter(BaseIMAdapter):
                 has_button = False
                 sender_btn_title = ""
                 small_icon_btns: List[Tuple[Tuple[float, float], Tuple[float, float]]] = []
+                empty_btns_all: List[Tuple[Optional[Tuple[float, float]], Optional[Tuple[float, float]]]] = []
+                has_any_2x2_btn = False
                 quote_btn_bottom: Optional[float] = None
                 extra_img_count = 0
-                receipt_btn_x: Optional[float] = None
 
                 for ch in children:
                     attrs = ax.get_multi_attrs(
@@ -860,28 +885,26 @@ class WeComMacAdapter(BaseIMAdapter):
                         bt = str(attrs.get("AXTitle") or "").strip()
                         bsz = attrs.get("AXSize")
                         bpt = attrs.get("AXPosition")
-                        if not bt and bsz and 14 <= bsz[0] <= 26 and 14 <= bsz[1] <= 26:
-                            if bpt:
+                        if bsz and bsz[0] <= 4 and bsz[1] <= 4:
+                            has_any_2x2_btn = True
+                        if not bt:
+                            empty_btns_all.append((bpt, bsz))
+                            if bsz and 14 <= bsz[0] <= 26 and 14 <= bsz[1] <= 26 and bpt:
                                 small_icon_btns.append((bpt, bsz))
-                                # Self-sent messages show a 15x15 read-receipt check button right on the LEFT edge of the bubble/image
-                                if 13 <= bsz[0] <= 17 and 13 <= bsz[1] <= 17 and receipt_btn_x is None:
-                                    receipt_btn_x = bpt[0]
-                        elif bt in ("按钮", "按鈕", "Button") and bsz and quote_btn_bottom is None:
-                            if bpt:
+                        elif bt in ("按钮", "按鈕", "Button"):
+                            if bsz and bsz[1] > 4 and bpt and quote_btn_bottom is None:
                                 quote_btn_bottom = bpt[1] + bsz[1]
-                        elif (
-                            not sender_btn_title
-                            and bt
-                            and bt not in ("按钮", "按鈕", "Button", "转发", "轉發", "下载", "下載", "更多", "播放", "暂停", "重新编辑")
-                        ):
-                            if bsz and 12 <= bsz[1] <= 28:
+                        elif not sender_btn_title and bt not in _NON_SENDER_BTN_TITLES:
+                            # Accept BOTH laid-out (12..28px) AND unmaterialized (2x2) group sender buttons!
+                            if bsz is None or bsz[1] <= 30:
                                 sender_btn_title = bt
 
                 # Separate WeCom emoji reaction pills ([20x20 emoji AXButton] + [h<=20 AXTextArea reactor names])
-                # so reactions never hijack image/media rows or pollute message text!
+                # so reactions never hijack image/media rows or count as self read-receipt buttons!
                 body_text_entries: List[Tuple[str, Optional[Tuple[float, float]], Optional[Tuple[float, float]]]] = []
                 reactions: List[Dict[str, Any]] = []
                 reaction_top_y: Optional[float] = None
+                matched_react_pts: set = set()
                 for v, pt, sz in raw_text_areas:
                     matched_btn = None
                     if pt and sz and sz[1] <= 20.5 and small_icon_btns:
@@ -895,6 +918,7 @@ class WeComMacAdapter(BaseIMAdapter):
                                 break
                     if matched_btn is not None:
                         bpt, bsz = matched_btn
+                        matched_react_pts.add((round(bpt[0], 1), round(bpt[1], 1)))
                         if reaction_top_y is None or bpt[1] < reaction_top_y:
                             reaction_top_y = bpt[1]
                         in_vp = (msg_vp_y[0] <= bpt[1] and bpt[1] + bsz[1] <= msg_vp_y[1]) if msg_vp_y else (bpt[1] >= 0)
@@ -917,35 +941,49 @@ class WeComMacAdapter(BaseIMAdapter):
                         body_text_entries.append((v, pt, sz))
                 text_areas = [e[0] for e in body_text_entries]
 
-                msg_type = "unknown"
-                content = ""
-                sender = ""
-                ts = ""
-                quote_obj: Optional[Dict[str, str]] = None
-                card_obj: Optional[Dict[str, Any]] = None
-                is_self: Optional[bool] = (
-                    False
-                    if sender_btn_title
-                    else (
-                        (avatar_x > mid_x)
-                        if (avatar_x is not None and mid_x is not None)
-                        else (True if receipt_btn_x is not None else False)
+                # Classify remaining non-reaction empty-title AXButtons strictly by pixel geometry:
+                #   (15, 15)        -> 1-on-1 SELF read-receipt checkmark (never on other's messages)
+                #   (17..22, 14..19)-> Group SELF read-receipt pill (in 1-on-1, 18x18 on file is download button!)
+                #   (<=4, <=4)      -> Unmaterialized read-receipt (or download on file)
+                has_btn_15 = False
+                has_btn_group_receipt = False
+                has_btn_unmat_2x2 = False
+                receipt_btn_x: Optional[float] = None
+                for bpt, bsz in empty_btns_all:
+                    if bpt and (round(bpt[0], 1), round(bpt[1], 1)) in matched_react_pts:
+                        continue
+                    if not bsz:
+                        continue
+                    bw, bh = bsz
+                    if 13 <= bw <= 17 and 13 <= bh <= 17:
+                        has_btn_15 = True
+                        if bpt and receipt_btn_x is None:
+                            receipt_btn_x = bpt[0]
+                    elif 17 <= bw <= 22 and 14 <= bh <= 19:
+                        has_btn_group_receipt = True
+                        if bpt and receipt_btn_x is None:
+                            receipt_btn_x = bpt[0]
+                    elif bw <= 4 and bh <= 4:
+                        has_btn_unmat_2x2 = True
+
+                # Avatar X is ONLY trustworthy when the row is genuinely laid out ON-SCREEN!
+                # Offscreen AppKit NSTableCellViews reuse stale left/right coordinates without layoutSubviews().
+                av_in_vp = bool(
+                    avatar_x is not None
+                    and avatar_y is not None
+                    and not has_any_2x2_btn
+                    and (
+                        (msg_vp_y[0] - 4.0 <= avatar_y <= msg_vp_y[1] - 24.0)
+                        if msg_vp_y
+                        else (avatar_y >= 0)
                     )
                 )
-                media_rect: Optional[Dict[str, int]] = None
 
                 # Separate timestamps from card titles / file sizes / quoted authors / durations
                 ts_candidates = [t for t in static_texts if is_timestamp_text(t)]
                 non_ts_texts = [t for t in static_texts if not is_timestamp_text(t)]
-                if ts_candidates:
-                    ts = ts_candidates[0]
-                # Only real AXButton sender labels (group chats) are senders; NEVER treat card/file AXStaticText in 1-on-1 chats as sender!
-                if is_self is not True and sender_btn_title:
-                    sender = sender_btn_title
+                ts = ts_candidates[0] if ts_candidates else ""
 
-                sender_y_pad = 22 if (sender and is_self is not True) else 0
-
-                # Helper flags for native structured WeCom cards (File, Forwarded Chat History, Form/Doc Card)
                 file_img_desc = next((d.lower() for d in img_descs if d.lower().startswith("file")), "")
                 is_file_size_card = (
                     not text_areas
@@ -961,6 +999,14 @@ class WeComMacAdapter(BaseIMAdapter):
                     )
                 )
 
+                msg_type = "unknown"
+                content = ""
+                quote_obj: Optional[Dict[str, str]] = None
+                card_obj: Optional[Dict[str, Any]] = None
+                voice_side: Optional[bool] = None
+                row_pt: Optional[Tuple[float, float]] = None
+                row_sz: Optional[Tuple[float, float]] = None
+
                 if any("voice" in d.lower() for d in img_descs):
                     msg_type = "voice"
                     dur_candidates = [t for t in non_ts_texts if t.endswith(('"', "”", "'")) or re.match(r"^\d+$", t)]
@@ -970,13 +1016,11 @@ class WeComMacAdapter(BaseIMAdapter):
                     ).strip()
                     content = f"[語音 {dur}]\n{existing_tx}" if existing_tx else f"[語音 {dur}]".strip()
                     if any("right" in d.lower() for d in img_descs):
-                        is_self = True
-                        sender = ""
+                        voice_side = True
                     elif any("left" in d.lower() for d in img_descs):
-                        is_self = False
+                        voice_side = False
                 elif any("play action" in d.lower() for d in img_descs):
                     msg_type = "video"
-                    # Video duration like "13:36" also matches HH:MM timestamp regex, so check trailing ts_candidates too!
                     dur_candidates = [t for t in non_ts_texts if re.match(r"^\d+:\d+$", t)]
                     if not dur_candidates and len(ts_candidates) >= 2 and re.match(r"^\d{1,2}:\d{2}$", ts_candidates[-1]):
                         dur_candidates = [ts_candidates[-1]]
@@ -984,15 +1028,6 @@ class WeComMacAdapter(BaseIMAdapter):
                     content = f"[影片 {dur}]".strip()
                     row_pt = ax.get_point(row)
                     row_sz = ax.get_size(row)
-                    if row_pt and row_sz and row_sz[1] > 40 and avatar_x is not None:
-                        y0 = (int(round(avatar_y)) + sender_y_pad) if avatar_y is not None else int(round(row_pt[1]))
-                        h0 = min(max(60, int(round(row_pt[1] + row_sz[1] - y0 - 8))), 260)
-                        in_vp = (msg_vp_y[0] <= y0 and y0 + 50 <= msg_vp_y[1]) if msg_vp_y else (y0 >= 0)
-                        if in_vp:
-                            if msg_vp_y:
-                                h0 = max(50, min(h0, int(round(msg_vp_y[1] - y0))))
-                            mx = int(round(avatar_x - 240)) if is_self else int(round(avatar_x + 40))
-                            media_rect = {"x": mx, "y": y0, "w": 225, "h": h0}
                 elif file_img_desc or is_file_size_card:
                     msg_type = "file"
                     fname = non_ts_texts[0] if non_ts_texts else "[檔案]"
@@ -1021,10 +1056,6 @@ class WeComMacAdapter(BaseIMAdapter):
                 elif large_img_rect is not None:
                     msg_type = "image"
                     content = f"[圖片 {large_img_rect['w']}×{large_img_rect['h']}]"
-                    ly = large_img_rect["y"]
-                    in_vp = (msg_vp_y[0] <= ly and ly + 20 <= msg_vp_y[1]) if msg_vp_y else (ly >= 0)
-                    if in_vp:
-                        media_rect = large_img_rect
                 elif text_areas:
                     joined_text = "\n".join(text_areas)
                     cleaned_text = joined_text.replace("\ufffc", "").strip()
@@ -1035,30 +1066,40 @@ class WeComMacAdapter(BaseIMAdapter):
                         and len(text_areas) >= 3
                         and (
                             extra_img_count > 0
-                            or any(k in joined_text for k in ("邀请大家参与收集", "邀請大家參與收集", "收集表", "在线表格", "在線表格", "智能表格", "微盘", "微盤"))
+                            or any(
+                                k in joined_text
+                                for k in (
+                                    "邀请大家参与收集",
+                                    "邀請大家參與收集",
+                                    "收集表",
+                                    "在线表格",
+                                    "在線表格",
+                                    "智能表格",
+                                    "微盘",
+                                    "微盤",
+                                )
+                            )
                         )
                     )
-                    if avatar_x is None and not sender_btn_title and not has_button and len(text_areas) == 1:
-                        # Centered system / recall / group-event notices in WeCom have no avatar & no buttons
+                    if (
+                        avatar_x is None
+                        and extra_img_count == 0
+                        and not sender_btn_title
+                        and not has_button
+                        and len(text_areas) == 1
+                        and "\ufffc" not in joined_text
+                    ):
+                        # Centered system / recall / group-event notices in WeCom have ZERO AXImages & ZERO buttons
                         msg_type = "system"
-                        is_self = None
-                        sender = ""
                         content = cleaned_text or joined_text
                     elif not cleaned_text and "\ufffc" in joined_text:
                         msg_type = "attachment"
                         content = "[表情]"
-                        if avatar_x is not None and avatar_y is not None:
-                            ey0 = int(round(avatar_y)) + sender_y_pad
-                            in_vp = (msg_vp_y[0] <= ey0 and ey0 + 42 <= msg_vp_y[1]) if msg_vp_y else (ey0 >= 0)
-                            if in_vp:
-                                ex0 = int(round(avatar_x - 54)) if is_self else int(round(avatar_x + 38))
-                                media_rect = {"x": ex0, "y": ey0, "w": 46, "h": 44}
                     elif is_rich_form_card:
                         msg_type = "card"
                         c_title = text_areas[0]
                         c_sub = text_areas[1]
                         rest = text_areas[2:]
-                        # Pair numbered fields like ["1", "你用过什么AI工具"] -> ["1  你用过什么AI工具"]
                         c_items: List[str] = []
                         ri = 0
                         while ri < len(rest):
@@ -1068,7 +1109,11 @@ class WeComMacAdapter(BaseIMAdapter):
                             else:
                                 c_items.append(rest[ri])
                                 ri += 1
-                        c_kind = "form" if any(k in joined_text for k in ("收集", "表單", "表单", "問卷", "问卷")) else ("sheet" if any(k in joined_text for k in ("表格", "sheet")) else "doc")
+                        c_kind = (
+                            "form"
+                            if any(k in joined_text for k in ("收集", "表單", "表单", "問卷", "问卷"))
+                            else ("sheet" if any(k in joined_text for k in ("表格", "sheet")) else "doc")
+                        )
                         card_obj = {"kind": c_kind, "title": c_title, "subtitle": c_sub, "items": c_items[:6]}
                         content = f"[{c_title}] {c_sub}" + (f" · {c_items[0]}" if c_items else "")
                     else:
@@ -1095,10 +1140,9 @@ class WeComMacAdapter(BaseIMAdapter):
                                     for t in text_areas[:-1]
                                     if t.strip() and t.strip().rstrip(":：").strip() != q_author_clean
                                 ]
-                            # Also check non_ts_texts after quote_labels[0] if q_parts was empty
                             if not q_parts:
                                 q_idx = non_ts_texts.index(quote_labels[0])
-                                extra_q = [t for t in non_ts_texts[q_idx + 1:] if t.strip() and t.strip() != q_author_raw]
+                                extra_q = [t for t in non_ts_texts[q_idx + 1 :] if t.strip() and t.strip() != q_author_raw]
                                 if extra_q:
                                     q_parts = extra_q
                             q_body = "\n".join(q_parts).strip() or text_areas[0].replace("\ufffc", "[表情]").strip()
@@ -1107,18 +1151,155 @@ class WeComMacAdapter(BaseIMAdapter):
                         elif quote_labels and len(text_areas) == 1:
                             q_author_raw = quote_labels[0].strip()
                             q_idx = non_ts_texts.index(quote_labels[0])
-                            extra_q = [t for t in non_ts_texts[q_idx + 1:] if t.strip() and t.strip() != q_author_raw]
+                            extra_q = [t for t in non_ts_texts[q_idx + 1 :] if t.strip() and t.strip() != q_author_raw]
                             if extra_q:
                                 quote_obj = {"author": q_author_raw, "text": "\n".join(extra_q).strip()}
                             content = text_areas[0].replace("\ufffc", "[表情]").strip()
                         else:
                             content = joined_text.replace("\ufffc", "[表情]").strip()
                 elif avatar_x is not None:
-                    # Sticker, custom emoji, or rich media card (with or without AXButton or emoji reactions)
                     msg_type = "media"
                     content = "[圖片 / 媒體卡片]" if (has_button or reactions) else "[貼圖 / 媒體卡片]"
                     row_pt = ax.get_point(row)
                     row_sz = ax.get_size(row)
+                elif non_ts_texts:
+                    msg_type = "system"
+                    content = " | ".join(non_ts_texts)
+                elif extra_img_count > 0 or has_button:
+                    # Offscreen unmaterialized rich-card/image rows expose a (2,2) AXImage or button;
+                    # distinguish tall media rows (>48px) from pure timestamp dividers (<=48px).
+                    row_sz = ax.get_size(row)
+                    if row_sz and row_sz[1] > 48:
+                        msg_type = "media"
+                        content = "[圖片 / 媒體卡片]"
+                    else:
+                        continue
+                else:
+                    # Pure timestamp dividers & unmaterialized empty recall rows have 0 AXImages and 0 AXButtons
+                    continue
+
+                parsed_rows.append(
+                    {
+                        "orig_idx": orig_idx,
+                        "msg_type": msg_type,
+                        "content": content,
+                        "ts": ts,
+                        "quote_obj": quote_obj,
+                        "card_obj": card_obj,
+                        "reactions": reactions,
+                        "reaction_top_y": reaction_top_y,
+                        "sender_btn_title": sender_btn_title,
+                        "voice_side": voice_side,
+                        "avatar_x": avatar_x,
+                        "avatar_y": avatar_y,
+                        "av_in_vp": av_in_vp,
+                        "large_img_rect": large_img_rect,
+                        "has_btn_15": has_btn_15,
+                        "has_btn_group_receipt": has_btn_group_receipt,
+                        "has_btn_unmat_2x2": has_btn_unmat_2x2,
+                        "receipt_btn_x": receipt_btn_x,
+                        "row_pt": row_pt,
+                        "row_sz": row_sz,
+                    }
+                )
+
+            # Pass 2: determine chat mode (group vs self-chat vs 1-on-1)
+            is_group_chat = has_member_table or any(bool(pr["sender_btn_title"]) for pr in parsed_rows)
+            is_self_chat = False
+            if not is_group_chat:
+                chat_title = (target or self.get_current_chat() or "").strip()
+                if chat_title in ("文件传输助手", "檔案傳輸助手", "File Transfer"):
+                    is_self_chat = True
+                else:
+                    vis_non_sys = [
+                        pr
+                        for pr in parsed_rows
+                        if pr["msg_type"] != "system" and pr["av_in_vp"] and pr["avatar_x"] is not None and mid_x is not None
+                    ]
+                    # Self-chat (e.g. messaging yourself) renders ALL visible bubbles on the right with ZERO 15x15 read-receipts
+                    if (
+                        vis_non_sys
+                        and all(pr["avatar_x"] > mid_x for pr in vis_non_sys)
+                        and not any(pr["has_btn_15"] for pr in parsed_rows)
+                    ):
+                        is_self_chat = True
+
+            # Pass 3: mathematically strict is_self & sender attribution (NEVER trust recycled offscreen avatar_x!)
+            messages: List[ChatMessage] = []
+            for pr in parsed_rows:
+                msg_type = pr["msg_type"]
+                sender_btn_title = pr["sender_btn_title"]
+                avatar_x = pr["avatar_x"]
+                avatar_y = pr["avatar_y"]
+                av_in_vp = pr["av_in_vp"]
+                is_self: Optional[bool]
+                sender = ""
+
+                if msg_type == "system":
+                    is_self = None
+                elif pr["voice_side"] is not None:
+                    is_self = pr["voice_side"]
+                    if not is_self and sender_btn_title:
+                        sender = sender_btn_title
+                elif sender_btn_title:
+                    # Group chat other-member row (100% reliable even when offscreen at 2x2)
+                    is_self = False
+                    sender = sender_btn_title
+                elif is_group_chat:
+                    if av_in_vp and avatar_x is not None and mid_x is not None:
+                        is_self = avatar_x > mid_x
+                    else:
+                        # In group chats every other-member row has sender_btn_title; missing sender_btn_title => self
+                        is_self = True
+                elif is_self_chat:
+                    is_self = True
+                else:
+                    # 1-on-1 chat with another person:
+                    #   1. Visible on-screen row (laid out by AppKit) -> exact avatar_x > mid_x
+                    #   2. Offscreen row with 15x15 read-receipt -> exact self
+                    #   3. Offscreen non-file row with unmaterialized 2x2 empty button -> exact self
+                    #   4. Offscreen row without read-receipt -> False (NEVER use recycled avatar_x!)
+                    if av_in_vp and avatar_x is not None and mid_x is not None:
+                        is_self = avatar_x > mid_x
+                    elif pr["has_btn_15"]:
+                        is_self = True
+                    elif pr["has_btn_unmat_2x2"] and msg_type != "file":
+                        is_self = True
+                    else:
+                        is_self = False
+
+                sender_y_pad = 22 if (sender and is_self is not True) else 0
+                media_rect: Optional[Dict[str, int]] = None
+                large_img_rect = pr["large_img_rect"]
+                row_pt = pr["row_pt"]
+                row_sz = pr["row_sz"]
+                reaction_top_y = pr["reaction_top_y"]
+                receipt_btn_x = pr["receipt_btn_x"]
+                reactions = pr["reactions"]
+
+                if msg_type == "video":
+                    if row_pt and row_sz and row_sz[1] > 40 and avatar_x is not None:
+                        y0 = (int(round(avatar_y)) + sender_y_pad) if avatar_y is not None else int(round(row_pt[1]))
+                        h0 = min(max(60, int(round(row_pt[1] + row_sz[1] - y0 - 8))), 260)
+                        in_vp = (msg_vp_y[0] <= y0 and y0 + 50 <= msg_vp_y[1]) if msg_vp_y else (y0 >= 0)
+                        if in_vp:
+                            if msg_vp_y:
+                                h0 = max(50, min(h0, int(round(msg_vp_y[1] - y0))))
+                            mx = int(round(avatar_x - 240)) if is_self else int(round(avatar_x + 40))
+                            media_rect = {"x": mx, "y": y0, "w": 225, "h": h0}
+                elif msg_type == "image" and large_img_rect is not None:
+                    ly = large_img_rect["y"]
+                    in_vp = (msg_vp_y[0] <= ly and ly + 20 <= msg_vp_y[1]) if msg_vp_y else (ly >= 0)
+                    if in_vp:
+                        media_rect = large_img_rect
+                elif msg_type == "attachment":
+                    if avatar_x is not None and avatar_y is not None:
+                        ey0 = int(round(avatar_y)) + sender_y_pad
+                        in_vp = (msg_vp_y[0] <= ey0 and ey0 + 42 <= msg_vp_y[1]) if msg_vp_y else (ey0 >= 0)
+                        if in_vp:
+                            ex0 = int(round(avatar_x - 54)) if is_self else int(round(avatar_x + 38))
+                            media_rect = {"x": ex0, "y": ey0, "w": 46, "h": 44}
+                elif msg_type == "media" and avatar_x is not None:
                     if row_pt and row_sz and row_sz[1] > 40:
                         y0 = (int(round(avatar_y)) + sender_y_pad) if avatar_y is not None else int(round(row_pt[1]))
                         bot_limit = (reaction_top_y - 6.0) if reaction_top_y is not None else (row_pt[1] + row_sz[1] - 8.0)
@@ -1133,43 +1314,25 @@ class WeComMacAdapter(BaseIMAdapter):
                                 w0 = 380 if (reactions or (row_sz[1] >= 80)) else 265
                             mx = int(round(avatar_x - w0 - 14)) if is_self else int(round(avatar_x + 40))
                             media_rect = {"x": mx, "y": y0, "w": w0, "h": h0}
-                elif non_ts_texts:
-                    msg_type = "system"
-                    is_self = None
-                    sender = ""
-                    content = " | ".join(non_ts_texts)
-                elif static_texts:
-                    # Offscreen recycled rich-card/image rows sometimes expose only their timestamp;
-                    # distinguish tall media rows (>48px) from pure timestamp dividers (<=48px).
-                    row_sz = ax.get_size(row)
-                    if row_sz and row_sz[1] > 48:
-                        msg_type = "media"
-                        is_self = False
-                        content = "[圖片 / 媒體卡片]"
-                    else:
-                        continue
-                else:
-                    continue
 
                 avatar_rect: Optional[Dict[str, int]] = None
-                if avatar_x is not None and avatar_y is not None:
-                    av_in_vp = (msg_vp_y[0] <= avatar_y and avatar_y + 30 <= msg_vp_y[1]) if msg_vp_y else (avatar_y >= 0)
-                    if av_in_vp:
+                if avatar_x is not None and avatar_y is not None and av_in_vp:
+                    if not msg_vp_y or (msg_vp_y[0] <= avatar_y and avatar_y + 30 <= msg_vp_y[1]):
                         avatar_rect = {"x": int(round(avatar_x)), "y": int(round(avatar_y)), "w": 30, "h": 30}
 
                 messages.append(
                     ChatMessage(
-                        index=orig_idx,
+                        index=pr["orig_idx"],
                         msg_type=msg_type,
-                        content=content,
+                        content=pr["content"],
                         sender=sender,
-                        time=ts,
+                        time=pr["ts"],
                         is_self=is_self,
                         media_rect=media_rect,
                         avatar_rect=avatar_rect,
-                        quote=quote_obj,
+                        quote=pr["quote_obj"],
                         reactions=reactions or None,
-                        card=card_obj,
+                        card=pr["card_obj"],
                     )
                 )
             return messages
@@ -1181,13 +1344,40 @@ class WeComMacAdapter(BaseIMAdapter):
             table = panes.get("msg_table")
             if not sb:
                 raise IMAdapterError("找不到訊息區捲軸 AXScrollBar。", code="UI_STRUCTURE_CHANGED")
+            # Snapshot verified bottom rows BEFORE scrolling to top so far-offscreen 1-on-1 stickers/media
+            # whose AppKit read-receipt subview gets evicted at sb=0.0 retain their exact verified ownership.
+            pre_rows = self.get_messages(limit=0)
+            pre_count = len(ax.get_rows(table)) if table else 0
             for _ in range(max(1, pages)):
                 ax.set_float(sb, "AXValue", 0.0)
                 time.sleep(0.5)
             # Always include all loaded rows up to the newest message so newer messages are never truncated
             total_now = len(ax.get_rows(table)) if table else limit
             effective_limit = max(limit, total_now) if limit > 0 else 0
-            return self.get_messages(limit=effective_limit)
+            after_rows = self.get_messages(limit=effective_limit)
+            if pre_rows and after_rows and total_now >= pre_count:
+                delta = total_now - pre_count
+                pre_by_shifted = {m.index + delta: m for m in pre_rows}
+                _MEDIA_TYPES = ("media", "image", "file", "video")
+                for m in after_rows:
+                    prev = pre_by_shifted.get(m.index)
+                    if prev is None or m.avatar_rect is not None:
+                        continue
+                    if (
+                        m.msg_type in _MEDIA_TYPES
+                        and prev.msg_type in _MEDIA_TYPES
+                        and (not m.time or not prev.time or m.time == prev.time)
+                    ):
+                        if prev.is_self is not None and m.is_self != prev.is_self:
+                            m.is_self = prev.is_self
+                            if prev.is_self:
+                                m.sender = ""
+                            elif prev.sender and not m.sender:
+                                m.sender = prev.sender
+                        if prev.msg_type == "image" and m.msg_type == "media":
+                            m.msg_type = prev.msg_type
+                            m.content = prev.content
+            return after_rows
 
     def scroll_messages_bottom(self) -> bool:
         with self._ui_lock:
@@ -1396,15 +1586,16 @@ class WeComMacAdapter(BaseIMAdapter):
         skip_media = set(int(i) for i in (skip_media_indices or ()))
         avatars: Dict[str, bytes] = {}
         media: Dict[int, bytes] = {}
+        ownership: Dict[int, Dict[str, Any]] = {}
         with self._ui_lock:
             panes = self._locate_panes()
             table = panes.get("msg_table")
             sb = panes.get("msg_scrollbar")
             if not table:
-                return {"avatars": {}, "media": {}}
+                return {"avatars": {}, "media": {}, "ownership": {}}
             vp_y = self._table_viewport_y(table, panes.get("window"))
             if not vp_y:
-                return {"avatars": {}, "media": {}}
+                return {"avatars": {}, "media": {}, "ownership": {}}
             sa_top, sa_bot = vp_y
             table_pos = ax.get_point(table)
             table_size = ax.get_size(table)
@@ -1412,7 +1603,7 @@ class WeComMacAdapter(BaseIMAdapter):
             chat_name = self.get_current_chat()
             rows = ax.get_rows(table)
             if not rows:
-                return {"avatars": {}, "media": {}}
+                return {"avatars": {}, "media": {}, "ownership": {}}
             start_idx = max(0, len(rows) - limit) if limit > 0 else 0
             target_pairs = [(start_idx + i, r) for i, r in enumerate(rows[start_idx:])]
             orig_scroll = ax.get_float(sb, "AXValue") if sb else None
@@ -1426,6 +1617,7 @@ class WeComMacAdapter(BaseIMAdapter):
                     av_x: Optional[float] = None
                     av_y: Optional[float] = None
                     sender_btn = ""
+                    has_any_2x2 = False
                     large_rect: Optional[Tuple[float, float, float, float]] = None
                     media_btn_rect: Optional[Tuple[float, float, float, float]] = None
                     img_descs: List[str] = []
@@ -1453,12 +1645,18 @@ class WeComMacAdapter(BaseIMAdapter):
                         elif role == "AXButton":
                             bt = (ax.get_str(ch, "AXTitle") or "").strip()
                             bsz = ax.get_size(ch)
+                            if bsz and bsz[0] <= 4 and bsz[1] <= 4:
+                                has_any_2x2 = True
                             if not bt and bsz and 14 <= bsz[0] <= 26 and 14 <= bsz[1] <= 26:
                                 bpt = ax.get_point(ch)
                                 if bpt:
                                     small_react_btns.append((bpt, bsz))
-                            elif not sender_btn and bt and bt not in ("按钮", "按鈕", "Button", "转发", "轉發", "下载", "下載", "更多", "播放", "暂停", "重新编辑"):
-                                if bsz and 12 <= bsz[1] <= 28:
+                            elif (
+                                not sender_btn
+                                and bt
+                                and bt not in ("按钮", "按鈕", "Button", "转发", "轉發", "下载", "下載", "更多", "播放", "暂停", "暫停", "重新编辑", "重新編輯", "打开", "打開", "保存", "查看")
+                            ):
+                                if bsz is None or bsz[1] <= 30:
                                     sender_btn = bt
                             elif bsz and bsz[0] >= 44 and bsz[1] >= 44 and media_btn_rect is None:
                                 bpt = ax.get_point(ch)
@@ -1488,17 +1686,35 @@ class WeComMacAdapter(BaseIMAdapter):
                         if not is_react:
                             text_areas.append(v)
 
-                    is_self = False if sender_btn else ((av_x > mid_x) if (av_x is not None and mid_x is not None) else False)
+                    av_visible = bool(
+                        av_x is not None
+                        and av_y is not None
+                        and not has_any_2x2
+                        and sa_top <= av_y
+                        and av_y + 24 <= sa_bot
+                    )
+                    is_self = (
+                        False
+                        if sender_btn
+                        else ((av_x > mid_x) if (av_visible and av_x is not None and mid_x is not None) else False)
+                    )
+                    if av_visible and mid_x is not None:
+                        ownership[msg_idx] = {"is_self": bool(is_self), "sender": "" if is_self else sender_btn}
 
-                    # 1. Capture speaker avatar if needed
+                    # 1. Capture speaker avatar if needed (ONLY when avatar is genuinely visible on-screen!)
                     if av_x is not None and av_y is not None:
-                        key = "_self" if is_self else (sender_btn or chat_name)
-                        if key and key not in skip_av and key not in avatars:
-                            if sa_top <= av_y and av_y + 30 <= sa_bot:
+                        if av_visible and sa_top <= av_y and av_y + 30 <= sa_bot:
+                            key = "_self" if is_self else (sender_btn or chat_name)
+                            if key and key not in skip_av and key not in avatars:
                                 png = ax.capture_window_rect_png(self.pid, av_x, av_y, 30, 30)
                                 if png:
                                     avatars[key] = png
-                            else:
+                        else:
+                            # Offscreen row: only request scroll if either speaker avatar could still be uncached
+                            if sender_btn:
+                                if sender_btn not in skip_av and sender_btn not in avatars:
+                                    uncached_offscreen += 1
+                            elif ("_self" not in skip_av and "_self" not in avatars) or (chat_name and chat_name not in skip_av and chat_name not in avatars):
                                 uncached_offscreen += 1
 
                     # 2. Capture inline preview for image / video / sticker / emoji / media card rows
@@ -1600,7 +1816,7 @@ class WeComMacAdapter(BaseIMAdapter):
                         ax.set_float(sb, "AXValue", orig_scroll)
                     except Exception:
                         pass
-        return {"avatars": avatars, "media": media}
+        return {"avatars": avatars, "media": media, "ownership": ownership}
 
     def extract_message_media(self, msg_index: int, out_dir: str) -> Dict[str, Any]:
         """Scroll message row visible and extract full-res image / MP4 video / file via native WeCom Copy, with visual snapshot fallback."""
