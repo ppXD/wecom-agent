@@ -1237,12 +1237,12 @@ class WeComMacAdapter(BaseIMAdapter):
                             vis_top = max(y0, sa_top)
                             vis_bot = min(row_bot, sa_bot)
                             h0 = min(vis_bot - vis_top, 320.0)
-                            # Only capture when at least 65% of the bubble is inside viewport (avoid sliced half-crops)
+                            # Capture when at least 55% of the bubble is inside viewport
                             full_h = max(40.0, min(row_bot - y0, 320.0))
-                            if h0 >= max(44.0, full_h * 0.65) and y0 >= sa_top - 4:
+                            if h0 >= max(44.0, full_h * 0.55):
                                 w0 = 225.0 if is_video else 260.0
                                 mx = (av_x - w0 - 12.0) if is_self else (av_x + 40.0)
-                                crop_box = (mx, y0, w0, h0)
+                                crop_box = (mx, vis_top, w0, h0)
 
                     if crop_box is not None:
                         png = ax.capture_window_rect_png(self.pid, *crop_box)
@@ -1257,11 +1257,10 @@ class WeComMacAdapter(BaseIMAdapter):
                 if rem > 0 and sb is not None:
                     vp_h = max(200.0, sa_bot - sa_top)
                     tbl_h = float(table_size[1]) if (table_size and table_size[1] > vp_h) else vp_h
-                    # Estimate scroll range covering target_pairs (near bottom of table)
-                    step = max(0.08, min(0.28, (vp_h * 0.72) / max(1.0, tbl_h - vp_h)))
+                    step = max(0.06, min(0.25, (vp_h * 0.65) / max(1.0, tbl_h - vp_h)))
                     fracs: List[float] = []
                     f = 1.0
-                    while f >= 0.0 and len(fracs) < 10:
+                    while f >= 0.0 and len(fracs) < 16:
                         fracs.append(round(f, 3))
                         if f == 0.0:
                             break
