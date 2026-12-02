@@ -2101,14 +2101,19 @@
     let mentionState = { open: false, start: -1, query: "", items: [], activeIdx: 0 };
 
     function getMentionCandidates(chat) {
+      const fromPanel = groupMembersByChat[chat];
+      if (fromPanel && fromPanel.length > 0) {
+        return Array.from(new Set(fromPanel));
+      }
+      // Fallback to recent message senders only when right member panel is unavailable
       const seen = new Set();
       const list = [];
-      for (const nm of groupMembersByChat[chat] || []) {
-        if (nm && !seen.has(nm)) { seen.add(nm); list.push(nm); }
-      }
       for (const m of currentMessages || []) {
         const s = (m.sender || "").trim();
-        if (s && !seen.has(s)) { seen.add(s); list.push(s); }
+        if (s && s.length <= 40 && !s.endsWith("...") && !seen.has(s)) {
+          seen.add(s);
+          list.push(s);
+        }
       }
       return list;
     }
@@ -2302,7 +2307,41 @@
       }
     }
 
+    function tryAtomicDeleteMention(input) {
+      const start = input.selectionStart;
+      const end = input.selectionEnd;
+      if (start !== end || start <= 0) return false;
+      const val = input.value;
+      const names = Array.from(new Set(["所有人", ...pickedMentions, ...getMentionCandidates(currentChat)]))
+        .filter(Boolean)
+        .sort((a, b) => b.length - a.length);
+      for (const nm of names) {
+        const token = `@${nm}`;
+        let idx = val.indexOf(token);
+        while (idx !== -1) {
+          const tokEnd = idx + token.length;
+          const fullEnd = val[tokEnd] === " " ? tokEnd + 1 : tokEnd;
+          // Cursor right after "@Name " or "@Name", or inside "@Name"
+          if (start > idx && start <= fullEnd) {
+            input.value = val.slice(0, idx) + val.slice(fullEnd);
+            input.setSelectionRange(idx, idx);
+            if (!input.value.includes(token)) pickedMentions.delete(nm);
+            closeMentionPopup();
+            return true;
+          }
+          idx = val.indexOf(token, idx + 1);
+        }
+      }
+      return false;
+    }
+
     document.getElementById("msgInput").addEventListener("keydown", e => {
+      if (e.key === "Backspace" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (tryAtomicDeleteMention(e.currentTarget)) {
+          e.preventDefault();
+          return;
+        }
+      }
       if (mentionState.open) {
         if (e.key === "ArrowDown") {
           e.preventDefault();

@@ -1404,19 +1404,23 @@ class WeComMacAdapter(BaseIMAdapter):
                     continue
                 name = ""
                 status = "unknown"
+                is_member_row = False
                 for ch in ax.get_children(cells[0]):
                     role = ax.get_str(ch, "AXRole")
                     if role == "AXImage":
                         d = (ax.get_str(ch, "AXDescription") or "").lower()
-                        if "online" in d:
-                            status = "online"
-                        elif "offline" in d:
-                            status = "offline"
+                        if "member" in d:
+                            is_member_row = True
+                            if "online" in d:
+                                status = "online"
+                            elif "leave" in d or "offline" in d:
+                                status = "offline"
                     elif role == "AXStaticText":
                         v = (ax.get_str(ch, "AXValue") or "").strip()
-                        if v and not v.startswith("群成员") and not v.startswith("群公告"):
-                            name = v
-                if name:
+                        if v and not v.startswith(("群成员", "群成員", "群公告", "群看板")):
+                            if not name:
+                                name = v
+                if is_member_row and name:
                     members.append(MemberInfo(index=idx, name=name, status=status))
             return members
 
@@ -1430,16 +1434,29 @@ class WeComMacAdapter(BaseIMAdapter):
                 return ""
             rows = ax.get_rows(table)
             for row in rows[:3]:
-                texts: List[str] = []
+                has_ann_header = False
+                body_texts: List[str] = []
+                static_texts: List[str] = []
                 for cell in ax.get_children(row):
                     for ch in ax.get_children(cell):
-                        if ax.get_str(ch, "AXRole") == "AXStaticText":
+                        role = ax.get_str(ch, "AXRole")
+                        if role == "AXTextArea":
                             v = (ax.get_str(ch, "AXValue") or "").strip()
                             if v:
-                                texts.append(v)
-                joined = " ".join(texts)
-                if "公告" in joined:
-                    return joined
+                                body_texts.append(v)
+                        elif role == "AXStaticText":
+                            v = (ax.get_str(ch, "AXValue") or "").strip()
+                            if v:
+                                if "公告" in v:
+                                    has_ann_header = True
+                                else:
+                                    static_texts.append(v)
+                if has_ann_header:
+                    if body_texts:
+                        return "\n".join(body_texts)
+                    if static_texts:
+                        return " ".join(static_texts)
+                    return "群公告"
             return ""
 
     # --- 6. Listeners ---
