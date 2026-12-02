@@ -37,6 +37,36 @@ class ExtendedFakeAX(FakeAXBackend):
         self.click_points: List[Tuple[float, float, bool]] = []
         self.ax_show_menu_calls: List[Any] = []
         self.input_node: Optional[FakeAXNode] = None
+        self.frontmost_pid: int = 1111
+        self.idle_seconds: float = 10.0
+        self.selected_text_works: bool = False
+        self.screen_capture_ok: bool = False
+        self.captured_png: Optional[bytes] = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+        self.scroll_sets: List[float] = []
+
+    def get_frontmost_pid(self) -> int:
+        return self.frontmost_pid
+
+    def get_user_idle_seconds(self) -> float:
+        return self.idle_seconds
+
+    def has_screen_capture_permission(self) -> bool:
+        return self.screen_capture_ok
+
+    def capture_window_rect_png(self, pid: int, x: float, y: float, w: float, h: float) -> Optional[bytes]:
+        self.events.append("capture_window_rect_png")
+        return self.captured_png if self.screen_capture_ok else None
+
+    def set_float(self, node: FakeAXNode, attr: str, val: float) -> int:
+        self.scroll_sets.append(val)
+        return 0
+
+    def set_str(self, node: FakeAXNode, attr: str, val: str) -> int:
+        if attr == "AXValue":
+            node.value = val
+        elif attr == "AXSelectedText" and self.selected_text_works:
+            node.value = f"{node.value}{val}"
+        return 0
 
     def get_action_names(self, node: FakeAXNode) -> List[str]:
         return list(self.action_names.get(id(node), []))
@@ -436,11 +466,20 @@ class TestAdapterZeroFocusBehaviors(unittest.TestCase):
                 self.assertIn("ctx_enter:f=1,m=0,c=1", fake_ax.events)
                 self.assertIn("ctx_exit:f=1,m=0,c=1", fake_ax.events)
 
-                # 2. MenuBar Paste unavailable + WECOM_AGENT_NO_FOCUS_STEAL=1 -> background PID Cmd+V, 0 activate
+                # 2a. MenuBar Paste unavailable + WeCom ALREADY frontmost -> frontmost_cmd_v, 0 activate
                 fake_ax.menubar_paste_ok = False
+                fake_ax.frontmost_pid = adapter.pid
                 with mock.patch.dict(os.environ, {"WECOM_AGENT_NO_FOCUS_STEAL": "1"}, clear=False):
-                    res_bg = adapter.send_image(str(img), target="KE.S")
-                    self.assertIn("background_pid_cmd_v", res_bg.detail)
+                    res_fm = adapter.send_image(str(img), target="KE.S")
+                    self.assertIn("frontmost_cmd_v", res_fm.detail)
+                    m_act.assert_not_called()
+
+                # 2b. MenuBar Paste unavailable + WeCom in BACKGROUND + WECOM_AGENT_NO_FOCUS_STEAL=1 -> honest FOCUS_STEAL_BLOCKED
+                fake_ax.frontmost_pid = 1111
+                with mock.patch.dict(os.environ, {"WECOM_AGENT_NO_FOCUS_STEAL": "1"}, clear=False):
+                    with self.assertRaises(IMAdapterError) as cm_img:
+                        adapter.send_image(str(img), target="KE.S")
+                    self.assertEqual(cm_img.exception.code, "FOCUS_STEAL_BLOCKED")
                     m_act.assert_not_called()
 
                 # 3. MenuBar Paste unavailable + normal mode -> brief focus fallback + clipboard & focus restore
@@ -450,6 +489,211 @@ class TestAdapterZeroFocusBehaviors(unittest.TestCase):
                 m_act.assert_called_once()
                 self.assertEqual(fake_ax.events[0], "ctx_enter:f=1,m=0,c=1")
                 self.assertEqual(fake_ax.events[-1], "ctx_exit:f=1,m=0,c=1")
+
+    def test_send_at_fallback_plain_text_and_no_focus_guard(self) -> None:
+        fake_ax = ExtendedFakeAX()
+        fake_ax.typing_populates_input = False
+        adapter, inp = _make_adapter(fake_ax, [])
+        fake_ax.input_node = inp
+
+        with (
+            mock.patch("wecom_agent.adapters.wecom_mac.adapter.ax", fake_ax),
+            mock.patch.object(adapter, "activate_window") as m_act,
+            mock.patch.object(adapter, "_commit_send"),
+            mock.patch("wecom_agent.adapters.wecom_mac.adapter.time.sleep"),
+        ):
+            # 1. fallback_plain_text=True succeeds in background via AXValue with 0 activate_window
+            with mock.patch.dict(os.environ, {"WECOM_AGENT_NO_FOCUS_STEAL": "1"}, clear=False):
+                res = adapter.send_at_message("請確認", ["Alice"], target="KE.S", fallback_plain_text=True)
+                self.assertTrue(res.ok)
+                self.assertIn("background_plain_text", res.detail)
+                self.assertEqual(inp.value, "@Alice 請確認")
+                m_act.assert_not_called()
+
+            # 2. Without fallback_plain_text under WECOM_AGENT_NO_FOCUS_STEAL=1 -> honest FOCUS_STEAL_BLOCKED (no empty send!)
+            with mock.patch.dict(os.environ, {"WECOM_AGENT_NO_FOCUS_STEAL": "1"}, clear=False):
+                with self.assertRaises(IMAdapterError) as cm:
+                    adapter.send_at_message("請確認", ["Alice"], target="KE.S", fallback_plain_text=False)
+                self.assertEqual(cm.exception.code, "FOCUS_STEAL_BLOCKED")
+                m_act.assert_not_called()
+
+    def test_mark_session_read_zero_focus_and_quote_reply_ax_selected_text(self) -> None:
+        ta = FakeAXNode(role="AXTextArea", value="原文", pos=(1450.0, 410.0), size=(200.0, 30.0))
+        row = _make_row([ta])
+        fake_ax = ExtendedFakeAX()
+        fake_ax.selected_text_works = True
+        adapter, inp = _make_adapter(fake_ax, [row])
+        switched: List[str] = []
+
+        def _fake_switch(target: str, exact: bool = False, row_index: Optional[int] = None) -> bool:
+            switched.append(target)
+            return True
+
+        adapter.switch_chat = _fake_switch  # type: ignore[method-assign]
+        with (
+            mock.patch("wecom_agent.adapters.wecom_mac.adapter.ax", fake_ax),
+            mock.patch.object(adapter, "activate_window") as m_act,
+            mock.patch("wecom_agent.adapters.wecom_mac.adapter.time.sleep"),
+        ):
+            # mark_session_read(read=True) uses background switch_chat + restore -> 0 activate_window!
+            self.assertTrue(adapter.mark_session_read("產品群", read=True))
+            self.assertEqual(switched, ["產品群", "KE.S"])
+            m_act.assert_not_called()
+
+            # quote_reply uses AXSelectedText when supported -> no dropped background type_unicode_to_pid!
+            inp.value = "@KE.S "
+            adapter._ensure_msg_row_visible = lambda idx: (row, 1960.0)  # type: ignore[method-assign]
+            adapter._find_row_bubble_point = lambda r, mx: (1460.0, 420.0)  # type: ignore[method-assign]
+            adapter._commit_send = lambda el, expected_clear_text="": None  # type: ignore[method-assign]
+            res = adapter.quote_reply(0, "@KE.S 收到已處理")
+            self.assertTrue(res.ok)
+            self.assertEqual(inp.value, "@KE.S 收到已處理")
+            self.assertEqual(fake_ax.typed_calls, [])
+
+    def test_copy_deep_card_and_bg_snapshot_and_active_user_guards(self) -> None:
+        nested_card = FakeAXNode(
+            role="AXGroup",
+            children=[FakeAXNode(role="AXButton", title="專案週報連結", description="Q4 週報摘要")],
+        )
+        row_nested = _make_row([nested_card])
+        row_img = _make_row([FakeAXNode(role="AXImage", pos=(1420.0, 410.0), size=(160.0, 120.0))])
+        fake_ax = ExtendedFakeAX()
+        fake_ax.screen_capture_ok = True
+        adapter, _ = _make_adapter(fake_ax, [row_nested, row_img])
+
+        with (
+            mock.patch("wecom_agent.adapters.wecom_mac.adapter.ax", fake_ax),
+            mock.patch.object(adapter, "activate_window") as m_act,
+            mock.patch("wecom_agent.adapters.wecom_mac.adapter.time.sleep"),
+        ):
+            # 1. Deep card scan extracts nested AXTitle/AXDescription with 0 focus steal
+            copied = adapter.copy_message_text(0)
+            self.assertIn("專案週報連結", copied)
+            m_act.assert_not_called()
+
+            # 2. extract_message_media under WECOM_AGENT_NO_FOCUS_STEAL=1 uses background window snapshot!
+            with tempfile.TemporaryDirectory() as tmp:
+                with mock.patch.dict(os.environ, {"WECOM_AGENT_NO_FOCUS_STEAL": "1"}, clear=False):
+                    res = adapter.extract_message_media(1, tmp, allow_ui_fallback=True)
+                    self.assertEqual(res["kind"], "snapshot")
+                    self.assertEqual(res["source"], "background_window_snapshot")
+                    self.assertTrue(Path(res["path"]).is_file())
+                    m_act.assert_not_called()
+
+            # 3. _is_user_actively_in_wecom guard detects active typing in WeCom
+            fake_ax.frontmost_pid = adapter.pid
+            fake_ax.idle_seconds = 0.5
+            self.assertTrue(adapter._is_user_actively_in_wecom(idle_threshold_s=3.0))
+            fake_ax.idle_seconds = 8.0
+            self.assertFalse(adapter._is_user_actively_in_wecom(idle_threshold_s=3.0))
+            fake_ax.frontmost_pid = 1111
+            fake_ax.idle_seconds = 0.1
+            self.assertFalse(adapter._is_user_actively_in_wecom(idle_threshold_s=3.0))
+
+    def test_offline_voice_asr_and_prefer_offline_zero_focus(self) -> None:
+        from wecom_agent.adapters.wecom_mac import voice_asr
+
+        with tempfile.TemporaryDirectory() as tmp:
+            silk_file = Path(tmp) / "voice.dat"
+            silk_file.write_bytes(b"\x02#!SILK_V3" + b"\x11\x22\x33")
+            self.assertTrue(voice_asr.is_silk_v3_file(silk_file))
+            stripped = voice_asr.strip_wechat_silk_header(silk_file, Path(tmp) / "clean.silk")
+            self.assertTrue(stripped.read_bytes().startswith(b"#!SILK_V3"))
+
+            wav_in = Path(tmp) / "in.wav"
+            wav_in.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 40)
+            wav_out = Path(tmp) / "out.wav"
+            dec = voice_asr.decode_voice_to_wav(wav_in, wav_out)
+            self.assertTrue(dec["ok"])
+            self.assertEqual(dec["decoder"], "passthrough_wav")
+
+            row_voice = _make_row([FakeAXNode(role="AXStaticText", value='4"')])
+            fake_ax = ExtendedFakeAX()
+            adapter, _ = _make_adapter(fake_ax, [row_voice])
+            fake_idx = mock.MagicMock()
+            fake_idx.resolve_recent_voice.return_value = {"path": str(wav_in), "kind": "audio"}
+            adapter._local_index = fake_idx
+
+            with (
+                mock.patch("wecom_agent.adapters.wecom_mac.adapter.ax", fake_ax),
+                mock.patch.object(adapter, "activate_window") as m_act,
+                mock.patch.object(
+                    voice_asr,
+                    "transcribe_voice_file",
+                    return_value={"text": "這是離線轉寫的語音內容", "engine": "macos_speech_on_device"},
+                ),
+            ):
+                txt = adapter.transcribe_voice_message(0, prefer_offline=True)
+                self.assertEqual(txt, "這是離線轉寫的語音內容")
+                m_act.assert_not_called()
+
+    def test_start_listening_protects_active_user_and_restores_open_chat(self) -> None:
+        from wecom_agent.core.models import ChatMessage, ChatSession
+
+        fake_ax = ExtendedFakeAX()
+        adapter, _ = _make_adapter(fake_ax, [], chat_title="KE.S")
+        adapter._listeners = {}
+        adapter._last_seen = {}
+        adapter._listen_mode = "whitelist"
+        adapter._filter_mute = True
+        adapter._global_callback = None
+        adapter._listening = False
+        adapter._listen_thread = None
+        adapter._stop_event = threading.Event()
+        switched: List[str] = []
+        events_got: List[Any] = []
+
+        # Sequence of session snapshots: initial baseline, then new message in 產品群 while user busy, then another while user idle
+        snaps = iter(
+            [
+                [ChatSession(index=0, name="產品群", preview="old", time="10:00")],
+                [ChatSession(index=0, name="產品群", preview="new_while_busy", time="10:01")],
+                [ChatSession(index=0, name="產品群", preview="new_while_idle", time="10:02")],
+            ]
+        )
+        cur_snap = [ChatSession(index=0, name="產品群", preview="old", time="10:00")]
+
+        def _fake_list_sessions(limit: int = 30, offset: int = 0, _bg: bool = False):
+            nonlocal cur_snap
+            try:
+                cur_snap = next(snaps)
+            except StopIteration:
+                pass
+            return cur_snap
+
+        def _fake_switch(target: str, exact: bool = False, row_index: Optional[int] = None) -> bool:
+            switched.append(target)
+            return True
+
+        adapter.list_sessions = _fake_list_sessions  # type: ignore[method-assign]
+        adapter.switch_chat = _fake_switch  # type: ignore[method-assign]
+        adapter.get_messages = lambda target=None, limit=30, _bg=False: [  # type: ignore[method-assign]
+            ChatMessage(index=0, msg_type="text", content="full_msg_body", time="10:02")
+        ]
+
+        with mock.patch("wecom_agent.adapters.wecom_mac.adapter.ax", fake_ax):
+            adapter.add_listener("產品群", lambda ev: events_got.append(ev))
+            # 1. User is actively typing inside WeCom -> listener MUST NOT switch chats!
+            fake_ax.frontmost_pid = adapter.pid
+            fake_ax.idle_seconds = 0.2
+            adapter.start_listening(interval=0.04)
+            deadline = time.perf_counter() + 2.0
+            while len(events_got) < 1 and time.perf_counter() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(len(events_got), 1)
+            self.assertEqual(events_got[0].message.content, "new_while_busy")
+            self.assertEqual(switched, [])
+
+            # 2. User leaves WeCom -> listener switches to read full body AND restores KE.S!
+            fake_ax.frontmost_pid = 1111
+            fake_ax.idle_seconds = 10.0
+            deadline = time.perf_counter() + 2.0
+            while len(events_got) < 2 and time.perf_counter() < deadline:
+                time.sleep(0.02)
+            adapter.stop_listening()
+            self.assertEqual(len(events_got), 2)
+            self.assertEqual(events_got[1].message.content, "full_msg_body")
+            self.assertEqual(switched, ["產品群", "KE.S"])
 
     def test_no_focus_steal_blocks_context_menu_actions_and_open_media_restores_mouse(self) -> None:
         ta = FakeAXNode(role="AXTextArea", value="hello", pos=(1450.0, 410.0), size=(200.0, 30.0))
@@ -593,6 +837,101 @@ class TestBusRestoreChatAndIdleWait(unittest.TestCase):
                 self.assertEqual(adapter.get_current_chat(), "文件传输助手")
             finally:
                 shadow.close()
+
+    def test_webhook_image_file_upload_and_mentions_zero_ui(self) -> None:
+        import base64
+        import hashlib
+        import json
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        received: List[Tuple[str, bytes, str]] = []
+
+        class _MockWeComRobot(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+            def do_POST(self) -> None:
+                n = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(n)
+                ct = self.headers.get("Content-Type", "")
+                received.append((self.path, body, ct))
+                if "/webhook/upload_media" in self.path:
+                    resp = json.dumps({"errcode": 0, "errmsg": "ok", "type": "file", "media_id": "MEDIA_TEST_999"}).encode()
+                else:
+                    resp = json.dumps({"errcode": 0, "errmsg": "ok"}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+
+        srv = HTTPServer(("127.0.0.1", 0), _MockWeComRobot)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                img = Path(tmp) / "chart.png"
+                img_bytes = b"\x89PNG\r\n\x1a\n" + b"\xAB" * 64
+                img.write_bytes(img_bytes)
+                doc = Path(tmp) / "report.pdf"
+                doc_bytes = b"%PDF-1.4\nhello report"
+                doc.write_bytes(doc_bytes)
+
+                wh_url = f"http://127.0.0.1:{port}/cgi-bin/webhook/send?key=TESTKEY"
+                bus = CommandBus(
+                    adapter=MockAdapter(),
+                    policy=PolicyEngine(PolicyConfig(allow_external_write=True)),
+                )
+
+                # 1. Image webhook (dry_run + live base64/md5 verification)
+                r_img_dry = bus.execute("notify.webhook.send", {"webhook_url": wh_url, "image_path": str(img), "dry_run": True})
+                self.assertTrue(r_img_dry["ok"], r_img_dry)
+                self.assertEqual(r_img_dry["data"]["md5"], hashlib.md5(img_bytes).hexdigest())
+                self.assertEqual(len(received), 0)
+
+                r_img = bus.execute("notify.webhook.send", {"webhook_url": wh_url, "image_path": str(img)})
+                self.assertTrue(r_img["ok"], r_img)
+                img_payload = json.loads(received[-1][1].decode("utf-8"))
+                self.assertEqual(img_payload["msgtype"], "image")
+                self.assertEqual(img_payload["image"]["md5"], hashlib.md5(img_bytes).hexdigest())
+                self.assertEqual(base64.b64decode(img_payload["image"]["base64"]), img_bytes)
+
+                # 2. File webhook (dry_run + live 2-step upload_media -> send file)
+                r_file_dry = bus.execute("notify.webhook.send", {"webhook_url": wh_url, "file_path": str(doc), "dry_run": True})
+                self.assertTrue(r_file_dry["ok"], r_file_dry)
+                self.assertIn("/webhook/upload_media", r_file_dry["data"]["upload_endpoint"])
+
+                r_file = bus.execute("notify.webhook.send", {"webhook_url": wh_url, "file_path": str(doc)})
+                self.assertTrue(r_file["ok"], r_file)
+                self.assertEqual(r_file["data"]["media_id"], "MEDIA_TEST_999")
+                up_path, up_body, up_ct = received[-2]
+                self.assertIn("/cgi-bin/webhook/upload_media", up_path)
+                self.assertIn("type=file", up_path)
+                self.assertIn("key=TESTKEY", up_path)
+                self.assertIn("multipart/form-data", up_ct)
+                self.assertIn(doc_bytes, up_body)
+                send_file_payload = json.loads(received[-1][1].decode("utf-8"))
+                self.assertEqual(send_file_payload, {"msgtype": "file", "file": {"media_id": "MEDIA_TEST_999"}})
+
+                # 3. Text @mention webhook (mentioned_list + mentioned_mobile_list)
+                r_at = bus.execute(
+                    "notify.webhook.send",
+                    {
+                        "webhook_url": wh_url,
+                        "content": "請查收報告",
+                        "mentioned_list": ["@all"],
+                        "mentioned_mobile_list": ["13800138000"],
+                    },
+                )
+                self.assertTrue(r_at["ok"], r_at)
+                at_payload = json.loads(received[-1][1].decode("utf-8"))
+                self.assertEqual(at_payload["msgtype"], "text")
+                self.assertEqual(at_payload["text"]["mentioned_list"], ["@all"])
+                self.assertEqual(at_payload["text"]["mentioned_mobile_list"], ["13800138000"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":

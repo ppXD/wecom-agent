@@ -319,24 +319,30 @@ class WeComAgent:
 
     def send_webhook(
         self,
-        content: str,
+        content: str = "",
         *,
+        image_path: Optional[str] = None,
+        file_path: Optional[str] = None,
         webhook_url: Optional[str] = None,
         target: Optional[str] = None,
         msg_type: str = "markdown",
         mentioned_list: Optional[Sequence[str]] = None,
+        mentioned_mobile_list: Optional[Sequence[str]] = None,
         payload_format: str = "auto",
         dry_run: bool = False,
     ) -> Dict[str, Any]:
-        """Deliver a zero-UI background notification via HTTPS Webhook (WeCom robot or generic JSON)."""
+        """Deliver a zero-UI background notification (text/markdown/@mentions/image/file) via HTTPS Webhook."""
         return self.call(
             "notify.webhook.send",
             {
                 "content": content,
+                "image_path": image_path,
+                "file_path": file_path,
                 "webhook_url": webhook_url,
                 "target": target,
                 "msg_type": msg_type,
                 "mentioned_list": list(mentioned_list) if mentioned_list is not None else None,
+                "mentioned_mobile_list": list(mentioned_mobile_list) if mentioned_mobile_list is not None else None,
                 "payload_format": payload_format,
                 "dry_run": dry_run,
             },
@@ -413,6 +419,7 @@ class WeComAgent:
         target: Optional[str] = None,
         dry_run: bool = False,
         *,
+        fallback_plain_text: bool = False,
         restore_chat: bool = False,
         wait_idle_seconds: float = 0.0,
     ) -> Dict[str, Any]:
@@ -423,6 +430,7 @@ class WeComAgent:
                 "at_members": list(at_members),
                 "target": target,
                 "dry_run": dry_run,
+                "fallback_plain_text": fallback_plain_text,
                 "restore_chat": restore_chat,
                 "wait_idle_seconds": wait_idle_seconds,
             },

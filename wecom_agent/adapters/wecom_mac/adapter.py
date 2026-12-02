@@ -303,8 +303,8 @@ class WeComMacAdapter(BaseIMAdapter):
                     checked.add(idx)
                     if _row_matches(rows[idx]):
                         return rows[idx]
-        # 2. Fallback linear scan
-        for idx in range(min(total, 250)):
+        # 2. Fallback linear scan (scan full session_table up to 1000 rows so deep chats avoid search_field focus!)
+        for idx in range(min(total, 1000)):
             if idx in checked:
                 continue
             if _row_matches(rows[idx]):
@@ -519,6 +519,26 @@ class WeComMacAdapter(BaseIMAdapter):
         import os
 
         return os.environ.get("WECOM_AGENT_NO_FOCUS_STEAL", "").strip().lower() in ("1", "true", "yes", "on")
+
+    def _is_user_actively_in_wecom(self, idle_threshold_s: float = 3.0) -> bool:
+        """Return True iff WeCom is currently frontmost AND user had keyboard/mouse activity within `idle_threshold_s`."""
+        front_fn = getattr(ax, "get_frontmost_pid", None)
+        idle_fn = getattr(ax, "get_user_idle_seconds", None)
+        if front_fn is None or idle_fn is None:
+            return False
+        try:
+            return int(front_fn() or 0) == self.pid and float(idle_fn()) < float(idle_threshold_s)
+        except Exception:
+            return False
+
+    def _is_wecom_frontmost(self) -> bool:
+        front_fn = getattr(ax, "get_frontmost_pid", None)
+        if front_fn is None:
+            return False
+        try:
+            return int(front_fn() or 0) == self.pid
+        except Exception:
+            return False
 
     def _user_context(
         self,
@@ -899,9 +919,20 @@ class WeComMacAdapter(BaseIMAdapter):
             time.sleep(0.45)
             ax.send_key_to_pid(self.pid, ax.KEYCODE_RETURN)
             time.sleep(0.28)
+            # Clean up search field and restore composer focus so intra-WeCom typing isn't stuck in search bar
+            try:
+                if (ax.get_str(sf, "AXValue") or "").strip():
+                    ax.set_str(sf, "AXValue", "")
+            except Exception:
+                pass
             self._invalidate_panes_cache()
             cur_after = (self.get_current_chat() or "").strip()
-            return (cur_after == target) if exact else (bool(cur_after) and target in cur_after)
+            ok_switch = (cur_after == target) if exact else (bool(cur_after) and target in cur_after)
+            if ok_switch:
+                inp = self._locate_panes().get("input_area")
+                if inp:
+                    ax.set_bool(inp, "AXFocused", True)
+            return ok_switch
 
     def search_sessions(self, keyword: str, auto_open: bool = False) -> List[str]:
         with self._ui_lock:
@@ -949,6 +980,25 @@ class WeComMacAdapter(BaseIMAdapter):
         return self._session_context_action(target, kws)
 
     def mark_session_read(self, target: str, read: bool = True) -> bool:
+        if read:
+            # Zero-focus fast path: selecting the chat via AXSelected=True clears its unread badge
+            # completely in the background without activating WeCom or opening a context menu!
+            with self._fg_lock():
+                orig_chat = ""
+                try:
+                    orig_chat = self.get_current_chat()
+                except Exception:
+                    orig_chat = ""
+                try:
+                    if self.switch_chat(target, exact=True):
+                        time.sleep(0.15)
+                        return True
+                finally:
+                    if orig_chat and orig_chat != target:
+                        try:
+                            self.switch_chat(orig_chat, exact=True)
+                        except Exception:
+                            pass
         kws = ["标为已读", "標為已讀", "Mark as Read"] if read else ["标为未读", "標為未讀", "Mark as Unread"]
         return self._session_context_action(target, kws)
 
@@ -1571,24 +1621,53 @@ class WeComMacAdapter(BaseIMAdapter):
     def copy_message_text(self, msg_index: int) -> str:
         with self._ui_lock:
             row = self._get_msg_row(msg_index)
-            # Fast zero-focus / zero-clipboard path: extract AXTextArea (and clean AXStaticText cards) directly
+            # Fast zero-focus / zero-clipboard path: deeply scan AX subtree (depth <= 4) for text & rich card labels
             direct_texts: List[str] = []
             static_texts: List[str] = []
-            for cell in ax.get_children(row):
-                for ch in ax.get_children(cell):
+            meta_texts: List[str] = []
+            _IGNORE_LABELS = frozenset(
+                (
+                    "已读", "已讀", "未读", "未讀", "转换完成", "轉換完成",
+                    "按钮", "按鈕", "Button", "转发", "轉發", "下载", "下載",
+                    "更多", "播放", "暂停", "暫停", "重新编辑", "重新編輯",
+                    "打开", "打開", "保存", "查看", "voice", "play action",
+                )
+            )
+
+            def _collect_text(el: int, depth: int = 0) -> None:
+                if depth > 4:
+                    return
+                for ch in ax.get_children(el):
                     role = ax.get_str(ch, "AXRole")
                     if role == "AXTextArea":
                         v = (ax.get_str(ch, "AXValue") or "").replace("\ufffc", "").strip()
-                        if v:
+                        if v and v not in direct_texts:
                             direct_texts.append(v)
                     elif role == "AXStaticText":
                         v = (ax.get_str(ch, "AXValue") or "").replace("\ufffc", "").strip()
-                        if v and not is_timestamp_text(v) and v not in ("已读", "已讀", "未读", "未讀", "转换完成", "轉換完成"):
+                        if v and not is_timestamp_text(v) and v not in _IGNORE_LABELS and v not in static_texts:
                             static_texts.append(v)
+                    else:
+                        for attr in ("AXTitle", "AXDescription", "AXHelp"):
+                            v = (ax.get_str(ch, attr) or "").replace("\ufffc", "").strip()
+                            if (
+                                v
+                                and len(v) >= 2
+                                and not is_timestamp_text(v)
+                                and v not in _IGNORE_LABELS
+                                and v.lower() not in _IGNORE_LABELS
+                                and v not in meta_texts
+                            ):
+                                meta_texts.append(v)
+                    _collect_text(ch, depth + 1)
+
+            _collect_text(row, 0)
             if direct_texts:
                 return "\n".join(direct_texts)
             if static_texts:
                 return "\n".join(static_texts)
+            if meta_texts:
+                return "\n".join(meta_texts)
 
             # Fallback for non-AX rich cards: preserve user focus, mouse, and clipboard!
             with self._user_context(restore_focus=True, restore_mouse=True, restore_clipboard=True):
@@ -1600,7 +1679,15 @@ class WeComMacAdapter(BaseIMAdapter):
                 time.sleep(0.15)
                 return ax.get_clipboard_text()
 
-    def transcribe_voice_message(self, msg_index: int) -> str:
+    def transcribe_voice_message(
+        self,
+        msg_index: int,
+        *,
+        since_ts: Optional[float] = None,
+        prefer_offline: bool = False,
+    ) -> str:
+        import os
+
         with self._ui_lock:
             # 1. Zero-focus fast path: if already transcribed in AXTextArea, return immediately without touching UI!
             row0 = self._get_msg_row(msg_index)
@@ -1614,7 +1701,25 @@ class WeComMacAdapter(BaseIMAdapter):
             if existing:
                 return "\n".join(existing)
 
-            # 2. Trigger WeCom native voice-to-text, restoring user focus & mouse IMMEDIATELY before waiting 1.2s for ASR!
+            # 2. Zero-UI offline ASR path (cached Caches/Voices/ + Whisper / macOS Speech.framework)
+            want_offline = (
+                prefer_offline
+                or self._no_focus_steal()
+                or os.environ.get("WECOM_AGENT_OFFLINE_VOICE_ASR", "").strip().lower() in ("1", "true", "yes", "on")
+            )
+            if want_offline:
+                try:
+                    from .voice_asr import transcribe_voice_file
+
+                    hit = self._get_local_index().resolve_recent_voice(since_ts=since_ts)
+                    if hit and hit.get("path"):
+                        asr = transcribe_voice_file(Path(hit["path"]))
+                        if asr and str(asr.get("text") or "").strip():
+                            return str(asr["text"]).strip()
+                except Exception:
+                    pass
+
+            # 3. Trigger WeCom native voice-to-text, restoring user focus & mouse IMMEDIATELY before waiting 1.2s for ASR!
             with self._user_context(restore_focus=True, restore_mouse=True):
                 self._brief_activate_if_allowed("transcribe_voice_message")
                 row, mid_x = self._ensure_msg_row_visible(msg_index)
@@ -1732,13 +1837,13 @@ class WeComMacAdapter(BaseIMAdapter):
 
             try:
                 _, rem = _scan_visible_slice()
-                if rem > 0 and sb is not None and total_rows > 1:
+                if rem > 0 and sb is not None and total_rows > 1 and not self._is_user_actively_in_wecom(idle_threshold_s=5.0):
                     vis_rows = max(1, int((sa_bot - sa_top) // 64))
                     max_scroll_rows = max(1, total_rows - vis_rows)
                     step = max(1, vis_rows - 2)
                     pos_idx = offset
                     while pos_idx < end_idx and rem > 0:
-                        if self._fg_waiting > 0:
+                        if self._fg_waiting > 0 or self._is_user_actively_in_wecom(idle_threshold_s=5.0):
                             break
                         frac = min(1.0, max(0.0, pos_idx / float(max_scroll_rows)))
                         ax.set_float(sb, "AXValue", frac)
@@ -1975,7 +2080,7 @@ class WeComMacAdapter(BaseIMAdapter):
             try:
                 initial_row_count = len(rows)
                 rem = _scan_visible()
-                if rem > 0 and sb is not None:
+                if rem > 0 and sb is not None and not self._is_user_actively_in_wecom(idle_threshold_s=5.0):
                     vp_h = max(200.0, sa_bot - sa_top)
                     tbl_h = float(table_size[1]) if (table_size and table_size[1] > vp_h) else vp_h
                     # CRITICAL: stay safely below WeCom's top auto-pagination trigger zone (~top 20% / 250px)
@@ -1989,7 +2094,7 @@ class WeComMacAdapter(BaseIMAdapter):
                             break
                         f = max(min_frac, f - step)
                     for frac in fracs:
-                        if rem <= 0 or self._fg_waiting > 0:
+                        if rem <= 0 or self._fg_waiting > 0 or self._is_user_actively_in_wecom(idle_threshold_s=5.0):
                             break
                         ax.set_float(sb, "AXValue", frac)
                         # Let AppKit + CoreAnimation finish repainting scrolled msg_table before CGWindowListCreateImage
@@ -2098,6 +2203,62 @@ class WeComMacAdapter(BaseIMAdapter):
             out["duration_seconds"] = hit["duration_seconds"]
         return out
 
+    def _capture_row_snapshot_png(self, row: int, mid_x: Optional[float], msg_vp_y: Optional[Tuple[float, float]]) -> Optional[bytes]:
+        """Capture an uncached media bubble via background CGWindowListCreateImage (zero focus steal!)."""
+        if not getattr(ax, "has_screen_capture_permission", lambda: False)():
+            return None
+        avatar_x: Optional[float] = None
+        avatar_y: Optional[float] = None
+        large_rect: Optional[Tuple[float, float, float, float]] = None
+        has_sender_btn = False
+        is_emoji_only = False
+        for cell in ax.get_children(row):
+            for ch in ax.get_children(cell):
+                role = ax.get_str(ch, "AXRole")
+                if role == "AXImage":
+                    sz = ax.get_size(ch)
+                    d = (ax.get_str(ch, "AXDescription") or "").strip()
+                    if not sz:
+                        continue
+                    w, h = sz
+                    pt = ax.get_point(ch)
+                    if not pt:
+                        continue
+                    if avatar_x is None and 20 <= w <= 42 and 20 <= h <= 42 and not d:
+                        avatar_x, avatar_y = pt[0], pt[1]
+                    elif (w > 45 or h > 45) and large_rect is None:
+                        large_rect = (pt[0], pt[1], w, h)
+                elif role == "AXButton":
+                    bt = (ax.get_str(ch, "AXTitle") or "").strip()
+                    if bt and bt not in ("按钮", "按鈕", "Button", "转发", "轉發", "下载", "下載"):
+                        bsz = ax.get_size(ch)
+                        if bsz and 12 <= bsz[1] <= 28:
+                            has_sender_btn = True
+                elif role == "AXTextArea":
+                    v = (ax.get_str(ch, "AXValue") or "").strip()
+                    if v and not v.replace("\ufffc", "").strip():
+                        is_emoji_only = True
+
+        if large_rect:
+            return ax.capture_window_rect_png(self.pid, *large_rect)
+        if avatar_x is not None:
+            rpt = ax.get_point(row)
+            rsz = ax.get_size(row)
+            if rpt and rsz:
+                is_self = (avatar_x > mid_x) if (mid_x is not None and not has_sender_btn) else False
+                y_pad = 22.0 if (has_sender_btn and not is_self) else 0.0
+                y0 = (avatar_y + y_pad) if avatar_y is not None else rpt[1]
+                if is_emoji_only:
+                    mx = (avatar_x - 54.0) if is_self else (avatar_x + 38.0)
+                    return ax.capture_window_rect_png(self.pid, mx, y0, 46.0, 44.0)
+                h0 = min(max(70.0, (rpt[1] + rsz[1]) - y0 - 6.0), 340.0)
+                if msg_vp_y:
+                    y0 = max(y0, msg_vp_y[0])
+                    h0 = max(50.0, min(h0, msg_vp_y[1] - y0))
+                mx = (avatar_x - 280.0) if is_self else (avatar_x + 40.0)
+                return ax.capture_window_rect_png(self.pid, mx, y0, 265.0, h0)
+        return None
+
     def extract_message_media(
         self,
         msg_index: int,
@@ -2123,6 +2284,43 @@ class WeComMacAdapter(BaseIMAdapter):
 
         with self._fg_lock():
             msg_index = self._resolve_verified_msg_index(msg_index, expected_content)
+            # Zero-focus background window snapshot path when WECOM_AGENT_NO_FOCUS_STEAL=1
+            # (CGWindowListCreateImage captures occluded background windows without raising WeCom!)
+            if self._no_focus_steal():
+                panes_bg = self._locate_panes()
+                sb_bg = panes_bg.get("msg_scrollbar")
+                orig_scroll_bg = ax.get_float(sb_bg, "AXValue") if sb_bg else None
+                try:
+                    row_bg, mid_x_bg = self._ensure_msg_row_visible(msg_index)
+                    msg_table_bg = panes_bg.get("msg_table")
+                    vp_bg = self._table_viewport_y(msg_table_bg, panes_bg.get("window")) if msg_table_bg else None
+                    snap_bg = self._capture_row_snapshot_png(row_bg, mid_x_bg, vp_bg)
+                    if snap_bg:
+                        dest_dir = Path(out_dir)
+                        dest_dir.mkdir(parents=True, exist_ok=True)
+                        snap_path = dest_dir / f"snap_{uuid.uuid4().hex[:10]}.png"
+                        snap_path.write_bytes(snap_bg)
+                        return {
+                            "kind": "snapshot",
+                            "path": str(snap_path),
+                            "stored_name": snap_path.name,
+                            "name": snap_path.name,
+                            "filename": snap_path.name,
+                            "mime": "image/png",
+                            "mime_type": "image/png",
+                            "size": len(snap_bg),
+                            "size_bytes": len(snap_bg),
+                            "source": "background_window_snapshot",
+                            "text": "",
+                        }
+                finally:
+                    if sb_bg is not None and orig_scroll_bg is not None:
+                        try:
+                            ax.set_float(sb_bg, "AXValue", orig_scroll_bg)
+                        except Exception:
+                            pass
+                self._brief_activate_if_allowed("extract_message_media")
+
             with self._user_context(restore_focus=True, restore_mouse=True, restore_clipboard=True):
                 self._brief_activate_if_allowed("extract_message_media")
                 panes0 = self._locate_panes()
@@ -2133,61 +2331,7 @@ class WeComMacAdapter(BaseIMAdapter):
                     panes = self._locate_panes()
                     msg_table = panes.get("msg_table")
                     msg_vp_y = self._table_viewport_y(msg_table, panes.get("window")) if msg_table else None
-
-                    # Inspect row geometry for an accurate live visual snapshot fallback
-                    avatar_x: Optional[float] = None
-                    avatar_y: Optional[float] = None
-                    large_rect: Optional[Tuple[float, float, float, float]] = None
-                    has_sender_btn = False
-                    is_emoji_only = False
-                    for cell in ax.get_children(row):
-                        for ch in ax.get_children(cell):
-                            role = ax.get_str(ch, "AXRole")
-                            if role == "AXImage":
-                                sz = ax.get_size(ch)
-                                d = (ax.get_str(ch, "AXDescription") or "").strip()
-                                if not sz:
-                                    continue
-                                w, h = sz
-                                pt = ax.get_point(ch)
-                                if not pt:
-                                    continue
-                                if avatar_x is None and 20 <= w <= 42 and 20 <= h <= 42 and not d:
-                                    avatar_x, avatar_y = pt[0], pt[1]
-                                elif (w > 45 or h > 45) and large_rect is None:
-                                    large_rect = (pt[0], pt[1], w, h)
-                            elif role == "AXButton":
-                                bt = (ax.get_str(ch, "AXTitle") or "").strip()
-                                if bt and bt not in ("按钮", "按鈕", "Button", "转发", "轉發", "下载", "下載"):
-                                    bsz = ax.get_size(ch)
-                                    if bsz and 12 <= bsz[1] <= 28:
-                                        has_sender_btn = True
-                            elif role == "AXTextArea":
-                                v = (ax.get_str(ch, "AXValue") or "").strip()
-                                if v and not v.replace("\ufffc", "").strip():
-                                    is_emoji_only = True
-
-                    snap_png: Optional[bytes] = None
-                    if ax.has_screen_capture_permission():
-                        if large_rect:
-                            snap_png = ax.capture_window_rect_png(self.pid, *large_rect)
-                        elif avatar_x is not None:
-                            rpt = ax.get_point(row)
-                            rsz = ax.get_size(row)
-                            if rpt and rsz:
-                                is_self = (avatar_x > mid_x) if (mid_x is not None and not has_sender_btn) else False
-                                y_pad = 22.0 if (has_sender_btn and not is_self) else 0.0
-                                y0 = (avatar_y + y_pad) if avatar_y is not None else rpt[1]
-                                if is_emoji_only:
-                                    mx = (avatar_x - 54.0) if is_self else (avatar_x + 38.0)
-                                    snap_png = ax.capture_window_rect_png(self.pid, mx, y0, 46.0, 44.0)
-                                else:
-                                    h0 = min(max(70.0, (rpt[1] + rsz[1]) - y0 - 6.0), 340.0)
-                                    if msg_vp_y:
-                                        y0 = max(y0, msg_vp_y[0])
-                                        h0 = max(50.0, min(h0, msg_vp_y[1] - y0))
-                                    mx = (avatar_x - 280.0) if is_self else (avatar_x + 40.0)
-                                    snap_png = ax.capture_window_rect_png(self.pid, mx, y0, 265.0, h0)
+                    snap_png = self._capture_row_snapshot_png(row, mid_x, msg_vp_y)
 
                     # Try native WeCom "复制" (Copy) to extract the real MP4 video / full-res image / file
                     extracted: Dict[str, Any] = {"kind": "none"}
@@ -2352,7 +2496,7 @@ class WeComMacAdapter(BaseIMAdapter):
             return SendResult(ok=True, target=resolved_target, content=content, dry_run=False, detail="Sent via AXValue + Return")
 
     def _paste_in_background_or_brief_focus(self, input_area: int, resolved_target: str, *, wait_after_s: float = 0.35) -> str:
-        """Attempt zero-focus paste via AXMenuBar '编辑->粘贴' / PID Cmd+V; fall back to brief activate only if needed."""
+        """Attempt zero-focus paste via AXMenuBar '编辑->粘贴' (or frontmost Cmd+V); honor WECOM_AGENT_NO_FOCUS_STEAL strictly."""
         ax.set_bool(input_area, "AXFocused", True)
         time.sleep(0.06)
         self._verify_still_on_target(resolved_target)
@@ -2364,12 +2508,22 @@ class WeComMacAdapter(BaseIMAdapter):
             time.sleep(0.2)
             return "background_menubar_paste"
 
-        if self._no_focus_steal():
+        # If WeCom is ALREADY the frontmost app, Cmd+V works directly with zero focus steal!
+        if self._is_wecom_frontmost():
             ax.send_key_to_pid(self.pid, ax.KEYCODE_V, flags=ax.FLAG_COMMAND)
             time.sleep(wait_after_s)
             ax.send_key_to_pid(self.pid, ax.KEYCODE_RETURN)
             time.sleep(0.2)
-            return "background_pid_cmd_v"
+            return "frontmost_cmd_v"
+
+        # Empirically verified on macOS WeCom 5.x: AppKit drops Cmd+V when NSApp.isActive == NO.
+        # Under WECOM_AGENT_NO_FOCUS_STEAL=1, refuse honestly instead of silently pretending success!
+        if self._no_focus_steal():
+            raise IMAdapterError(
+                "企業微信處於背景態時，macOS AppKit 會停用貼上選單並忽略 Cmd+V；已啟用 WECOM_AGENT_NO_FOCUS_STEAL=1，已中止發送以避免假成功。",
+                code="FOCUS_STEAL_BLOCKED",
+                remediation="群組發圖／發檔請改用 100% 零 UI 的 notify.webhook.send（支援 image_path / file_path），或關閉 WECOM_AGENT_NO_FOCUS_STEAL 允許自動閃切還原。",
+            )
 
         self.activate_window()
         time.sleep(0.08)
@@ -2388,6 +2542,7 @@ class WeComMacAdapter(BaseIMAdapter):
         at_members: Sequence[str],
         target: Optional[str] = None,
         dry_run: bool = False,
+        fallback_plain_text: bool = False,
     ) -> SendResult:
         with self._fg_lock():
             resolved_target = self._switch_and_verify_write_target(target)
@@ -2418,22 +2573,41 @@ class WeComMacAdapter(BaseIMAdapter):
                     ax.type_unicode_to_pid(self.pid, content)
                     time.sleep(0.08)
 
-            # Background-first: type via PID-targeted CGEventPostToPid WITHOUT stealing focus!
+            # Background-first: try PID-targeted typing (succeeds when WeCom is frontmost or accepts background TSM)
             _type_mentions()
             typed_val = (ax.get_str(input_area, "AXValue") or "").strip()
-            mode = "background_pid"
-            if not typed_val and not self._no_focus_steal():
-                with self._user_context(restore_focus=True, restore_mouse=False):
-                    self.activate_window()
-                    time.sleep(0.06)
-                    _type_mentions()
-                    self._verify_still_on_target(resolved_target)
-                    self._commit_send(input_area, expected_clear_text=content or preview)
-                    return SendResult(ok=True, target=resolved_target, content=preview, dry_run=False, detail="Sent @mention (brief_focus_fallback)")
+            if typed_val:
+                self._verify_still_on_target(resolved_target)
+                self._commit_send(input_area, expected_clear_text=content or preview)
+                return SendResult(ok=True, target=resolved_target, content=preview, dry_run=False, detail="Sent @mention (background_pid)")
 
-            self._verify_still_on_target(resolved_target)
-            self._commit_send(input_area, expected_clear_text=content or preview)
-            return SendResult(ok=True, target=resolved_target, content=preview, dry_run=False, detail=f"Sent @mention ({mode})")
+            # Zero-focus plain-text fallback when caller explicitly opts in (AXValue + Return works 100% in background!)
+            if fallback_plain_text:
+                ax.set_bool(input_area, "AXFocused", True)
+                time.sleep(0.05)
+                err = ax.set_str(input_area, "AXValue", preview)
+                if err != 0:
+                    raise IMAdapterError(f"寫入輸入框失敗 (AXError={err})。", code="SEND_FAILED")
+                time.sleep(0.06)
+                self._verify_still_on_target(resolved_target)
+                self._commit_send(input_area, expected_clear_text=preview)
+                return SendResult(ok=True, target=resolved_target, content=preview, dry_run=False, detail="Sent @mention (background_plain_text)")
+
+            # Empirically verified: macOS TSM drops background '@' typing when NSApp.isActive == NO
+            if self._no_focus_steal():
+                raise IMAdapterError(
+                    "企業微信處於背景態時，macOS TSM 會忽略 '@' 鍵盤輸入而無法彈出原生 @ 選單；已啟用 WECOM_AGENT_NO_FOCUS_STEAL=1。",
+                    code="FOCUS_STEAL_BLOCKED",
+                    remediation="群組 @ 提醒請改用 100% 零 UI 的 notify.webhook.send（傳入 mentioned_list），或傳入 fallback_plain_text=true，或關閉 WECOM_AGENT_NO_FOCUS_STEAL。",
+                )
+
+            with self._user_context(restore_focus=True, restore_mouse=False):
+                self.activate_window()
+                time.sleep(0.06)
+                _type_mentions()
+                self._verify_still_on_target(resolved_target)
+                self._commit_send(input_area, expected_clear_text=content or preview)
+                return SendResult(ok=True, target=resolved_target, content=preview, dry_run=False, detail="Sent @mention (brief_focus_fallback)")
 
     def send_image(
         self, image_path: str, target: Optional[str] = None, dry_run: bool = False
@@ -2505,8 +2679,14 @@ class WeComMacAdapter(BaseIMAdapter):
                     ax.set_bool(input_area, "AXFocused", True)
                     time.sleep(0.05)
                     if rest:
-                        ax.type_unicode_to_pid(self.pid, rest)
-                        time.sleep(0.08)
+                        # Prefer background-safe AXSelectedText (empirically verified err=0 even when WeCom is inactive!),
+                        # preserving WeCom's native @Author pill; fall back to type_unicode_to_pid only if unchanged.
+                        ax.set_str(input_area, "AXSelectedText", rest)
+                        time.sleep(0.05)
+                        after_sel = (ax.get_str(input_area, "AXValue") or "").replace("\u2060", "").strip()
+                        if rest not in after_sel:
+                            ax.type_unicode_to_pid(self.pid, rest)
+                            time.sleep(0.08)
                     self._verify_still_on_target(resolved_target)
                     self._commit_send(input_area, expected_clear_text=content)
                     return SendResult(ok=True, target=resolved_target, content=content, dry_run=False, detail="Sent native quote reply")
@@ -2662,6 +2842,30 @@ class WeComMacAdapter(BaseIMAdapter):
         self._stop_event.clear()
         self._listening = True
 
+        def _read_latest_non_disruptively(s: ChatSession) -> ChatMessage:
+            """Read latest message from `s` without stealing the user's open chat when actively using WeCom."""
+            orig_chat = ""
+            try:
+                orig_chat = self.get_current_chat()
+            except Exception:
+                orig_chat = ""
+            if orig_chat == s.name:
+                msgs = self.get_messages(limit=3)
+                return msgs[-1] if msgs else ChatMessage(index=-1, msg_type="text", content=s.preview, time=s.time)
+            # If user is actively typing/reading inside WeCom right now, NEVER yank their open chat away!
+            if self._is_user_actively_in_wecom(idle_threshold_s=3.0):
+                return ChatMessage(index=-1, msg_type="text", content=s.preview, time=s.time)
+            try:
+                self.switch_chat(s.name, exact=True, row_index=s.index)
+                msgs = self.get_messages(limit=3)
+                return msgs[-1] if msgs else ChatMessage(index=-1, msg_type="text", content=s.preview, time=s.time)
+            finally:
+                if orig_chat and orig_chat != s.name:
+                    try:
+                        self.switch_chat(orig_chat, exact=True)
+                    except Exception:
+                        pass
+
         def _loop() -> None:
             while not self._stop_event.is_set():
                 try:
@@ -2675,11 +2879,7 @@ class WeComMacAdapter(BaseIMAdapter):
                                         prev = self._last_seen.get(who)
                                         if prev is not None and sig != prev and s.preview:
                                             self._last_seen[who] = sig
-                                            self.switch_chat(s.name, exact=True, row_index=s.index)
-                                            msgs = self.get_messages(limit=3)
-                                            latest = msgs[-1] if msgs else ChatMessage(
-                                                index=-1, msg_type="text", content=s.preview, time=s.time
-                                            )
+                                            latest = _read_latest_non_disruptively(s)
                                             cb(
                                                 ListenerEvent(
                                                     event_id=f"evt_{uuid.uuid4().hex[:10]}",
@@ -2700,11 +2900,7 @@ class WeComMacAdapter(BaseIMAdapter):
                                 sig = (s.preview, s.time)
                                 if self._last_seen.get(s.name) != sig and s.preview:
                                     self._last_seen[s.name] = sig
-                                    self.switch_chat(s.name, exact=True, row_index=s.index)
-                                    msgs = self.get_messages(limit=3)
-                                    latest = msgs[-1] if msgs else ChatMessage(
-                                        index=-1, msg_type="text", content=s.preview, time=s.time
-                                    )
+                                    latest = _read_latest_non_disruptively(s)
                                     self._global_callback(
                                         ListenerEvent(
                                             event_id=f"evt_{uuid.uuid4().hex[:10]}",

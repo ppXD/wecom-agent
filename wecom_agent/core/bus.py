@@ -919,7 +919,12 @@ class CommandBus:
         def h_voice_transcribe(p: Dict[str, Any]) -> tuple[Any, str]:
             self._ensure_target(p.get("target") or None)
             idx = int(p["msg_index"])
-            text = self.adapter.transcribe_voice_message(msg_index=idx)
+            kwargs: Dict[str, Any] = {"msg_index": idx}
+            if p.get("since_ts") is not None and _supports_kwarg(self.adapter.transcribe_voice_message, "since_ts"):
+                kwargs["since_ts"] = float(p["since_ts"])
+            if p.get("prefer_offline") and _supports_kwarg(self.adapter.transcribe_voice_message, "prefer_offline"):
+                kwargs["prefer_offline"] = bool(p["prefer_offline"])
+            text = self.adapter.transcribe_voice_message(**kwargs)
             if self.shadow:
                 self.shadow.save_transcript(self.adapter.get_current_chat(), idx, text)
             return {"msg_index": idx, "text": text}, f"transcribed {len(text)} chars"
@@ -1166,11 +1171,20 @@ class CommandBus:
                 raise IMAdapterError("at_members is required", code="INVALID_PARAMS")
             dry_run = bool(p.get("dry_run", False))
             restore_chat = bool(p.get("restore_chat", False))
+            fallback_plain_text = bool(p.get("fallback_plain_text", False))
             target = p.get("target") or None
 
             def _do() -> tuple[Any, str]:
                 actual = self._prepare_write_target("message.send_at", target, dry_run=dry_run)
-                res = self.adapter.send_at_message(content=content, at_members=at_members, target=actual, dry_run=dry_run)
+                kwargs: Dict[str, Any] = {
+                    "content": content,
+                    "at_members": at_members,
+                    "target": actual,
+                    "dry_run": dry_run,
+                }
+                if fallback_plain_text and _supports_kwarg(self.adapter.send_at_message, "fallback_plain_text"):
+                    kwargs["fallback_plain_text"] = True
+                res = self.adapter.send_at_message(**kwargs)
                 if not res.dry_run:
                     self._wake_shadow(res.target)
                 return asdict(res), f"AT {at_members} -> {res.target!r}"
@@ -1481,9 +1495,14 @@ class CommandBus:
             }, f"{len(items)} indexed conversations"
 
         def h_notify_webhook(p: Dict[str, Any]) -> tuple[Any, str]:
+            import base64
+            import hashlib
+
             content = str(p.get("content") or "")
-            if not content:
-                raise IMAdapterError("content is required", code="INVALID_PARAMS")
+            image_path_raw = str(p.get("image_path") or "").strip()
+            file_path_raw = str(p.get("file_path") or "").strip()
+            if not content and not image_path_raw and not file_path_raw:
+                raise IMAdapterError("content, image_path, or file_path is required", code="INVALID_PARAMS")
             dry_run = bool(p.get("dry_run", False))
             alias = str(p.get("target") or "").strip()
             raw_url = str(p.get("webhook_url") or "").strip()
@@ -1515,26 +1534,206 @@ class CommandBus:
                     code="POLICY_BLOCKED",
                 )
 
-            msg_type = str(p.get("msg_type", "markdown")).lower()
-            if msg_type not in ("markdown", "text"):
+            msg_type = str(p.get("msg_type") or "").strip().lower()
+            if file_path_raw:
+                msg_type = "file"
+            elif image_path_raw:
+                msg_type = "image"
+            elif msg_type not in ("markdown", "text", "image", "file"):
                 msg_type = "markdown"
+
             fmt = str(p.get("payload_format", "auto")).lower()
             mentioned = [str(m).strip() for m in (p.get("mentioned_list") or []) if str(m).strip()]
-
+            mentioned_mobile = [str(m).strip() for m in (p.get("mentioned_mobile_list") or []) if str(m).strip()]
             use_wecom_fmt = fmt == "wecom" or (fmt == "auto" and ("qyapi.weixin.qq.com" in host or "/webhook/send" in parsed.path))
+            masked_endpoint = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+
+            def _post_json(url: str, payload: Dict[str, Any]) -> tuple[int, Any]:
+                req = urllib.request.Request(
+                    url,
+                    data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                    headers={"Content-Type": "application/json; charset=utf-8"},
+                    method="POST",
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=20.0) as resp:
+                        sc = int(getattr(resp, "status", 200))
+                        raw_txt = resp.read().decode("utf-8", errors="replace")
+                except urllib.error.HTTPError as http_err:
+                    err_body = http_err.read().decode("utf-8", errors="replace")[:300]
+                    raise IMAdapterError(f"Webhook HTTP {http_err.code}: {err_body}", code="WEBHOOK_ERROR") from http_err
+                except Exception as exc:
+                    raise IMAdapterError(f"Webhook 請求失敗：{exc}", code="WEBHOOK_ERROR") from exc
+                parsed_resp: Any
+                try:
+                    parsed_resp = json.loads(raw_txt)
+                except Exception:
+                    parsed_resp = raw_txt[:300]
+                if isinstance(parsed_resp, dict) and "errcode" in parsed_resp and int(parsed_resp.get("errcode", 0)) != 0:
+                    raise IMAdapterError(
+                        f"WeCom Webhook 回傳錯誤 errcode={parsed_resp.get('errcode')}: {parsed_resp.get('errmsg', '')}",
+                        code="WEBHOOK_ERROR",
+                    )
+                return sc, parsed_resp
+
+            # --- 1. Zero-UI Image Webhook (base64 + md5) ---
+            if msg_type == "image":
+                if not image_path_raw:
+                    raise IMAdapterError("image_path is required for msg_type='image'", code="INVALID_PARAMS")
+                img_file = Path(image_path_raw).expanduser().resolve()
+                if not img_file.is_file():
+                    raise IMAdapterError(f"找不到圖片檔案：{img_file}", code="FILE_NOT_FOUND")
+                img_bytes = img_file.read_bytes()
+                img_md5 = hashlib.md5(img_bytes).hexdigest()
+                if dry_run:
+                    return {
+                        "ok": True,
+                        "dry_run": True,
+                        "endpoint": masked_endpoint,
+                        "target": alias or masked_endpoint,
+                        "msg_type": "image",
+                        "payload_format": "wecom" if use_wecom_fmt else "raw",
+                        "filename": img_file.name,
+                        "size_bytes": len(img_bytes),
+                        "md5": img_md5,
+                    }, f"DRY_RUN webhook image ({img_file.name}) -> {masked_endpoint}"
+                img_b64 = base64.b64encode(img_bytes).decode("ascii")
+                if use_wecom_fmt:
+                    body_obj: Dict[str, Any] = {"msgtype": "image", "image": {"base64": img_b64, "md5": img_md5}}
+                else:
+                    body_obj = {"msg_type": "image", "filename": img_file.name, "size_bytes": len(img_bytes), "md5": img_md5, "base64": img_b64}
+                status_code, resp_json = _post_json(raw_url, body_obj)
+                return {
+                    "ok": True,
+                    "dry_run": False,
+                    "status_code": status_code,
+                    "endpoint": masked_endpoint,
+                    "target": alias or masked_endpoint,
+                    "msg_type": "image",
+                    "filename": img_file.name,
+                    "size_bytes": len(img_bytes),
+                    "md5": img_md5,
+                    "response": resp_json,
+                }, f"WEBHOOK IMAGE {status_code} ({img_file.name}) -> {masked_endpoint}"
+
+            # --- 2. Zero-UI File Webhook (upload_media -> media_id -> file message) ---
+            if msg_type == "file":
+                if not file_path_raw:
+                    raise IMAdapterError("file_path is required for msg_type='file'", code="INVALID_PARAMS")
+                doc_file = Path(file_path_raw).expanduser().resolve()
+                if not doc_file.is_file():
+                    raise IMAdapterError(f"找不到檔案：{doc_file}", code="FILE_NOT_FOUND")
+                doc_bytes = doc_file.read_bytes()
+                upload_path = parsed.path.replace("/webhook/send", "/webhook/upload_media") if "/webhook/send" in parsed.path else f"{parsed.path.rstrip('/')}/upload_media"
+                q_pairs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+                q_dict = dict(q_pairs)
+                q_dict["type"] = "file"
+                upload_url = urllib.parse.urlunparse(
+                    (parsed.scheme, parsed.netloc, upload_path, "", urllib.parse.urlencode(q_dict), "")
+                )
+                masked_upload = f"{parsed.scheme}://{parsed.netloc}{upload_path}"
+                if dry_run:
+                    return {
+                        "ok": True,
+                        "dry_run": True,
+                        "endpoint": masked_endpoint,
+                        "upload_endpoint": masked_upload,
+                        "target": alias or masked_endpoint,
+                        "msg_type": "file",
+                        "payload_format": "wecom" if use_wecom_fmt else "raw",
+                        "filename": doc_file.name,
+                        "size_bytes": len(doc_bytes),
+                    }, f"DRY_RUN webhook file ({doc_file.name}) -> {masked_endpoint}"
+
+                if use_wecom_fmt:
+                    boundary = f"----WeComAgentBoundary{uuid.uuid4().hex}"
+                    safe_fname = doc_file.name.replace('"', "_").replace("\r", "").replace("\n", "")
+                    mp_parts = [
+                        f"--{boundary}\r\n".encode("utf-8"),
+                        f'Content-Disposition: form-data; name="media"; filename="{safe_fname}"; filelength={len(doc_bytes)}\r\n'.encode("utf-8"),
+                        b"Content-Type: application/octet-stream\r\n\r\n",
+                        doc_bytes,
+                        f"\r\n--{boundary}--\r\n".encode("utf-8"),
+                    ]
+                    mp_body = b"".join(mp_parts)
+                    up_req = urllib.request.Request(
+                        upload_url,
+                        data=mp_body,
+                        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+                        method="POST",
+                    )
+                    try:
+                        with urllib.request.urlopen(up_req, timeout=45.0) as up_resp:
+                            up_raw = up_resp.read().decode("utf-8", errors="replace")
+                    except urllib.error.HTTPError as http_err:
+                        err_body = http_err.read().decode("utf-8", errors="replace")[:300]
+                        raise IMAdapterError(f"Webhook upload_media HTTP {http_err.code}: {err_body}", code="WEBHOOK_ERROR") from http_err
+                    except Exception as exc:
+                        raise IMAdapterError(f"Webhook upload_media 失敗：{exc}", code="WEBHOOK_ERROR") from exc
+                    try:
+                        up_json = json.loads(up_raw)
+                    except Exception as exc:
+                        raise IMAdapterError(f"Webhook upload_media 回傳非 JSON：{up_raw[:200]}", code="WEBHOOK_ERROR") from exc
+                    if not isinstance(up_json, dict) or int(up_json.get("errcode", 0)) != 0 or not up_json.get("media_id"):
+                        raise IMAdapterError(
+                            f"Webhook upload_media 錯誤：{up_json}",
+                            code="WEBHOOK_ERROR",
+                        )
+                    media_id = str(up_json["media_id"])
+                    status_code, resp_json = _post_json(raw_url, {"msgtype": "file", "file": {"media_id": media_id}})
+                    return {
+                        "ok": True,
+                        "dry_run": False,
+                        "status_code": status_code,
+                        "endpoint": masked_endpoint,
+                        "target": alias or masked_endpoint,
+                        "msg_type": "file",
+                        "filename": doc_file.name,
+                        "size_bytes": len(doc_bytes),
+                        "media_id": media_id,
+                        "response": resp_json,
+                    }, f"WEBHOOK FILE {status_code} ({doc_file.name}) -> {masked_endpoint}"
+                else:
+                    body_obj = {
+                        "msg_type": "file",
+                        "filename": doc_file.name,
+                        "size_bytes": len(doc_bytes),
+                        "base64": base64.b64encode(doc_bytes).decode("ascii"),
+                    }
+                    status_code, resp_json = _post_json(raw_url, body_obj)
+                    return {
+                        "ok": True,
+                        "dry_run": False,
+                        "status_code": status_code,
+                        "endpoint": masked_endpoint,
+                        "target": alias or masked_endpoint,
+                        "msg_type": "file",
+                        "filename": doc_file.name,
+                        "size_bytes": len(doc_bytes),
+                        "response": resp_json,
+                    }, f"WEBHOOK FILE {status_code} ({doc_file.name}) -> {masked_endpoint}"
+
+            # --- 3. Text / Markdown Webhook (with native @mentioned_list / @mentioned_mobile_list) ---
+            if not content:
+                raise IMAdapterError("content is required for text/markdown webhook", code="INVALID_PARAMS")
             if use_wecom_fmt:
-                if msg_type == "text":
-                    body_obj: Dict[str, Any] = {"msgtype": "text", "text": {"content": content}}
+                if msg_type == "text" or mentioned or mentioned_mobile:
+                    msg_type = "text"
+                    text_obj: Dict[str, Any] = {"content": content}
                     if mentioned:
-                        body_obj["text"]["mentioned_list"] = mentioned
+                        text_obj["mentioned_list"] = mentioned
+                    if mentioned_mobile:
+                        text_obj["mentioned_mobile_list"] = mentioned_mobile
+                    body_obj = {"msgtype": "text", "text": text_obj}
                 else:
                     body_obj = {"msgtype": "markdown", "markdown": {"content": content}}
             else:
                 body_obj = {"msg_type": msg_type, "content": content}
                 if mentioned:
                     body_obj["mentioned_list"] = mentioned
+                if mentioned_mobile:
+                    body_obj["mentioned_mobile_list"] = mentioned_mobile
 
-            masked_endpoint = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
             if dry_run:
                 return {
                     "ok": True,
@@ -1544,34 +1743,11 @@ class CommandBus:
                     "msg_type": msg_type,
                     "payload_format": "wecom" if use_wecom_fmt else "raw",
                     "content": content,
+                    "mentioned_list": mentioned,
+                    "mentioned_mobile_list": mentioned_mobile,
                 }, f"DRY_RUN webhook -> {masked_endpoint}"
 
-            req = urllib.request.Request(
-                raw_url,
-                data=json.dumps(body_obj, ensure_ascii=False).encode("utf-8"),
-                headers={"Content-Type": "application/json; charset=utf-8"},
-                method="POST",
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=15.0) as resp:
-                    status_code = int(getattr(resp, "status", 200))
-                    resp_raw = resp.read().decode("utf-8", errors="replace")
-            except urllib.error.HTTPError as http_err:
-                err_body = http_err.read().decode("utf-8", errors="replace")[:300]
-                raise IMAdapterError(f"Webhook HTTP {http_err.code}: {err_body}", code="WEBHOOK_ERROR") from http_err
-            except Exception as exc:
-                raise IMAdapterError(f"Webhook 請求失敗：{exc}", code="WEBHOOK_ERROR") from exc
-
-            resp_json: Any = None
-            try:
-                resp_json = json.loads(resp_raw)
-            except Exception:
-                resp_json = resp_raw[:300]
-            if isinstance(resp_json, dict) and "errcode" in resp_json and int(resp_json.get("errcode", 0)) != 0:
-                raise IMAdapterError(
-                    f"WeCom Webhook 回傳錯誤 errcode={resp_json.get('errcode')}: {resp_json.get('errmsg', '')}",
-                    code="WEBHOOK_ERROR",
-                )
+            status_code, resp_json = _post_json(raw_url, body_obj)
             return {
                 "ok": True,
                 "dry_run": False,
