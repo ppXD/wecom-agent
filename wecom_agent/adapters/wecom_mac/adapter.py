@@ -206,6 +206,99 @@ class WeComMacAdapter(BaseIMAdapter):
             raise IMAdapterError(f"msg_index {msg_index} 超出範圍 (0..{len(rows)-1})。", code="INVALID_PARAMS")
         return rows[msg_index]
 
+    def _ensure_msg_row_visible(self, msg_index: int) -> tuple[int, Optional[float]]:
+        """Scroll msg_table so `msg_index` is inside the visible viewport; return (row, mid_x)."""
+        panes = self._locate_panes()
+        scroll = panes.get("msg_scroll")
+        sb = panes.get("msg_scrollbar")
+        table = panes.get("msg_table")
+        if not table:
+            raise IMAdapterError("找不到訊息列表 AXTable。", code="UI_STRUCTURE_CHANGED")
+
+        s_pt = ax.get_point(scroll) if scroll else ax.get_point(table)
+        s_sz = ax.get_size(scroll) if scroll else ax.get_size(table)
+        top_y = (s_pt[1] + 12) if s_pt else 80.0
+        bot_y = (s_pt[1] + s_sz[1] - 12) if (s_pt and s_sz) else 900.0
+        mid_x = (s_pt[0] + s_sz[0] / 2.0) if (s_pt and s_sz) else None
+
+        rows = ax.get_rows(table)
+        if not (0 <= msg_index < len(rows)):
+            raise IMAdapterError(f"msg_index {msg_index} 超出範圍 (0..{len(rows)-1})。", code="INVALID_PARAMS")
+
+        row = rows[msg_index]
+        r_pt = ax.get_point(row)
+        r_sz = ax.get_size(row)
+        if r_pt and r_sz:
+            cy = r_pt[1] + min(r_sz[1] / 2.0, 80.0)
+            if top_y <= cy <= bot_y:
+                return row, mid_x
+
+        if sb and len(rows) > 1:
+            # Scroll proportionally and refine up to 4 steps until row center lands in viewport
+            ratio = max(0.0, min(1.0, msg_index / max(1, len(rows) - 1)))
+            for _ in range(5):
+                ax.set_float(sb, "AXValue", ratio)
+                time.sleep(0.18)
+                rows = ax.get_rows(table)
+                if msg_index >= len(rows):
+                    break
+                row = rows[msg_index]
+                r_pt, r_sz = ax.get_point(row), ax.get_size(row)
+                if not (r_pt and r_sz):
+                    break
+                cy = r_pt[1] + min(r_sz[1] / 2.0, 80.0)
+                if top_y <= cy <= bot_y:
+                    break
+                step = 0.08 if cy > bot_y else -0.08
+                ratio = max(0.0, min(1.0, ratio + step))
+        return row, mid_x
+
+    def _find_row_bubble_point(self, row: int, mid_x: Optional[float]) -> Optional[Tuple[float, float]]:
+        """Find an accurate on-screen click point on the actual message bubble inside `row`."""
+        cells = ax.get_children(row)
+        if not cells:
+            return None
+        children = ax.get_children(cells[0])
+
+        voice_pt = None
+        media_pt = None
+        text_pt = None
+        avatar_pt = None
+        avatar_sz = None
+
+        for ch in children:
+            role = ax.get_str(ch, "AXRole")
+            pt = ax.get_point(ch)
+            sz = ax.get_size(ch)
+            if not (pt and sz):
+                continue
+            if role == "AXImage":
+                d = (ax.get_str(ch, "AXDescription") or "").lower()
+                if "voice" in d or "play action" in d:
+                    voice_pt = (pt[0] + max(sz[0], 16) / 2.0, pt[1] + max(sz[1], 16) / 2.0)
+                elif (sz[0] > 45 or sz[1] > 45) and pt[1] > 0:
+                    media_pt = (pt[0] + sz[0] / 2.0, pt[1] + sz[1] / 2.0)
+                elif 20 <= sz[0] <= 42 and 20 <= sz[1] <= 42 and not d and avatar_pt is None:
+                    avatar_pt, avatar_sz = pt, sz
+            elif role == "AXTextArea" and sz[0] > 4 and sz[1] > 4 and pt[1] > 0:
+                text_pt = (pt[0] + min(sz[0], 180) / 2.0, pt[1] + min(sz[1], 60) / 2.0)
+
+        for candidate in (voice_pt, media_pt, text_pt):
+            if candidate and candidate[1] > 0:
+                return candidate
+
+        # Custom-drawn media/video/attachment bubble next to the 30x30 avatar
+        if avatar_pt and avatar_sz and avatar_pt[1] > 0:
+            is_right = (mid_x is not None and avatar_pt[0] > mid_x)
+            bx = (avatar_pt[0] - 80.0) if is_right else (avatar_pt[0] + avatar_sz[0] + 80.0)
+            by = avatar_pt[1] + 35.0
+            return (bx, by)
+
+        r_pt, r_sz = ax.get_point(row), ax.get_size(row)
+        if r_pt and r_sz and r_pt[1] > 0:
+            return (r_pt[0] + r_sz[0] / 2.0, r_pt[1] + min(r_sz[1] / 2.0, 60.0))
+        return None
+
     def _commit_send(self, input_area: int, expected_clear_text: Optional[str] = None) -> None:
         ax.send_key_to_pid(self.pid, ax.KEYCODE_RETURN)
         time.sleep(0.18)
@@ -302,9 +395,16 @@ class WeComMacAdapter(BaseIMAdapter):
 
     def activate_window(self) -> bool:
         with self._ui_lock:
+            subprocess.run(
+                ["osascript", "-e", 'tell application id "com.tencent.WeWorkMac" to activate'],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
             win = self._main_window()
             ax.set_bool(self._app, "AXFrontmost", True)
             ax.perform_action(win, "AXRaise")
+            time.sleep(0.12)
             return True
 
     def minimize_window(self) -> bool:
@@ -361,6 +461,7 @@ class WeComMacAdapter(BaseIMAdapter):
                     continue
                 texts: List[str] = []
                 unread = ""
+                avatar_rect: Optional[Dict[str, int]] = None
                 for ch in ax.get_children(cells[0]):
                     role = ax.get_str(ch, "AXRole")
                     if role == "AXStaticText":
@@ -369,6 +470,17 @@ class WeComMacAdapter(BaseIMAdapter):
                         t = (ax.get_str(ch, "AXTitle") or "").strip()
                         if t:
                             unread = t
+                    elif role == "AXImage" and avatar_rect is None:
+                        sz = ax.get_size(ch)
+                        if sz and 32 <= sz[0] <= 54 and 32 <= sz[1] <= 54:
+                            pt = ax.get_point(ch)
+                            if pt and pt[1] >= 0:
+                                avatar_rect = {
+                                    "x": int(round(pt[0])),
+                                    "y": int(round(pt[1])),
+                                    "w": int(round(sz[0])),
+                                    "h": int(round(sz[1])),
+                                }
                 if not texts or not texts[0]:
                     continue
                 results.append(
@@ -378,6 +490,7 @@ class WeComMacAdapter(BaseIMAdapter):
                         preview=texts[1] if len(texts) > 1 else "",
                         time=texts[2] if len(texts) > 2 else "",
                         unread=unread,
+                        avatar_rect=avatar_rect,
                     )
                 )
             return results
@@ -493,6 +606,7 @@ class WeComMacAdapter(BaseIMAdapter):
             row = self._find_session_row(target)
             if not row:
                 raise IMAdapterError(f"找不到會話：{target}", code="TARGET_NOT_FOUND")
+            self.activate_window()
             chosen = ax.click_context_menu_item(self._app, row, keywords, pid=self.pid)
             return chosen is not None
 
@@ -647,6 +761,10 @@ class WeComMacAdapter(BaseIMAdapter):
                 else:
                     continue
 
+                avatar_rect: Optional[Dict[str, int]] = None
+                if avatar_x is not None and avatar_y is not None and avatar_y >= 0:
+                    avatar_rect = {"x": int(round(avatar_x)), "y": int(round(avatar_y)), "w": 30, "h": 30}
+
                 messages.append(
                     ChatMessage(
                         index=start_idx + offset,
@@ -656,6 +774,7 @@ class WeComMacAdapter(BaseIMAdapter):
                         time=ts,
                         is_self=is_self,
                         media_rect=media_rect,
+                        avatar_rect=avatar_rect,
                     )
                 )
             return messages
@@ -682,43 +801,73 @@ class WeComMacAdapter(BaseIMAdapter):
     def copy_message_text(self, msg_index: int) -> str:
         with self._ui_lock:
             row = self._get_msg_row(msg_index)
-            chosen = ax.click_context_menu_item(self._app, row, ["复制", "複製", "Copy"], pid=self.pid)
+            # Fast silent path: if row already has clean AXTextArea text, return directly without stealing focus
+            direct_texts: List[str] = []
+            for cell in ax.get_children(row):
+                for ch in ax.get_children(cell):
+                    if ax.get_str(ch, "AXRole") == "AXTextArea":
+                        v = (ax.get_str(ch, "AXValue") or "").replace("\ufffc", "").strip()
+                        if v:
+                            direct_texts.append(v)
+            if direct_texts:
+                return "\n".join(direct_texts)
+
+            # Fallback for rich cards/attachments: activate WeCom, scroll row visible, right-click bubble -> 复制
+            self.activate_window()
+            row, mid_x = self._ensure_msg_row_visible(msg_index)
+            pt = self._find_row_bubble_point(row, mid_x)
+            if not pt:
+                raise IMAdapterError(f"無法定位訊息列 {msg_index} 氣泡位置。", code="ACTION_UNAVAILABLE")
+            chosen = ax.click_context_menu_at(self._app, pt[0], pt[1], ["复制", "複製", "Copy"], pid=self.pid)
             if not chosen:
                 raise IMAdapterError(f"訊息列 {msg_index} 找不到「複製」選單項。", code="ACTION_UNAVAILABLE")
-            time.sleep(0.12)
+            time.sleep(0.15)
             return ax.get_clipboard_text()
 
     def transcribe_voice_message(self, msg_index: int) -> str:
         with self._ui_lock:
-            row = self._get_msg_row(msg_index)
-            chosen = ax.click_context_menu_item(
-                self._app, row, ["转换为文字", "轉為文字", "转文字", "Convert to Text"], pid=self.pid
+            self.activate_window()
+            row, mid_x = self._ensure_msg_row_visible(msg_index)
+            pt = self._find_row_bubble_point(row, mid_x)
+            if not pt:
+                raise IMAdapterError(f"無法定位語音列 {msg_index} 氣泡位置。", code="ACTION_UNAVAILABLE")
+            chosen = ax.click_context_menu_at(
+                self._app, pt[0], pt[1], ["转文字", "转换为文字", "轉為文字", "轉文字", "Convert to Text"], pid=self.pid
             )
             if not chosen:
+                # Maybe it was ALREADY transcribed! Check if row already has AXTextArea/extra text
+                row_cur = self._get_msg_row(msg_index)
+                existing: List[str] = []
+                for cell in ax.get_children(row_cur):
+                    for ch in ax.get_children(cell):
+                        if ax.get_str(ch, "AXRole") == "AXTextArea":
+                            v = (ax.get_str(ch, "AXValue") or "").strip()
+                            if v:
+                                existing.append(v)
+                if existing:
+                    return "\n".join(existing)
                 raise IMAdapterError(f"訊息列 {msg_index} 找不到「轉文字」選單項。", code="ACTION_UNAVAILABLE")
-            time.sleep(1.0)
-            # Re-read row static texts / text areas
+            time.sleep(1.2)
             row_after = self._get_msg_row(msg_index)
             texts: List[str] = []
             for cell in ax.get_children(row_after):
                 for ch in ax.get_children(cell):
                     if ax.get_str(ch, "AXRole") in ("AXTextArea", "AXStaticText"):
                         v = (ax.get_str(ch, "AXValue") or "").strip()
-                        if v:
+                        if v and not v.endswith('"') and not v.endswith("”") and not is_timestamp_text(v):
                             texts.append(v)
             return "\n".join(texts)
 
     def open_message_media(self, msg_index: int) -> bool:
         with self._ui_lock:
-            msgs = self.get_messages(limit=200)
-            for m in msgs:
-                if m.index == msg_index and m.media_rect:
-                    r = m.media_rect
-                    self.activate_window()
-                    time.sleep(0.1)
-                    ax.click_point(r["x"] + r["w"] / 2.0, r["y"] + r["h"] / 2.0)
-                    return True
-            raise IMAdapterError(f"訊息列 {msg_index} 不在可視範圍內或不含媒體氣泡。", code="TARGET_NOT_FOUND")
+            self.activate_window()
+            row, mid_x = self._ensure_msg_row_visible(msg_index)
+            pt = self._find_row_bubble_point(row, mid_x)
+            if not pt:
+                raise IMAdapterError(f"訊息列 {msg_index} 無法定位媒體氣泡。", code="TARGET_NOT_FOUND")
+            ax.click_point(pt[0], pt[1], right_click=False)
+            time.sleep(0.15)
+            return True
 
     def capture_media_thumbnail(self, x: float, y: float, w: float, h: float) -> Optional[bytes]:
         return ax.capture_window_rect_png(self.pid, x, y, w, h)
@@ -881,11 +1030,16 @@ class WeComMacAdapter(BaseIMAdapter):
         self, msg_index: int, content: str, dry_run: bool = False
     ) -> SendResult:
         with self._ui_lock:
-            row = self._get_msg_row(msg_index)
+            self._get_msg_row(msg_index)
             resolved_target = self.get_current_chat()
             if dry_run:
                 return SendResult(ok=True, target=resolved_target, content=content, dry_run=True, detail=f"Dry-run quote_reply row={msg_index}")
-            chosen = ax.click_context_menu_item(self._app, row, ["引用", "Quote"], pid=self.pid)
+            self.activate_window()
+            row, mid_x = self._ensure_msg_row_visible(msg_index)
+            pt = self._find_row_bubble_point(row, mid_x)
+            if not pt:
+                raise IMAdapterError(f"無法定位訊息列 {msg_index}。", code="ACTION_UNAVAILABLE")
+            chosen = ax.click_context_menu_at(self._app, pt[0], pt[1], ["引用", "Quote"], pid=self.pid)
             if not chosen:
                 raise IMAdapterError(f"訊息列 {msg_index} 找不到「引用」選單項。", code="ACTION_UNAVAILABLE")
             time.sleep(0.15)
@@ -895,14 +1049,18 @@ class WeComMacAdapter(BaseIMAdapter):
         self, msg_index: int, targets: Sequence[str], dry_run: bool = False
     ) -> SendResult:
         with self._ui_lock:
-            row = self._get_msg_row(msg_index)
+            self._get_msg_row(msg_index)
             if dry_run:
                 return SendResult(ok=True, target=", ".join(targets), content=f"[forward row {msg_index}]", dry_run=True, detail="Dry-run forward verified")
-            chosen = ax.click_context_menu_item(self._app, row, ["转发", "轉發", "Forward"], pid=self.pid)
+            self.activate_window()
+            row, mid_x = self._ensure_msg_row_visible(msg_index)
+            pt = self._find_row_bubble_point(row, mid_x)
+            if not pt:
+                raise IMAdapterError(f"無法定位訊息列 {msg_index}。", code="ACTION_UNAVAILABLE")
+            chosen = ax.click_context_menu_at(self._app, pt[0], pt[1], ["转发", "轉發", "Forward"], pid=self.pid)
             if not chosen:
                 raise IMAdapterError(f"訊息列 {msg_index} 找不到「轉發」選單項。", code="ACTION_UNAVAILABLE")
             time.sleep(0.35)
-            # In the forward popup window, type first target and press Enter
             for t in targets:
                 ax.type_unicode_to_pid(self.pid, t)
                 time.sleep(0.4)
@@ -915,8 +1073,12 @@ class WeComMacAdapter(BaseIMAdapter):
         if not confirm:
             raise IMAdapterError("recall_message requires confirm=True", code="POLICY_BLOCKED")
         with self._ui_lock:
-            row = self._get_msg_row(msg_index)
-            chosen = ax.click_context_menu_item(self._app, row, ["撤回", "Recall"], pid=self.pid)
+            self.activate_window()
+            row, mid_x = self._ensure_msg_row_visible(msg_index)
+            pt = self._find_row_bubble_point(row, mid_x)
+            if not pt:
+                return False
+            chosen = ax.click_context_menu_at(self._app, pt[0], pt[1], ["撤回", "Recall"], pid=self.pid)
             return chosen is not None
 
     # --- 5. Group ---

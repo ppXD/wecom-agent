@@ -18,17 +18,19 @@ class ChatSession:
     preview: str = ""
     time: str = ""
     unread: str = ""
+    avatar_rect: Optional[Dict[str, int]] = None
 
 
 @dataclass
 class ChatMessage:
     index: int
-    msg_type: str  # text | image | video | voice | media | system | unknown
+    msg_type: str  # text | image | video | voice | media | attachment | system | unknown
     content: str
     sender: str = ""
     time: str = ""
     is_self: Optional[bool] = None
     media_rect: Optional[Dict[str, int]] = None
+    avatar_rect: Optional[Dict[str, int]] = None
 
 
 @dataclass

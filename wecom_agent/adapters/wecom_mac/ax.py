@@ -440,10 +440,37 @@ return pb's writeObjects:{{img}}
     return out == "true"
 
 
-# --- AX Context Menu Helper ---
+# --- AX Context Menu Helper (Supports both standard AXMenu & WeCom custom AXWindow/AXUnknown) ---
 
-def find_open_menu_items(app_el: int, fallback_el: Optional[int] = None) -> List[Tuple[str, int]]:
-    """Find currently open AXMenu -> AXMenuItem (title, element) pairs."""
+def find_open_menu_items(app_el: int, fallback_el: Optional[int] = None) -> List[Tuple[str, int, str]]:
+    """Find open menu items as (title, element, kind['menu_item'|'custom_row'])."""
+    items: List[Tuple[str, int, str]] = []
+
+    # 1. WeCom Mac custom borderless popup menu: AXWindow(AXUnknown) -> AXTable -> AXRow -> AXStaticText
+    for w in get_array(app_el, "AXWindows"):
+        if get_str(w, "AXSubrole") == "AXUnknown":
+            def _collect_rows(el: int, depth: int = 0) -> None:
+                if depth > 4:
+                    return
+                r = get_str(el, "AXRole")
+                if r == "AXTable":
+                    for row in get_rows(el):
+                        for cell in get_children(row):
+                            for ch in get_children(cell):
+                                if get_str(ch, "AXRole") == "AXStaticText":
+                                    txt = (get_str(ch, "AXValue") or "").strip()
+                                    if txt:
+                                        items.append((txt, row, "custom_row"))
+                    return
+                for c in get_children(el):
+                    _collect_rows(c, depth + 1)
+
+            _collect_rows(w)
+
+    if items:
+        return items
+
+    # 2. Fallback: standard macOS NSMenu / AXMenu
     candidates: List[int] = []
     for root in [c for c in (fallback_el, app_el) if c]:
         for ch in get_children(root):
@@ -454,35 +481,67 @@ def find_open_menu_items(app_el: int, fallback_el: Optional[int] = None) -> List
                 for wch in get_children(ch):
                     if get_str(wch, "AXRole") == "AXMenu":
                         candidates.append(wch)
-    items: List[Tuple[str, int]] = []
     for menu in candidates:
         for mi in get_children(menu):
             if get_str(mi, "AXRole") == "AXMenuItem":
                 title = (get_str(mi, "AXTitle") or "").strip()
                 if title:
-                    items.append((title, mi))
+                    items.append((title, mi, "menu_item"))
     return items
+
+
+def click_context_menu_at(
+    app_el: int,
+    x: float,
+    y: float,
+    keywords: Sequence[str],
+    pid: Optional[int] = None,
+) -> Optional[str]:
+    """Right-click screen coordinate (x, y) and click the first matching WeCom popup/menu item."""
+    click_point(x, y, right_click=True)
+    time.sleep(0.28)
+    items = find_open_menu_items(app_el)
+    for title, el, kind in items:
+        for kw in keywords:
+            if kw in title:
+                if kind == "custom_row":
+                    pt = get_point(el)
+                    sz = get_size(el)
+                    if pt and sz:
+                        click_point(pt[0] + sz[0] / 2.0, pt[1] + sz[1] / 2.0, right_click=False)
+                        time.sleep(0.2)
+                        return title
+                perform_action(el, "AXPress")
+                time.sleep(0.2)
+                return title
+    if pid:
+        send_key_to_pid(pid, KEYCODE_ESCAPE)
+    return None
 
 
 def click_context_menu_item(
     app_el: int, target_el: int, keywords: Sequence[str], pid: Optional[int] = None
 ) -> Optional[str]:
-    """Trigger AXShowMenu (or right-click fallback) on target_el and press the first matching AXMenuItem."""
-    err = perform_action(target_el, "AXShowMenu")
-    if err != 0:
-        pt = get_point(target_el)
-        sz = get_size(target_el)
-        if pt and sz and pt[1] >= 0:
-            click_point(pt[0] + sz[0] / 2.0, pt[1] + sz[1] / 2.0, right_click=True)
-    time.sleep(0.22)
+    """Open context menu on target_el (right-click center or AXShowMenu) and press matching item."""
+    pt = get_point(target_el)
+    sz = get_size(target_el)
+    if pt and sz and pt[1] >= 0:
+        return click_context_menu_at(app_el, pt[0] + sz[0] / 2.0, pt[1] + sz[1] / 2.0, keywords, pid=pid)
+    perform_action(target_el, "AXShowMenu")
+    time.sleep(0.25)
     items = find_open_menu_items(app_el, target_el)
-    for title, mi in items:
+    for title, el, kind in items:
         for kw in keywords:
             if kw in title:
-                perform_action(mi, "AXPress")
-                time.sleep(0.18)
+                if kind == "custom_row":
+                    rpt, rsz = get_point(el), get_size(el)
+                    if rpt and rsz:
+                        click_point(rpt[0] + rsz[0] / 2.0, rpt[1] + rsz[1] / 2.0)
+                        time.sleep(0.2)
+                        return title
+                perform_action(el, "AXPress")
+                time.sleep(0.2)
                 return title
-    # Dismiss menu if nothing matched
     if pid:
         send_key_to_pid(pid, KEYCODE_ESCAPE)
     return None
