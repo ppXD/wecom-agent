@@ -82,8 +82,27 @@ _cf.CFDataGetLength.restype = c_int64
 _cf.CFDataGetLength.argtypes = [c_void_p]
 _cf.CFDataGetBytePtr.restype = c_void_p
 _cf.CFDataGetBytePtr.argtypes = [c_void_p]
+_cf.CFRetain.restype = c_void_p
+_cf.CFRetain.argtypes = [c_void_p]
 _cf.CFRelease.restype = None
 _cf.CFRelease.argtypes = [c_void_p]
+
+
+class AXRef(int):
+    """Lightweight int-compatible CFTypeRef wrapper that releases on GC (prevents 24/7 leaks)."""
+
+    def __new__(cls, ptr: int, retain: bool = False):
+        if ptr and retain:
+            _cf.CFRetain(ptr)
+        return super().__new__(cls, ptr)
+
+    def __del__(self) -> None:
+        ptr = int(self)
+        if ptr:
+            try:
+                _cf.CFRelease(ptr)
+            except Exception:
+                pass
 
 kCFBooleanTrue = c_void_p.in_dll(_cf, "kCFBooleanTrue")
 kCFBooleanFalse = c_void_p.in_dll(_cf, "kCFBooleanFalse")
@@ -172,8 +191,8 @@ def cf_to_str(val: Optional[int]) -> Optional[str]:
     return ""
 
 
-def create_app_element(pid: int) -> int:
-    return _ax.AXUIElementCreateApplication(pid)
+def create_app_element(pid: int) -> AXRef:
+    return AXRef(_ax.AXUIElementCreateApplication(pid), retain=False)
 
 
 def get_attr_raw(el: int, name: str) -> Tuple[int, Optional[int]]:
@@ -248,15 +267,17 @@ def get_size(el: int, name: str = "AXSize") -> Optional[Tuple[float, float]]:
         _cf.CFRelease(val)
 
 
-def get_array(el: int, attr: str) -> List[int]:
+def get_array(el: int, attr: str) -> List[AXRef]:
     err, arr = get_attr_raw(el, attr)
     if err != 0 or not arr:
         return []
-    if _cf.CFGetTypeID(arr) != _cf.CFArrayGetTypeID():
+    try:
+        if _cf.CFGetTypeID(arr) != _cf.CFArrayGetTypeID():
+            return []
+        count = _cf.CFArrayGetCount(arr)
+        return [AXRef(_cf.CFArrayGetValueAtIndex(arr, i), retain=True) for i in range(count)]
+    finally:
         _cf.CFRelease(arr)
-        return []
-    count = _cf.CFArrayGetCount(arr)
-    return [_cf.CFArrayGetValueAtIndex(arr, i) for i in range(count)]
 
 
 def get_children(el: int) -> List[int]:

@@ -83,21 +83,17 @@ class WeComMacAdapter(BaseIMAdapter):
             ) from exc
 
     def _main_window(self) -> int:
-        err, wins = ax.get_attr_raw(self._app, "AXWindows")
-        if err != 0 or not wins:
+        wins = ax.get_array(self._app, "AXWindows")
+        if not wins:
             raise IMAdapterError(
-                f"無法取得企業微信視窗 (AXError={err})。",
+                "無法取得企業微信主視窗。",
                 code="ADAPTER_DISCONNECTED",
                 remediation="請確認企業微信主視窗未完全關閉。",
             )
-        count = ax._cf.CFArrayGetCount(wins)
-        if count == 0:
-            raise IMAdapterError("企業微信目前沒有開啟的主視窗。", code="ADAPTER_DISCONNECTED")
-        for i in range(count):
-            w = ax._cf.CFArrayGetValueAtIndex(wins, i)
+        for w in wins:
             if ax.get_str(w, "AXTitle") == "企业微信":
                 return w
-        return ax._cf.CFArrayGetValueAtIndex(wins, 0)
+        return wins[0]
 
     def _locate_panes(self) -> Dict[str, int]:
         win = self._main_window()

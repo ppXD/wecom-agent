@@ -222,10 +222,15 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
     return Handler
 
 
+class ReusableThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
 def create_http_server(
     bus: CommandBus,
     host: str = "127.0.0.1",
     port: int = 8765,
     enable_web_ui: bool = True,
 ) -> ThreadingHTTPServer:
-    return ThreadingHTTPServer((host, port), make_handler(bus, enable_web_ui=enable_web_ui))
+    return ReusableThreadingHTTPServer((host, port), make_handler(bus, enable_web_ui=enable_web_ui))

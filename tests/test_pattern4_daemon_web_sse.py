@@ -1,0 +1,161 @@
+"""Pattern 4 Rigorous Tests: Headless Daemon vs Web UI, 20-Client Concurrent HTTP Stress, Live SSE & Error Codes."""
+
+from __future__ import annotations
+
+import concurrent.futures
+import json
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+
+from wecom_agent import WeComAgent
+from wecom_agent.transports import create_http_server
+
+
+class TestPattern4DaemonWebAndSSE(unittest.TestCase):
+    def _start_server(self, enable_web_ui: bool = True, **agent_kwargs):
+        agent = WeComAgent(adapter="mock", **agent_kwargs)
+        srv = create_http_server(agent.bus, host="127.0.0.1", port=0, enable_web_ui=enable_web_ui)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        return agent, srv, port
+
+    def test_headless_daemon_vs_official_web_ui_contract(self) -> None:
+        _, srv_d, port_d = self._start_server(enable_web_ui=False)
+        _, srv_w, port_w = self._start_server(enable_web_ui=True)
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port_d}/", timeout=5) as r1:
+                self.assertIn("application/json", r1.headers["Content-Type"])
+                data = json.loads(r1.read().decode("utf-8"))
+                self.assertEqual(data["mode"], "headless_daemon")
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{port_w}/", timeout=5) as r2:
+                self.assertIn("text/html", r2.headers["Content-Type"])
+                html = r2.read().decode("utf-8")
+                self.assertIn("wecom-agent", html)
+                self.assertIn("/v1/execute", html)
+        finally:
+            srv_d.shutdown()
+            srv_d.server_close()
+            srv_w.shutdown()
+            srv_w.server_close()
+
+    def test_concurrent_http_stress_100_requests_across_20_clients(self) -> None:
+        agent, srv, port = self._start_server(enable_web_ui=True)
+        base = f"http://127.0.0.1:{port}"
+
+        def hit(i: int) -> tuple[int, bool]:
+            if i % 3 == 0:
+                req = urllib.request.Request(
+                    f"{base}/v1/execute",
+                    data=json.dumps({"action": "message.send", "params": {"target": "文件传输助手", "content": f"http-{i}"}}).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+            elif i % 3 == 1:
+                req = urllib.request.Request(f"{base}/api/sessions?limit=10", method="GET")
+            else:
+                req = urllib.request.Request(f"{base}/api/status", method="GET")
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+                return resp.status, bool(body.get("ok"))
+
+        try:
+            t0 = time.perf_counter()
+            with concurrent.futures.ThreadPoolExecutor(max_workers=20) as pool:
+                outcomes = list(pool.map(hit, range(100)))
+            elapsed = time.perf_counter() - t0
+
+            self.assertEqual(len(outcomes), 100)
+            self.assertTrue(all(st == 200 and ok for st, ok in outcomes))
+            # 100 concurrent HTTP requests should finish rapidly (< 5s)
+            self.assertLess(elapsed, 5.0, f"100 concurrent HTTP requests took {elapsed:.2f}s")
+
+            # Verify every single message sent (i % 3 == 0 -> 34 msgs) persisted cleanly
+            msgs = agent.messages(target="文件传输助手", limit=100)["data"]["messages"]
+            contents = {m["content"] for m in msgs}
+            for i in range(0, 100, 3):
+                self.assertIn(f"http-{i}", contents)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_live_sse_real_time_event_stream_and_clean_disconnect(self) -> None:
+        agent, srv, port = self._start_server(enable_web_ui=False)
+        base = f"http://127.0.0.1:{port}"
+        received_frames = []
+        connected = threading.Event()
+
+        def sse_reader() -> None:
+            with urllib.request.urlopen(f"{base}/v1/events/stream", timeout=5) as resp:
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8").strip()
+                    if line == ": connected":
+                        connected.set()
+                    elif line.startswith("data: "):
+                        received_frames.append(json.loads(line[len("data: "):]))
+                        break
+
+        try:
+            agent.listen(["文件传输助手"])
+            reader = threading.Thread(target=sse_reader, daemon=True)
+            reader.start()
+            self.assertTrue(connected.wait(timeout=3.0), "SSE client did not connect in time")
+
+            # Trigger an incoming event through HTTP /v1/execute
+            req = urllib.request.Request(
+                f"{base}/v1/execute",
+                data=json.dumps({"action": "message.send", "params": {"target": "文件传输助手", "content": "sse-live-ping"}}).encode(),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+
+            reader.join(timeout=3.0)
+            self.assertEqual(len(received_frames), 1)
+            self.assertEqual(received_frames[0]["message"]["content"], "sse-live-ping")
+            self.assertEqual(received_frames[0]["chat"], "文件传输助手")
+        finally:
+            agent.stop()
+            srv.shutdown()
+            srv.server_close()
+
+    def test_http_error_status_codes(self) -> None:
+        _, srv, port = self._start_server(enable_web_ui=False, allow_external_write=False)
+        base = f"http://127.0.0.1:{port}"
+        try:
+            # 400 on invalid JSON
+            with self.assertRaises(urllib.error.HTTPError) as ctx1:
+                req = urllib.request.Request(f"{base}/v1/execute", data=b"{bad json", method="POST")
+                urllib.request.urlopen(req, timeout=5)
+            self.assertEqual(ctx1.exception.code, 400)
+            ctx1.exception.close()
+
+            # 403 on POLICY_BLOCKED
+            with self.assertRaises(urllib.error.HTTPError) as ctx2:
+                req = urllib.request.Request(
+                    f"{base}/v1/execute",
+                    data=json.dumps({"action": "message.send", "params": {"target": "文件传输助手", "content": "hi"}}).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                urllib.request.urlopen(req, timeout=5)
+            self.assertEqual(ctx2.exception.code, 403)
+            ctx2.exception.close()
+
+            # 404 on unknown route
+            with self.assertRaises(urllib.error.HTTPError) as ctx3:
+                urllib.request.urlopen(f"{base}/v1/does-not-exist", timeout=5)
+            self.assertEqual(ctx3.exception.code, 404)
+            ctx3.exception.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()
