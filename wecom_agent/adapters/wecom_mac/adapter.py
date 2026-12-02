@@ -470,56 +470,60 @@ class WeComMacAdapter(BaseIMAdapter):
             if not table:
                 raise IMAdapterError("找不到左側會話列表 AXTable。", code="UI_STRUCTURE_CHANGED")
             vp_y = self._table_viewport_y(table, panes.get("window"))
-            rows = ax.get_rows(table)
-            results: List[ChatSession] = []
-            for idx, row in enumerate(rows[offset:], start=offset):
-                if len(results) >= limit:
-                    break
-                cells = ax.get_children(row)
-                if not cells:
-                    continue
-                texts: List[str] = []
-                unread = ""
-                avatar_rect: Optional[Dict[str, int]] = None
-                for ch in ax.get_children(cells[0]):
-                    role = ax.get_str(ch, "AXRole")
-                    if role == "AXStaticText":
-                        texts.append((ax.get_str(ch, "AXValue") or "").strip())
-                    elif role == "AXButton":
-                        t = (ax.get_str(ch, "AXTitle") or "").strip()
-                        if t:
-                            unread = t
-                    elif role == "AXImage" and avatar_rect is None:
-                        sz = ax.get_size(ch)
-                        if sz and 32 <= sz[0] <= 54 and 32 <= sz[1] <= 54:
-                            pt = ax.get_point(ch)
-                            in_vp = (
-                                pt is not None
-                                and (
-                                    (vp_y[0] <= pt[1] and pt[1] + sz[1] <= vp_y[1])
-                                    if vp_y
-                                    else pt[1] >= 0
+            for attempt in range(2):
+                rows = ax.get_rows(table)
+                results: List[ChatSession] = []
+                for idx, row in enumerate(rows[offset:], start=offset):
+                    if len(results) >= limit:
+                        break
+                    cells = ax.get_children(row)
+                    if not cells:
+                        continue
+                    texts: List[str] = []
+                    unread = ""
+                    avatar_rect: Optional[Dict[str, int]] = None
+                    for ch in ax.get_children(cells[0]):
+                        role = ax.get_str(ch, "AXRole")
+                        if role == "AXStaticText":
+                            texts.append((ax.get_str(ch, "AXValue") or "").strip())
+                        elif role == "AXButton":
+                            t = (ax.get_str(ch, "AXTitle") or "").strip()
+                            if t:
+                                unread = t
+                        elif role == "AXImage" and avatar_rect is None:
+                            sz = ax.get_size(ch)
+                            if sz and 32 <= sz[0] <= 54 and 32 <= sz[1] <= 54:
+                                pt = ax.get_point(ch)
+                                in_vp = (
+                                    pt is not None
+                                    and (
+                                        (vp_y[0] <= pt[1] and pt[1] + sz[1] <= vp_y[1])
+                                        if vp_y
+                                        else pt[1] >= 0
+                                    )
                                 )
-                            )
-                            if in_vp and pt:
-                                avatar_rect = {
-                                    "x": int(round(pt[0])),
-                                    "y": int(round(pt[1])),
-                                    "w": int(round(sz[0])),
-                                    "h": int(round(sz[1])),
-                                }
-                if not texts or not texts[0]:
-                    continue
-                results.append(
-                    ChatSession(
-                        index=idx,
-                        name=texts[0],
-                        preview=texts[1] if len(texts) > 1 else "",
-                        time=texts[2] if len(texts) > 2 else "",
-                        unread=unread,
-                        avatar_rect=avatar_rect,
+                                if in_vp and pt:
+                                    avatar_rect = {
+                                        "x": int(round(pt[0])),
+                                        "y": int(round(pt[1])),
+                                        "w": int(round(sz[0])),
+                                        "h": int(round(sz[1])),
+                                    }
+                    if not texts or not texts[0]:
+                        continue
+                    results.append(
+                        ChatSession(
+                            index=idx,
+                            name=texts[0],
+                            preview=texts[1] if len(texts) > 1 else "",
+                            time=texts[2] if len(texts) > 2 else "",
+                            unread=unread,
+                            avatar_rect=avatar_rect,
+                        )
                     )
-                )
+                if len(results) >= min(limit, max(1, len(rows) - offset - 2)) or attempt == 1:
+                    return results
+                time.sleep(0.12)
             return results
 
     def list_unread_sessions(self, limit: int = 50, include_muted: bool = True) -> List[ChatSession]:

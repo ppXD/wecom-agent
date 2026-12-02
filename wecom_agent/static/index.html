@@ -1707,7 +1707,7 @@
         if (batch && batch.length > 0) {
           const maxIdx = Math.max(...batch.map(s => s.index));
           sessionsNextOffset = maxIdx + 1;
-          sessionsHasMore = batch.length >= 25;
+          sessionsHasMore = true;
         } else {
           sessionsHasMore = false;
         }
@@ -1716,6 +1716,10 @@
           // Non-blocking background sync of real WeCom avatars for this page
           const startIdx = Math.min(...batch.map(s => s.index));
           syncSessionAvatars(startIdx, batch.length);
+          // If first page came back unusually short (WeCom NSTableView mid-refresh), auto-fetch next slice once
+          if (reset && batch.length < 15) {
+            setTimeout(() => { if (!isLoadingMoreSessions && sessionsHasMore) loadSessions(false); }, 350);
+          }
         }
       } catch (e) {
         toast("讀取會話失敗：" + e.message);
@@ -1751,7 +1755,7 @@
         </div>
       `).join("");
       const footerHtml = filtered.length
-        ? `<div class="session-footer-status">${isLoadingMoreSessions ? "正在載入更多會話..." : (sessionsHasMore ? "向下捲動載入更多會話" : `已載入全部 ${sessionsCache.length} 個會話`)}</div>`
+        ? `<div class="session-footer-status">${isLoadingMoreSessions ? "正在載入更多會話..." : (sessionsHasMore ? `<span style="cursor:pointer;text-decoration:underline;" onclick="loadSessions(false)">向下捲動或點擊載入更多會話</span>` : `已載入全部 ${sessionsCache.length} 個會話`)}</div>`
         : `<div style="text-align:center;color:var(--text-muted);font-size:12.5px;padding:24px;">沒有符合的會話</div>`;
       wrap.innerHTML = cardsHtml + footerHtml;
       wrap.scrollTop = prevScroll;
@@ -1789,17 +1793,15 @@
       return `${m.msg_type}|${m.sender || ""}|${m.time || ""}|${(m.content || "").slice(0, 48)}`;
     }
 
-    function setMsgScrollTop(val) {
+    function setMsgScrollTop(val, holdMs = 120) {
       const wrap = document.getElementById("messagesList");
       isProgrammaticScroll = true;
       wrap.scrollTop = val;
       lastMsgScrollTop = wrap.scrollTop;
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          lastMsgScrollTop = wrap.scrollTop;
-          isProgrammaticScroll = false;
-        });
-      });
+      setTimeout(() => {
+        lastMsgScrollTop = wrap.scrollTop;
+        isProgrammaticScroll = false;
+      }, holdMs);
     }
 
     function updateScrollBottomBtn() {
@@ -1950,13 +1952,17 @@
       const loaderEl = document.getElementById("historyLoaderBar");
       if (loaderEl) loaderEl.textContent = "正在載入更早訊息...";
 
-      // Capture exact visible anchor message BEFORE fetching so reading position never jumps
-      let anchorSig = "";
-      let anchorOffset = 0;
-      for (const el of wrap.querySelectorAll(".msg-group[data-msg-sig]")) {
-        if (el.offsetTop + el.offsetHeight >= wrap.scrollTop + 10) {
-          anchorSig = el.getAttribute("data-msg-sig") || "";
-          anchorOffset = el.offsetTop - wrap.scrollTop;
+      // Capture exact visible anchor message BEFORE fetching using tail-relative index + viewport rect
+      // (100% immune to duplicate texts like "OK" / "[表情]" and independent of offsetParent)
+      const wrapRectBefore = wrap.getBoundingClientRect();
+      const prevGroups = Array.from(wrap.querySelectorAll(".msg-group[data-msg-idx]"));
+      let anchorDistFromTail = -1;
+      let anchorViewportTop = 0;
+      for (let i = 0; i < prevGroups.length; i++) {
+        const gr = prevGroups[i].getBoundingClientRect();
+        if (gr.bottom > wrapRectBefore.top + 8) {
+          anchorDistFromTail = prevGroups.length - 1 - i;
+          anchorViewportTop = gr.top - wrapRectBefore.top;
           break;
         }
       }
@@ -1984,20 +1990,22 @@
         updateChatHeader(currentChat, `${currentMessages.length} 則訊息`);
         renderMessages(currentMessages, false);
 
-        // Restore exact reading anchor cleanly (never jumps or triggers recursive load)
+        // Pixel-exact restoration to the exact message the user was viewing before load (never jumps up!)
         let restored = false;
-        if (anchorSig) {
-          const allMatches = wrap.querySelectorAll(".msg-group[data-msg-sig]");
-          for (const el of allMatches) {
-            if (el.getAttribute("data-msg-sig") === anchorSig) {
-              setMsgScrollTop(Math.max(60, el.offsetTop - anchorOffset));
-              restored = true;
-              break;
-            }
+        const newGroups = Array.from(wrap.querySelectorAll(".msg-group[data-msg-idx]"));
+        if (anchorDistFromTail >= 0 && anchorDistFromTail < newGroups.length) {
+          const targetIdx = newGroups.length - 1 - anchorDistFromTail;
+          const targetEl = newGroups[targetIdx];
+          if (targetEl) {
+            const wrapRectAfter = wrap.getBoundingClientRect();
+            const targetRectAfter = targetEl.getBoundingClientRect();
+            const exactTop = wrap.scrollTop + (targetRectAfter.top - wrapRectAfter.top) - anchorViewportTop;
+            setMsgScrollTop(Math.max(80, exactTop), 320);
+            restored = true;
           }
         }
         if (!restored) {
-          setMsgScrollTop(Math.max(60, prevScrollTop + (wrap.scrollHeight - prevScrollHeight)));
+          setMsgScrollTop(Math.max(80, prevScrollTop + (wrap.scrollHeight - prevScrollHeight)), 320);
         }
         syncMessageAvatars(Math.min(80, currentMessages.length), mySeq);
       } catch (e) {
