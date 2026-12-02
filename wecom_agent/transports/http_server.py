@@ -342,8 +342,9 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                 w = float(qs.get("w", ["0"])[0])
                 h = float(qs.get("h", ["0"])[0])
                 cache_key = (qs.get("key", [""])[0] or "").strip()
+                force_fresh = (qs.get("fresh", ["0"])[0] or "0").strip() == "1"
                 png = None
-                if cache_key:
+                if cache_key and not (force_fresh and w > 0 and h > 0):
                     now = time.time()
                     with _MEDIA_CACHE_LOCK:
                         hit = _MEDIA_CACHE.get(cache_key)
@@ -400,6 +401,7 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                     return
                 limit = min(80, max(10, int(payload.get("limit", 40))))
                 chat_name = str(payload.get("chat", "") or "")
+                force_media = bool(payload.get("force_media", False))
                 now = time.time()
                 media_prefix = f"mthumb:{chat_name}:"
                 with _MEDIA_CACHE_LOCK:
@@ -409,7 +411,7 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                         if k.startswith("msg:") and (now - ts < _MEDIA_CACHE_TTL)
                     }
                     cached_media_set = set()
-                    if chat_name:
+                    if chat_name and not force_media:
                         for k, (ts, _) in _MEDIA_CACHE.items():
                             if k.startswith(media_prefix) and (now - ts < _MEDIA_CACHE_TTL):
                                 try:
@@ -419,7 +421,7 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                 if bus.shadow:
                     for k in bus.shadow.list_asset_keys("msg:"):
                         cached_key_set.add(k[4:])
-                    if chat_name:
+                    if chat_name and not force_media:
                         for k in bus.shadow.list_asset_keys(media_prefix):
                             try:
                                 cached_media_set.add(int(k[len(media_prefix):]))

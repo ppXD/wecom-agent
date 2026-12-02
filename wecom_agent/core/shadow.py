@@ -270,41 +270,56 @@ class ShadowStore:
             prev_sig_set = set(prev_sigs)
             tx_by_sig = {r["msg_sig"]: r["transcript"] for r in prev_rows if r["transcript"]}
 
-            # Detect genuinely new messages appended after the previous tail
-            # Handles both unique messages AND duplicate consecutive messages (e.g. "OK" twice in the same minute)
+            # Detect genuinely new messages appended after the previous tail.
+            # Handles monotonic index growth, WeCom's fixed 20-row sliding window, AND consecutive identical stickers/texts!
             new_tail: List[Dict[str, Any]] = []
             if prev_rows and normalized:
+                norm_sigs = [message_signature(m) for m in normalized]
                 prev_last_idx = int(prev_rows[-1]["msg_index"])
                 norm_last_idx = int(normalized[-1].get("index", -1))
-                # Fast & exact path when WeCom's monotonic AXRow index advanced
-                if norm_last_idx > prev_last_idx:
-                    idx_new = [m for m in normalized if int(m.get("index", -1)) > prev_last_idx]
-                    # Sanity check that the item right at prev_last_idx matches prev_sigs[-1] (or didn't completely reset chat)
-                    at_prev = [m for m in normalized if int(m.get("index", -1)) == prev_last_idx]
-                    if idx_new and (not at_prev or message_signature(at_prev[-1]) == prev_sigs[-1]):
-                        new_tail = idx_new
-                if not new_tail:
-                    # Fallback for shifted indices (e.g. after history pagination): match trailing 2-sig suffix first
-                    norm_sigs = [message_signature(m) for m in normalized]
-                    match_pos = -1
-                    if len(prev_sigs) >= 2:
-                        pair = (prev_sigs[-2], prev_sigs[-1])
-                        for i in range(len(norm_sigs) - 1, 0, -1):
-                            if (norm_sigs[i - 1], norm_sigs[i]) == pair:
-                                match_pos = i
+
+                # 1. Exact check for unchanged tail
+                tail_len = len(norm_sigs)
+                prev_tail_sigs = prev_sigs[-tail_len:] if len(prev_sigs) >= tail_len else prev_sigs
+                if len(prev_tail_sigs) == tail_len and prev_tail_sigs == norm_sigs:
+                    new_tail = []
+                else:
+                    # 2. Fast & exact path when WeCom's monotonic AXRow index advanced
+                    if norm_last_idx > prev_last_idx:
+                        idx_new = [m for m in normalized if int(m.get("index", -1)) > prev_last_idx]
+                        at_prev = [m for m in normalized if int(m.get("index", -1)) == prev_last_idx]
+                        if idx_new and (not at_prev or message_signature(at_prev[-1]) == prev_sigs[-1]):
+                            new_tail = idx_new
+
+                    # 3. Exact sliding-window shift detection (e.g. WeCom fixed 20-row window shifting left by k rows)
+                    if not new_tail and len(prev_tail_sigs) == tail_len and tail_len >= 4:
+                        max_k = min(10, tail_len - 1)
+                        for k in range(1, max_k + 1):
+                            if prev_tail_sigs[k:] == norm_sigs[:-k]:
+                                new_tail = normalized[-k:]
                                 break
-                    if match_pos == -1:
-                        last_prev_sig = prev_sigs[-1]
-                        for i in range(len(norm_sigs) - 1, -1, -1):
-                            if norm_sigs[i] == last_prev_sig:
-                                match_pos = i
-                                break
-                    if 0 <= match_pos < len(normalized) - 1:
-                        new_tail = normalized[match_pos + 1 :]
-                    elif match_pos == -1:
-                        for m in normalized[-5:]:
-                            if message_signature(m) not in prev_sig_set:
-                                new_tail.append(m)
+
+                    # 4. General suffix match fallback (e.g. after history pagination)
+                    if not new_tail:
+                        match_pos = -1
+                        if len(prev_sigs) >= 2:
+                            pair = (prev_sigs[-2], prev_sigs[-1])
+                            for i in range(len(norm_sigs) - 1, 0, -1):
+                                if (norm_sigs[i - 1], norm_sigs[i]) == pair:
+                                    match_pos = i
+                                    break
+                        if match_pos == -1:
+                            last_prev_sig = prev_sigs[-1]
+                            for i in range(len(norm_sigs) - 1, -1, -1):
+                                if norm_sigs[i] == last_prev_sig:
+                                    match_pos = i
+                                    break
+                        if 0 <= match_pos < len(normalized) - 1:
+                            new_tail = normalized[match_pos + 1 :]
+                        elif match_pos == -1:
+                            for m in normalized[-5:]:
+                                if message_signature(m) not in prev_sig_set:
+                                    new_tail.append(m)
 
             # Preserve older cached history whenever a recent live tail starts after earlier stored messages
             merged: List[Dict[str, Any]] = normalized
@@ -363,6 +378,10 @@ class ShadowStore:
                         now,
                     ),
                 )
+
+            if new_tail:
+                # Purge index-keyed media thumbnails for this chat so sliding AXRow indices never display stale images
+                cur.execute("DELETE FROM assets WHERE asset_key LIKE ?", (f"mthumb:{chat}:%",))
 
             if mark_clean:
                 cur.execute(
@@ -637,6 +656,10 @@ class RealtimeShadowSyncer:
             # Emit real-time session updates for every changed session (even background ones!)
             if self.on_event:
                 for ch in changed_sessions:
+                    # Background muted group received a new message (no numeric badge): mark red-dot indicator
+                    if ch["name"] != active_chat and not ch.get("unread"):
+                        ch = dict(ch)
+                        ch["unread"] = "•"
                     try:
                         self.on_event(
                             {
@@ -707,8 +730,8 @@ class RealtimeShadowSyncer:
             if mtime_bumped:
                 self._last_mtime_ns = cur_mtime
                 self._wakeup_count += 1
-                # Short 60ms settle so WeCom finishes painting the bumped top row before AX reads it
-                time.sleep(0.06)
+                # Short 120ms settle so WeCom finishes painting both session_table and msg_table before AX reads them
+                time.sleep(0.12)
                 self.sync_once(force_active=True)
             elif (now - self._last_sync_at) >= self.heartbeat_s:
                 self.sync_once(force_active=False)

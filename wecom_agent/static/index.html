@@ -347,12 +347,34 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
+    .avatar-wrap {
+      position: relative;
+      flex-shrink: 0;
+      width: 42px;
+      height: 42px;
+    }
+    .avatar-red-dot {
+      position: absolute;
+      top: -3px;
+      right: -3px;
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: #ff4d4f;
+      border: 2px solid var(--bg-sidebar);
+      box-shadow: 0 1px 3px rgba(255, 77, 79, 0.45);
+      pointer-events: none;
+      z-index: 2;
+    }
+    .session-card.active .avatar-red-dot {
+      border-color: var(--accent-soft);
+    }
     .unread-badge {
       min-width: 18px;
       height: 18px;
       padding: 0 5px;
       border-radius: var(--radius-pill);
-      background: var(--accent);
+      background: #ff4d4f;
       color: #fff;
       font-size: 10.5px;
       font-weight: 600;
@@ -1867,19 +1889,32 @@
       }
     }
 
+    function getSessionUnreadKind(s) {
+      const u = (s && s.unread ? String(s.unread) : "").trim();
+      if (u && u !== "•" && u !== "dot") return "count";
+      if (u === "•" || u === "dot") return "dot";
+      if (/^\[(?:\d+[条條]|有人@我|有[全全体體]消息)\]/.test((s && s.preview) || "")) return "dot";
+      return "none";
+    }
+
     function renderSessions() {
       const q = document.getElementById("sessionFilter").value.trim().toLowerCase();
       const wrap = document.getElementById("sessionList");
       const prevScroll = wrap.scrollTop;
       const filtered = sessionsCache.filter(s => {
-        if (sessionFilterMode === "unread" && !s.unread) return false;
+        if (sessionFilterMode === "unread" && getSessionUnreadKind(s) === "none") return false;
         if (q && !s.name.toLowerCase().includes(q) && !(s.preview || "").toLowerCase().includes(q)) return false;
         return true;
       });
       wrap._filtered = filtered;
-      const cardsHtml = filtered.map((s, i) => `
+      const cardsHtml = filtered.map((s, i) => {
+        const uk = getSessionUnreadKind(s);
+        return `
         <div class="session-card ${s.name === currentChat ? "active" : ""}" data-idx="${i}">
-          <div class="avatar" data-sess-name="${esc(s.name)}" style="background:${hashColor(s.name)}">${renderAvatarInner(s.name, s.avatar_rect)}</div>
+          <div class="avatar-wrap">
+            <div class="avatar" data-sess-name="${esc(s.name)}" style="background:${hashColor(s.name)}">${renderAvatarInner(s.name, s.avatar_rect)}</div>
+            ${uk === "dot" ? `<span class="avatar-red-dot" title="免打擾未讀訊息"></span>` : ""}
+          </div>
           <div class="session-body">
             <div class="session-row-top">
               <span class="session-title">${esc(s.name)}</span>
@@ -1887,11 +1922,12 @@
             </div>
             <div class="session-row-bot">
               <span class="session-preview">${esc(s.preview || "暫無預覽")}</span>
-              ${s.unread ? `<span class="unread-badge">${esc(s.unread)}</span>` : ""}
+              ${uk === "count" ? `<span class="unread-badge">${esc(s.unread)}</span>` : ""}
             </div>
           </div>
         </div>
-      `).join("");
+      `;
+      }).join("");
       const footerHtml = filtered.length
         ? `<div class="session-footer-status">${isLoadingMoreSessions ? "正在載入更多會話..." : (sessionsHasMore ? `<span style="cursor:pointer;text-decoration:underline;" onclick="loadSessions(false)">向下捲動或點擊載入更多會話</span>` : `已載入全部 ${sessionsCache.length} 個會話`)}</div>`
         : `<div style="text-align:center;color:var(--text-muted);font-size:12.5px;padding:24px;">沒有符合的會話</div>`;
@@ -1926,6 +1962,17 @@
     let lastMsgScrollTop = 0;
     const msgAvatarUrlCache = {}; // msgAvatarKey -> crop URL
     const mediaThumbUrlCache = {}; // `${chat}::${msgIndex}` -> cached preview URL
+    const mediaGenByChat = {}; // chat -> incrementing version to bust stale shifted media thumbnails
+
+    function bumpChatMediaGen(chat) {
+      if (!chat) return 1;
+      mediaGenByChat[chat] = (mediaGenByChat[chat] || 0) + 1;
+      const prefix = `${chat}::`;
+      for (const k of Object.keys(mediaThumbUrlCache)) {
+        if (k.startsWith(prefix)) delete mediaThumbUrlCache[k];
+      }
+      return mediaGenByChat[chat];
+    }
 
     function msgSignature(m) {
       return `${m.msg_type}|${m.sender || ""}|${m.time || ""}|${(m.content || "").slice(0, 48)}`;
@@ -2034,6 +2081,8 @@
       currentChat = name;
       hasMoreHistory = true;
       isLoadingHistory = false;
+      const clickedSess = sessionsCache.find(s => s.name === name);
+      if (clickedSess) clickedSess.unread = "";
       renderSessions();
       updateChatHeader(name, "同步最新訊息中...");
 
@@ -2319,8 +2368,9 @@
         const isLoading = extractingMediaKeys.has(`${currentChat}::${m.index}`);
 
         const cachedThumbUrl = mediaThumbUrlCache[`${currentChat}::${m.index}`] || "";
+        const mGen = mediaGenByChat[currentChat] || 0;
         const liveThumbUrl = (m.media_rect && screenCaptureEnabled)
-          ? `/api/media/crop?x=${m.media_rect.x}&y=${m.media_rect.y}&w=${m.media_rect.w}&h=${m.media_rect.h}&key=${encodeURIComponent("mthumb:" + currentChat + ":" + m.index)}`
+          ? `/api/media/crop?x=${m.media_rect.x}&y=${m.media_rect.y}&w=${m.media_rect.w}&h=${m.media_rect.h}&key=${encodeURIComponent("mthumb:" + currentChat + ":" + m.index)}&fresh=1&v=${mGen}`
           : cachedThumbUrl;
 
         if (em) {
@@ -3173,29 +3223,80 @@
     }
 
     // --- Real-Time SSE Subscription (Shadow Delta + Listener Events) ---
+    const lastLiveMsgEventAt = {}; // chat -> timestamp ms
+    let activeChatSyncTimer = null;
+    let isSyncingActiveLive = false;
+
+    async function syncActiveChatLive(forceLive = false) {
+      if (!currentChat || isSwitching || isSyncingActiveLive) return;
+      isSyncingActiveLive = true;
+      const chat = currentChat;
+      const mySeq = chatLoadSeq;
+      try {
+        const freshness = forceLive ? "live" : "auto";
+        const res = await api(`/api/messages?target=${encodeURIComponent(chat)}&limit=25&freshness=${freshness}`);
+        if (mySeq !== chatLoadSeq || currentChat !== chat || isSwitching) return;
+        const freshMsgs = res.messages || [];
+        if (!freshMsgs.length) return;
+        const wrap = document.getElementById("messagesList");
+        const wasNearBottom = (wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight) < 180;
+        const prevScrollTop = wrap.scrollTop;
+
+        bumpChatMediaGen(chat);
+        currentMessages = freshMsgs;
+        messagesByChat[chat] = currentMessages;
+        updateChatHeader(chat, `${currentMessages.length} 則近期訊息`);
+        renderMessages(currentMessages, wasNearBottom);
+        if (!wasNearBottom) {
+          setMsgScrollTop(prevScrollTop, 80);
+        }
+        // Refresh offscreen media thumbnails cleanly with force_media so shifted indices never show old images
+        if (screenCaptureEnabled) {
+          api("/api/messages/sync_avatars", {
+            method: "POST",
+            body: JSON.stringify({ limit: 25, chat, force_media: true }),
+          }).catch(() => {});
+        }
+      } catch (_) {
+      } finally {
+        isSyncingActiveLive = false;
+      }
+    }
+
     function applySessionUpdatedEvent(ev) {
       const s = ev.session;
       if (!s || !s.name) return;
       const idx = sessionsCache.findIndex(x => x.name === s.name);
       const prevUnread = idx >= 0 ? (sessionsCache[idx].unread || "") : "";
+      const nextUnread = ev.chat === currentChat ? "" : (s.unread ?? "");
       if (idx >= 0) {
         const merged = {
           ...sessionsCache[idx],
           index: typeof s.index === "number" ? s.index : sessionsCache[idx].index,
           preview: s.preview ?? sessionsCache[idx].preview,
           time: s.time ?? sessionsCache[idx].time,
-          unread: s.unread ?? "",
+          unread: nextUnread,
         };
         sessionsCache.splice(idx, 1);
         const targetPos = Math.min(Math.max(0, merged.index), sessionsCache.length);
         sessionsCache.splice(targetPos, 0, merged);
       } else {
         const targetPos = Math.min(Math.max(0, s.index || 0), sessionsCache.length);
-        sessionsCache.splice(targetPos, 0, s);
+        sessionsCache.splice(targetPos, 0, { ...s, unread: nextUnread });
       }
       renderSessions();
-      if (ev.chat !== currentChat && s.unread && s.unread !== prevUnread) {
+      if (ev.chat !== currentChat && nextUnread && nextUnread !== prevUnread) {
         toast(`新訊息 · ${ev.chat}：${(s.preview || "").slice(0, 28)}`);
+      }
+      // Safety net: if the currently open chat updated in sidebar, ensure the chat pane refreshes even if WeCom painted msg_table slightly later
+      if (ev.chat === currentChat && !isSwitching) {
+        const seenAt = Date.now();
+        if (activeChatSyncTimer) clearTimeout(activeChatSyncTimer);
+        activeChatSyncTimer = setTimeout(() => {
+          if (currentChat === ev.chat && (lastLiveMsgEventAt[ev.chat] || 0) < seenAt) {
+            syncActiveChatLive(true);
+          }
+        }, 380);
       }
     }
 
@@ -3203,6 +3304,7 @@
       const msg = ev.message;
       const chat = ev.chat;
       if (!msg || !chat) return;
+      lastLiveMsgEventAt[chat] = Date.now();
       const sig = msgSignature(msg);
 
       // Keep in-memory cache fresh for non-active chats too
@@ -3214,6 +3316,12 @@
       }
 
       if (chat !== currentChat || isSwitching) return;
+      // When media/image arrives or WeCom's 20-row sliding window shifted indices, do a crisp fresh sync so all stickers & indices stay 100% aligned!
+      if (["image", "media", "video", "attachment"].includes(msg.msg_type) || currentMessages.length >= 19) {
+        syncActiveChatLive(true);
+        return;
+      }
+
       const recentTail = currentMessages.slice(-8);
       if (recentTail.some(m => m.index === msg.index && msgSignature(m) === sig)) return;
 
@@ -3231,9 +3339,6 @@
         setMsgScrollTop(wrap.scrollHeight);
       }
       updateScrollBottomBtn();
-      if (["image", "video", "media", "attachment"].includes(msg.msg_type)) {
-        scheduleSyncMessageAssets(15, chatLoadSeq, 220);
-      }
     }
 
     function connectSSE() {

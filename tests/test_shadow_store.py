@@ -73,6 +73,29 @@ class TestShadowStore(unittest.TestCase):
                     store.put_asset(f"sess:u{i}", f"png{i}".encode("utf-8"))
                 self.assertLessEqual(store.stats()["assets"], 5)
                 self.assertEqual(store.get_asset("sess:u7")[0], b"png7")
+
+                # Sliding 20-row window with 3 consecutive identical stickers still detects new_tail and purges mthumb cache!
+                window_20 = [
+                    ChatMessage(index=i, msg_type="text", content=f"m{i}", sender="Bob", time="", is_self=False)
+                    for i in range(18)
+                ] + [
+                    ChatMessage(index=18, msg_type="image", content="[圖片 122×122]", sender="Bob", time="", is_self=False),
+                    ChatMessage(index=19, msg_type="image", content="[圖片 122×122]", sender="Bob", time="", is_self=False),
+                ]
+                store.replace_chat_messages("Bob", window_20, mark_clean=True)
+                store.put_asset("mthumb:Bob:19", b"OLD_STICKER_PNG")
+                shifted_20 = [
+                    ChatMessage(index=i, msg_type="text", content=f"m{i+1}", sender="Bob", time="", is_self=False)
+                    for i in range(17)
+                ] + [
+                    ChatMessage(index=17, msg_type="image", content="[圖片 122×122]", sender="Bob", time="", is_self=False),
+                    ChatMessage(index=18, msg_type="image", content="[圖片 122×122]", sender="Bob", time="", is_self=False),
+                    ChatMessage(index=19, msg_type="image", content="[圖片 122×122]", sender="Bob", time="", is_self=False),
+                ]
+                new_slide = store.replace_chat_messages("Bob", shifted_20, mark_clean=True)
+                self.assertEqual(len(new_slide), 1)
+                self.assertEqual(new_slide[0]["index"], 19)
+                self.assertIsNone(store.get_asset("mthumb:Bob:19"))
             finally:
                 store.close()
 

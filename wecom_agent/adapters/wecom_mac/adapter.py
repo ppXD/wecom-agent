@@ -554,11 +554,14 @@ class WeComMacAdapter(BaseIMAdapter):
                                     }
                     if not texts or not texts[0]:
                         continue
+                    preview_txt = texts[1] if len(texts) > 1 else ""
+                    if not unread and re.match(r"^\[(?:\d+[条條]|有人@我|有[全全体體]消息)\]", preview_txt):
+                        unread = "•"
                     results.append(
                         ChatSession(
                             index=idx,
                             name=texts[0],
-                            preview=texts[1] if len(texts) > 1 else "",
+                            preview=preview_txt,
                             time=texts[2] if len(texts) > 2 else "",
                             unread=unread,
                             avatar_rect=avatar_rect,
@@ -596,12 +599,16 @@ class WeComMacAdapter(BaseIMAdapter):
                         d = (ax.get_str(ch, "AXDescription") or "").lower()
                         if "mute" in d or "disturb" in d or "silent" in d:
                             muted = True
+                preview_txt = texts[1] if len(texts) > 1 else ""
+                if not unread and include_muted and re.match(r"^\[(?:\d+[条條]|有人@我|有[全全体體]消息)\]", preview_txt):
+                    unread = "•"
+                    muted = True
                 if unread and (include_muted or not muted) and texts and texts[0]:
                     results.append(
                         ChatSession(
                             index=idx,
                             name=texts[0],
-                            preview=texts[1] if len(texts) > 1 else "",
+                            preview=preview_txt,
                             time=texts[2] if len(texts) > 2 else "",
                             unread=unread,
                         )
