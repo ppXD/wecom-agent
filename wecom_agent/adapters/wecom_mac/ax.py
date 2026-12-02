@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import ctypes
 import json
+import os
 import subprocess
+import tempfile
 import time
+from contextlib import contextmanager
 from ctypes import (
     POINTER,
     Structure,
@@ -17,10 +20,11 @@ from ctypes import (
     c_int64,
     c_uint16,
     c_uint32,
+    c_uint64,
     c_void_p,
 )
 from pathlib import Path
-from typing import List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 _ax = ctypes.cdll.LoadLibrary(
     "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
@@ -151,8 +155,16 @@ _cg.CGEventPost.restype = None
 _cg.CGEventPost.argtypes = [c_uint32, c_void_p]
 _cg.CGEventCreateMouseEvent.restype = c_void_p
 _cg.CGEventCreateMouseEvent.argtypes = [c_void_p, c_uint32, CGPoint, c_uint32]
+_cg.CGEventCreate.restype = c_void_p
+_cg.CGEventCreate.argtypes = [c_void_p]
+_cg.CGEventGetLocation.restype = CGPoint
+_cg.CGEventGetLocation.argtypes = [c_void_p]
+_cg.CGWarpMouseCursorPosition.restype = c_int32
+_cg.CGWarpMouseCursorPosition.argtypes = [CGPoint]
 _cg.CGEventCreateScrollWheelEvent.restype = c_void_p
 _cg.CGEventCreateScrollWheelEvent.argtypes = [c_void_p, c_uint32, c_uint32, c_int32]
+_ax.AXUIElementCopyActionNames.restype = c_int32
+_ax.AXUIElementCopyActionNames.argtypes = [c_void_p, POINTER(c_void_p)]
 _cg.CGPreflightScreenCaptureAccess.restype = c_bool
 _cg.CGRequestScreenCaptureAccess.restype = c_bool
 _cg.CGRectMakeWithDictionaryRepresentation.restype = c_bool
@@ -391,6 +403,26 @@ def set_float(el: int, name: str, value: float) -> int:
             _cf.CFRelease(num)
 
 
+def get_action_names(el: int) -> List[str]:
+    """Return the list of supported AXAction names on `el` (e.g. ['AXPress', 'AXShowMenu'])."""
+    arr_ref = c_void_p()
+    err = _ax.AXUIElementCopyActionNames(el, byref(arr_ref))
+    if err != 0 or not arr_ref.value:
+        return []
+    out: List[str] = []
+    try:
+        cnt = _cf.CFArrayGetCount(arr_ref.value)
+        for i in range(cnt):
+            s = _cf.CFArrayGetValueAtIndex(arr_ref.value, i)
+            if s:
+                py_s = cf_to_str(s)
+                if py_s:
+                    out.append(py_s)
+    finally:
+        _cf.CFRelease(arr_ref.value)
+    return out
+
+
 def perform_action(el: int, action: str) -> int:
     act = cfstr(action)
     try:
@@ -398,6 +430,295 @@ def perform_action(el: int, action: str) -> int:
     finally:
         if act:
             _cf.CFRelease(act)
+
+
+# --- Native Sub-Millisecond Focus, Mouse & Clipboard Preservation (Zero Subprocess for Focus/Mouse) ---
+
+_OBJC_READY = False
+_SEL_SHARED_WS: Any = None
+_SEL_FRONTMOST_APP: Any = None
+_SEL_PID: Any = None
+_SEL_RUNNING_APP_PID: Any = None
+_SEL_ACTIVATE_OPTS: Any = None
+_SEL_GENERAL_PB: Any = None
+_SEL_PB_TYPES: Any = None
+_SEL_PB_CLEAR: Any = None
+_SEL_COUNT: Any = None
+_CLS_NSWORKSPACE: Any = None
+_CLS_NSRUNNINGAPP: Any = None
+_CLS_NSPASTEBOARD: Any = None
+_MSG_PTR_0: Any = None
+_MSG_I32_0: Any = None
+_MSG_U64_0: Any = None
+_MSG_PTR_I32: Any = None
+_MSG_BOOL_U64: Any = None
+
+
+def _ensure_objc_workspace() -> bool:
+    global _OBJC_READY, _SEL_SHARED_WS, _SEL_FRONTMOST_APP, _SEL_PID
+    global _SEL_RUNNING_APP_PID, _SEL_ACTIVATE_OPTS, _CLS_NSWORKSPACE, _CLS_NSRUNNINGAPP
+    global _SEL_GENERAL_PB, _SEL_PB_TYPES, _SEL_PB_CLEAR, _SEL_COUNT, _CLS_NSPASTEBOARD
+    global _MSG_PTR_0, _MSG_I32_0, _MSG_U64_0, _MSG_PTR_I32, _MSG_BOOL_U64
+    if _OBJC_READY:
+        return _CLS_NSWORKSPACE is not None
+    _OBJC_READY = True
+    try:
+        ctypes.CDLL("/System/Library/Frameworks/AppKit.framework/AppKit")
+        objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+        objc.objc_getClass.argtypes = [c_char_p]
+        objc.objc_getClass.restype = c_void_p
+        objc.sel_registerName.argtypes = [c_char_p]
+        objc.sel_registerName.restype = c_void_p
+        _CLS_NSWORKSPACE = objc.objc_getClass(b"NSWorkspace")
+        _CLS_NSRUNNINGAPP = objc.objc_getClass(b"NSRunningApplication")
+        _CLS_NSPASTEBOARD = objc.objc_getClass(b"NSPasteboard")
+        _SEL_SHARED_WS = objc.sel_registerName(b"sharedWorkspace")
+        _SEL_FRONTMOST_APP = objc.sel_registerName(b"frontmostApplication")
+        _SEL_PID = objc.sel_registerName(b"processIdentifier")
+        _SEL_RUNNING_APP_PID = objc.sel_registerName(b"runningApplicationWithProcessIdentifier:")
+        _SEL_ACTIVATE_OPTS = objc.sel_registerName(b"activateWithOptions:")
+        _SEL_GENERAL_PB = objc.sel_registerName(b"generalPasteboard")
+        _SEL_PB_TYPES = objc.sel_registerName(b"types")
+        _SEL_PB_CLEAR = objc.sel_registerName(b"clearContents")
+        _SEL_COUNT = objc.sel_registerName(b"count")
+        _MSG_PTR_0 = ctypes.CFUNCTYPE(c_void_p, c_void_p, c_void_p)(("objc_msgSend", objc))
+        _MSG_I32_0 = ctypes.CFUNCTYPE(c_int32, c_void_p, c_void_p)(("objc_msgSend", objc))
+        _MSG_U64_0 = ctypes.CFUNCTYPE(c_uint64, c_void_p, c_void_p)(("objc_msgSend", objc))
+        _MSG_PTR_I32 = ctypes.CFUNCTYPE(c_void_p, c_void_p, c_void_p, c_int32)(("objc_msgSend", objc))
+        _MSG_BOOL_U64 = ctypes.CFUNCTYPE(c_bool, c_void_p, c_void_p, c_uint64)(("objc_msgSend", objc))
+        return _CLS_NSWORKSPACE is not None
+    except Exception:
+        _CLS_NSWORKSPACE = None
+        return False
+
+
+def _pb_types_count() -> Optional[int]:
+    """Return number of UTI types currently on NSPasteboard.generalPasteboard in <1ms (zero subprocess)."""
+    if not _ensure_objc_workspace() or not _CLS_NSPASTEBOARD:
+        return None
+    try:
+        pb = _MSG_PTR_0(_CLS_NSPASTEBOARD, _SEL_GENERAL_PB)
+        if not pb:
+            return None
+        types = _MSG_PTR_0(pb, _SEL_PB_TYPES)
+        if not types:
+            return 0
+        return int(_MSG_U64_0(types, _SEL_COUNT))
+    except Exception:
+        return None
+
+
+def _pb_clear_native() -> bool:
+    """Clear NSPasteboard.generalPasteboard in <1ms via libobjc (zero subprocess)."""
+    if not _ensure_objc_workspace() or not _CLS_NSPASTEBOARD:
+        return False
+    try:
+        pb = _MSG_PTR_0(_CLS_NSPASTEBOARD, _SEL_GENERAL_PB)
+        if not pb:
+            return False
+        _MSG_U64_0(pb, _SEL_PB_CLEAR)
+        return True
+    except Exception:
+        return False
+
+
+def get_frontmost_pid() -> int:
+    """Return the PID of the currently frontmost macOS application in ~2ms (zero subprocess)."""
+    if not _ensure_objc_workspace():
+        return 0
+    try:
+        ws = _MSG_PTR_0(_CLS_NSWORKSPACE, _SEL_SHARED_WS)
+        if not ws:
+            return 0
+        front = _MSG_PTR_0(ws, _SEL_FRONTMOST_APP)
+        if not front:
+            return 0
+        return int(_MSG_I32_0(front, _SEL_PID) or 0)
+    except Exception:
+        return 0
+
+
+def activate_pid(pid: int) -> bool:
+    """Activate a macOS application by PID in ~1ms via NSRunningApplication (zero subprocess)."""
+    if not pid or pid <= 0 or not _ensure_objc_workspace():
+        return False
+    try:
+        app = _MSG_PTR_I32(_CLS_NSRUNNINGAPP, _SEL_RUNNING_APP_PID, int(pid))
+        if not app:
+            return False
+        # NSApplicationActivateIgnoringOtherApps = 1 << 1 = 2
+        return bool(_MSG_BOOL_U64(app, _SEL_ACTIVATE_OPTS, 2))
+    except Exception:
+        return False
+
+
+def get_mouse_location() -> Optional[Tuple[float, float]]:
+    """Return current global mouse cursor position (x, y) via CoreGraphics."""
+    try:
+        ev = _cg.CGEventCreate(None)
+        if not ev:
+            return None
+        try:
+            pt = _cg.CGEventGetLocation(ev)
+            return (float(pt.x), float(pt.y))
+        finally:
+            _cf.CFRelease(ev)
+    except Exception:
+        return None
+
+
+def warp_mouse(x: float, y: float) -> bool:
+    """Silently restore the mouse cursor position to (x, y) without generating click events."""
+    try:
+        return int(_cg.CGWarpMouseCursorPosition(CGPoint(float(x), float(y)))) == 0
+    except Exception:
+        return False
+
+
+def press_menu_bar_item(
+    app_el: int,
+    menu_titles: Sequence[str],
+    item_titles: Sequence[str],
+) -> bool:
+    """Trigger a native macOS AXMenuBar item (e.g. Edit -> Paste) in background via AXPress (zero focus/mouse)."""
+    err, mb = get_attr_raw(app_el, "AXMenuBar")
+    if err != 0 or not mb:
+        return False
+    want_menus = {t.strip().lower() for t in menu_titles if t}
+    want_items = {t.strip().lower() for t in item_titles if t}
+    try:
+        for top in get_children(mb):
+            t_name = (get_str(top, "AXTitle") or "").strip().lower()
+            if want_menus and t_name not in want_menus:
+                continue
+            for sub in get_children(top):
+                for mi in get_children(sub):
+                    mi_name = (get_str(mi, "AXTitle") or "").strip().lower()
+                    if mi_name in want_items:
+                        if get_bool(mi, "AXEnabled") is False:
+                            return False
+                        return perform_action(mi, "AXPress") == 0
+    except Exception:
+        return False
+    finally:
+        _cf.CFRelease(mb)
+    return False
+
+
+def snapshot_clipboard() -> Optional[Dict[str, Any]]:
+    """Snapshot user's current NSPasteboard (file URLs, PNG image, or UTF-8 text) so operations never clobber it."""
+    if _pb_types_count() == 0:
+        return {"kind": "empty", "files": [], "text": "", "has_png": False}
+    tmp_png = Path(tempfile.gettempdir()) / f"wecom_pb_snap_{os.getpid()}_{int(time.time() * 1000)}.png"
+    jxa = f"""
+ObjC.import("AppKit");
+ObjC.import("Foundation");
+var pb = $.NSPasteboard.generalPasteboard;
+var out = {{kind: "empty", files: [], text: "", has_png: false}};
+try {{
+  var fnames = pb.propertyListForType("NSFilenamesPboardType");
+  if (fnames && fnames.count > 0) {{
+    for (var i = 0; i < fnames.count; i++) {{
+      var fp = ObjC.unwrap(fnames.objectAtIndex(i));
+      if (fp) out.files.push(fp);
+    }}
+    if (out.files.length > 0) out.kind = "files";
+  }}
+}} catch (e) {{}}
+if (out.kind === "empty") {{
+  try {{
+    var png = pb.dataForType("public.png");
+    if (png && png.length > 0) {{
+      png.writeToFileAtomically({json.dumps(str(tmp_png))}, true);
+      out.has_png = true;
+      out.kind = "image";
+    }}
+  }} catch (e) {{}}
+}}
+try {{
+  var s = pb.stringForType("public.utf8-plain-text");
+  if (s) {{
+    out.text = ObjC.unwrap(s);
+    if (out.kind === "empty") out.kind = "text";
+  }}
+}} catch (e) {{}}
+JSON.stringify(out);
+"""
+    try:
+        raw = subprocess.check_output(["osascript", "-l", "JavaScript", "-e", jxa], timeout=3.0).decode("utf-8", errors="replace").strip()
+        snap = json.loads(raw) if raw else None
+    except Exception:
+        snap = None
+    if not isinstance(snap, dict):
+        try:
+            tmp_png.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return None
+    if snap.get("has_png") and tmp_png.is_file():
+        snap["png_path"] = str(tmp_png)
+    else:
+        try:
+            tmp_png.unlink(missing_ok=True)
+        except Exception:
+            pass
+    return snap
+
+
+def restore_clipboard(snap: Optional[Dict[str, Any]]) -> None:
+    """Restore a previously captured NSPasteboard snapshot and clean up any temp PNG."""
+    if not isinstance(snap, dict):
+        return
+    png_path = snap.get("png_path")
+    try:
+        kind = snap.get("kind")
+        if kind == "files" and snap.get("files"):
+            existing = [p for p in snap["files"] if Path(p).exists()]
+            if existing:
+                set_clipboard_files(existing)
+        elif kind == "image" and png_path and Path(png_path).is_file():
+            set_clipboard_image(str(png_path))
+        elif kind == "text":
+            txt = str(snap.get("text") or "")
+            proc = subprocess.Popen(["pbcopy"], stdin=subprocess.PIPE)
+            proc.communicate(input=txt.encode("utf-8"), timeout=2.0)
+        elif kind == "empty":
+            clear_clipboard()
+    except Exception:
+        pass
+    finally:
+        if png_path:
+            try:
+                Path(png_path).unlink(missing_ok=True)
+            except Exception:
+                pass
+
+
+@contextmanager
+def preserve_user_context(
+    wecom_pid: int,
+    *,
+    restore_focus: bool = True,
+    restore_mouse: bool = True,
+    restore_clipboard_flag: bool = False,
+) -> Iterator[Dict[str, Any]]:
+    """RAII guard capturing frontmost app, cursor coordinates, and optional clipboard, restoring them on exit."""
+    enabled = os.environ.get("WECOM_AGENT_RESTORE_USER_CONTEXT", "1").strip().lower() not in ("0", "false", "no", "off")
+    prev_pid = get_frontmost_pid() if (enabled and restore_focus) else 0
+    prev_mouse = get_mouse_location() if (enabled and restore_mouse) else None
+    prev_clip = snapshot_clipboard() if (enabled and restore_clipboard_flag) else None
+    ctx = {"prev_pid": prev_pid, "prev_mouse": prev_mouse, "had_clipboard": prev_clip is not None}
+    try:
+        yield ctx
+    finally:
+        if prev_clip is not None:
+            restore_clipboard(prev_clip)
+        if prev_mouse is not None:
+            warp_mouse(prev_mouse[0], prev_mouse[1])
+        if prev_pid > 0 and prev_pid != wecom_pid:
+            cur_pid = get_frontmost_pid()
+            if cur_pid != prev_pid:
+                activate_pid(prev_pid)
 
 
 # --- Keyboard & Mouse & Scroll CGEvents ---
@@ -466,7 +787,9 @@ def get_clipboard_text() -> str:
 
 
 def clear_clipboard() -> None:
-    """Clear macOS general pasteboard cleanly."""
+    """Clear macOS general pasteboard cleanly (<1ms native AppKit, with osascript fallback)."""
+    if _pb_clear_native():
+        return
     try:
         subprocess.run(
             ["osascript", "-l", "JavaScript", "-e", 'ObjC.import("AppKit"); $.NSPasteboard.generalPasteboard.clearContents();'],
@@ -497,6 +820,10 @@ def sniff_media_file(path: Path) -> Tuple[str, str, str]:
         return ("video", "video/mp4", ".mp4")
     if head.startswith(b"\x1a\x45\xdf\xa3"):
         return ("video", "video/webm", ".webm")
+    if head.startswith((b"\x02#!SILK_V3", b"#!SILK_V3")):
+        return ("audio", "audio/silk", ".silk")
+    if head.startswith(b"#!AMR"):
+        return ("audio", "audio/amr", ".amr")
     if head.startswith((b"ID3", b"\xff\xfb", b"\xff\xf3")):
         return ("audio", "audio/mpeg", ".mp3")
     if head.startswith(b"RIFF") and head[8:12] == b"WAVE":
@@ -734,53 +1061,76 @@ def click_context_menu_at(
     keywords: Sequence[str],
     pid: Optional[int] = None,
 ) -> Optional[str]:
-    """Right-click screen coordinate (x, y) and click the first matching WeCom popup/menu item."""
-    click_point(x, y, right_click=True)
-    time.sleep(0.28)
-    items = find_open_menu_items(app_el)
-    for title, el, kind in items:
-        for kw in keywords:
-            if kw in title:
-                if kind == "custom_row":
-                    pt = get_point(el)
-                    sz = get_size(el)
-                    if pt and sz:
-                        click_point(pt[0] + sz[0] / 2.0, pt[1] + sz[1] / 2.0, right_click=False)
-                        time.sleep(0.2)
-                        return title
-                perform_action(el, "AXPress")
-                time.sleep(0.2)
-                return title
-    if pid:
-        send_key_to_pid(pid, KEYCODE_ESCAPE)
-    return None
+    """Right-click screen coordinate (x, y), trigger matching popup item, and restore cursor immediately."""
+    prev_mouse = get_mouse_location()
+    try:
+        click_point(x, y, right_click=True)
+        time.sleep(0.24)
+        items = find_open_menu_items(app_el)
+        for title, el, kind in items:
+            for kw in keywords:
+                if kw in title:
+                    if kind == "custom_row":
+                        # Try zero-mouse AXPress first before falling back to coordinate click
+                        if perform_action(el, "AXPress") == 0:
+                            time.sleep(0.16)
+                            return title
+                        pt = get_point(el)
+                        sz = get_size(el)
+                        if pt and sz:
+                            click_point(pt[0] + sz[0] / 2.0, pt[1] + sz[1] / 2.0, right_click=False)
+                            time.sleep(0.16)
+                            return title
+                    perform_action(el, "AXPress")
+                    time.sleep(0.16)
+                    return title
+        if pid:
+            send_key_to_pid(pid, KEYCODE_ESCAPE)
+        return None
+    finally:
+        if prev_mouse is not None:
+            warp_mouse(prev_mouse[0], prev_mouse[1])
 
 
 def click_context_menu_item(
     app_el: int, target_el: int, keywords: Sequence[str], pid: Optional[int] = None
 ) -> Optional[str]:
-    """Open context menu on target_el (right-click center or AXShowMenu) and press matching item."""
+    """Open context menu on target_el — preferring zero-mouse AXShowMenu when supported, then coordinate click."""
+    # 1. Zero-mouse AXShowMenu fast path whenever element advertises AXShowMenu (e.g. WeCom AXTextArea)
+    actions = get_action_names(target_el)
+    if "AXShowMenu" in actions and perform_action(target_el, "AXShowMenu") == 0:
+        time.sleep(0.22)
+        items = find_open_menu_items(app_el, target_el)
+        if items:
+            prev_mouse = get_mouse_location()
+            try:
+                for title, el, kind in items:
+                    for kw in keywords:
+                        if kw in title:
+                            if kind == "custom_row":
+                                if perform_action(el, "AXPress") == 0:
+                                    time.sleep(0.16)
+                                    return title
+                                rpt, rsz = get_point(el), get_size(el)
+                                if rpt and rsz:
+                                    click_point(rpt[0] + rsz[0] / 2.0, rpt[1] + rsz[1] / 2.0)
+                                    time.sleep(0.16)
+                                    return title
+                            perform_action(el, "AXPress")
+                            time.sleep(0.16)
+                            return title
+                if pid:
+                    send_key_to_pid(pid, KEYCODE_ESCAPE)
+                return None
+            finally:
+                if prev_mouse is not None:
+                    warp_mouse(prev_mouse[0], prev_mouse[1])
+
+    # 2. Coordinate right-click fallback (with automatic cursor restore inside click_context_menu_at)
     pt = get_point(target_el)
     sz = get_size(target_el)
     if pt and sz and pt[1] >= 0:
         return click_context_menu_at(app_el, pt[0] + sz[0] / 2.0, pt[1] + sz[1] / 2.0, keywords, pid=pid)
-    perform_action(target_el, "AXShowMenu")
-    time.sleep(0.25)
-    items = find_open_menu_items(app_el, target_el)
-    for title, el, kind in items:
-        for kw in keywords:
-            if kw in title:
-                if kind == "custom_row":
-                    rpt, rsz = get_point(el), get_size(el)
-                    if rpt and rsz:
-                        click_point(rpt[0] + rsz[0] / 2.0, rpt[1] + rsz[1] / 2.0)
-                        time.sleep(0.2)
-                        return title
-                perform_action(el, "AXPress")
-                time.sleep(0.2)
-                return title
-    if pid:
-        send_key_to_pid(pid, KEYCODE_ESCAPE)
     return None
 
 

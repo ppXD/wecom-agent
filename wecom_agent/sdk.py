@@ -406,20 +406,115 @@ class WeComAgent:
         """Execute generic `index.conversations.list` action (zero UI / zero mouse)."""
         return self.call("index.conversations.list", {"keyword": keyword, "limit": limit})
 
-    def send_at(self, content: str, at_members: Sequence[str], target: Optional[str] = None, dry_run: bool = False) -> Dict[str, Any]:
-        return self.call("message.send_at", {"content": content, "at_members": list(at_members), "target": target, "dry_run": dry_run})
+    def send_at(
+        self,
+        content: str,
+        at_members: Sequence[str],
+        target: Optional[str] = None,
+        dry_run: bool = False,
+        *,
+        restore_chat: bool = False,
+        wait_idle_seconds: float = 0.0,
+    ) -> Dict[str, Any]:
+        return self.call(
+            "message.send_at",
+            {
+                "content": content,
+                "at_members": list(at_members),
+                "target": target,
+                "dry_run": dry_run,
+                "restore_chat": restore_chat,
+                "wait_idle_seconds": wait_idle_seconds,
+            },
+        )
 
-    def send_image(self, image_path: str, target: Optional[str] = None, dry_run: bool = False) -> Dict[str, Any]:
-        return self.call("message.send_image", {"image_path": image_path, "target": target, "dry_run": dry_run})
+    def send_image(
+        self,
+        image_path: str,
+        target: Optional[str] = None,
+        dry_run: bool = False,
+        *,
+        restore_chat: bool = False,
+        wait_idle_seconds: float = 0.0,
+    ) -> Dict[str, Any]:
+        return self.call(
+            "message.send_image",
+            {
+                "image_path": image_path,
+                "target": target,
+                "dry_run": dry_run,
+                "restore_chat": restore_chat,
+                "wait_idle_seconds": wait_idle_seconds,
+            },
+        )
 
-    def send_files(self, filepaths: Sequence[str], target: Optional[str] = None, dry_run: bool = False) -> Dict[str, Any]:
-        return self.call("message.send_files", {"filepaths": list(filepaths), "target": target, "dry_run": dry_run})
+    def send_files(
+        self,
+        filepaths: Sequence[str],
+        target: Optional[str] = None,
+        dry_run: bool = False,
+        *,
+        restore_chat: bool = False,
+        wait_idle_seconds: float = 0.0,
+    ) -> Dict[str, Any]:
+        return self.call(
+            "message.send_files",
+            {
+                "filepaths": list(filepaths),
+                "target": target,
+                "dry_run": dry_run,
+                "restore_chat": restore_chat,
+                "wait_idle_seconds": wait_idle_seconds,
+            },
+        )
 
-    def quote_reply(self, msg_index: int, content: str, dry_run: bool = False) -> Dict[str, Any]:
-        return self.call("message.quote_reply", {"msg_index": msg_index, "content": content, "dry_run": dry_run})
+    def quote_reply(
+        self,
+        msg_index: int,
+        content: str,
+        dry_run: bool = False,
+        *,
+        target: Optional[str] = None,
+        expected_content: Optional[str] = None,
+        restore_chat: bool = False,
+        wait_idle_seconds: float = 0.0,
+    ) -> Dict[str, Any]:
+        return self.call(
+            "message.quote_reply",
+            {
+                "target": target,
+                "msg_index": msg_index,
+                "content": content,
+                "expected_content": expected_content,
+                "dry_run": dry_run,
+                "restore_chat": restore_chat,
+                "wait_idle_seconds": wait_idle_seconds,
+            },
+        )
 
-    def forward(self, msg_index: int, targets: Sequence[str], dry_run: bool = False) -> Dict[str, Any]:
-        return self.call("message.forward", {"msg_index": msg_index, "targets": list(targets), "dry_run": dry_run})
+    def forward(
+        self,
+        msg_index: int,
+        targets: Sequence[str],
+        dry_run: bool = False,
+        *,
+        target: Optional[str] = None,
+        expected_content: Optional[str] = None,
+        restore_chat: bool = False,
+        wait_idle_seconds: float = 0.0,
+    ) -> Dict[str, Any]:
+        return self.call(
+            "message.forward",
+            {
+                "target": target,
+                "msg_index": msg_index,
+                "targets": list(targets),
+                "expected_content": expected_content,
+                "dry_run": dry_run,
+                "restore_chat": restore_chat,
+                "wait_idle_seconds": wait_idle_seconds,
+            },
+        )
 
     def group_members(self, target: Optional[str] = None, limit: int = 100) -> Dict[str, Any]:
         return self.call("group.members.list", {"target": target, "limit": limit})

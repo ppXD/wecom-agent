@@ -21,9 +21,9 @@ Use `wecom-agent` MCP tools (or `wecom-agent exec <action_id> '<json>'`) to oper
 
 1. **Check readiness**: Call `wecom_status` / `wecom_capabilities` when unsure about permissions or supported features.
 2. **Prefer zero-mouse / zero-focus background primitives**:
-   - Use `wecom_poll_events`, `wecom_search_history`, `wecom_list_indexed_conversations`, `wecom_list_cached_media`, and `wecom_wait_cached_media` to watch chats and retrieve downloaded videos/files/images completely in the background without moving the mouse, touching the clipboard, or stealing focus.
-   - Pass `allow_ui_fallback: false` to `wecom_extract_media` when strict silent background mode is required.
-   - Use `wecom_send_webhook` (with `target: "self"` or `webhook_url`) for 100% UI-free delivery to yourself, or pass `restore_chat: true` + `wait_idle_seconds` on `wecom_send_message` to avoid interrupting active typing.
+   - Use `wecom_poll_events`, `wecom_search_history`, `wecom_list_indexed_conversations`, `wecom_list_cached_media`, and `wecom_wait_cached_media` to watch chats and retrieve downloaded videos/files/images/voices completely in the background without moving the mouse, touching the clipboard, or stealing focus.
+   - Pass `allow_ui_fallback: false` to `wecom_extract_media` (and optionally set `WECOM_AGENT_NO_FOCUS_STEAL=1`) when strict silent background mode is required; any UI fallback automatically preserves and restores user focus, mouse cursor, and clipboard (`WECOM_AGENT_RESTORE_USER_CONTEXT=1` by default).
+   - Use `wecom_send_webhook` (with `target: "self"` or `webhook_url`) for 100% UI-free delivery to yourself, or pass `restore_chat: true` + `wait_idle_seconds` on `wecom_send_message`, `wecom_send_at_message`, `wecom_send_image`, `wecom_send_files`, `wecom_quote_reply`, or `wecom_forward_message` to avoid interrupting active typing.
 3. **Verify exact target before sending**: Confirm exact chat names via `wecom_list_sessions` and member names via `wecom_list_group_members` before sending `@` mentions. Pass `expected_content` on `wecom_quote_reply`, `wecom_forward_message`, `wecom_recall_message`, and `wecom_extract_media`.
 4. **Prefer drafts or `dry_run: true`**: Draft first or dry-run unless the user explicitly instructed sending.
 5. **Destructive guard**: Never call `wecom_recall_message` without explicit user confirmation (`confirm: true`).

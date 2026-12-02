@@ -7,7 +7,7 @@ import subprocess
 import threading
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -514,18 +514,72 @@ class WeComMacAdapter(BaseIMAdapter):
         )
         return CapabilityManifest(adapter=self.adapter_id, platform=self.platform_name, capabilities=entries)
 
+    @staticmethod
+    def _no_focus_steal() -> bool:
+        import os
+
+        return os.environ.get("WECOM_AGENT_NO_FOCUS_STEAL", "").strip().lower() in ("1", "true", "yes", "on")
+
+    def _user_context(
+        self,
+        *,
+        restore_focus: bool = True,
+        restore_mouse: bool = True,
+        restore_clipboard: bool = False,
+    ) -> Any:
+        fn = getattr(ax, "preserve_user_context", None)
+        if fn is None:
+            return nullcontext()
+        return fn(
+            self.pid,
+            restore_focus=restore_focus,
+            restore_mouse=restore_mouse,
+            restore_clipboard_flag=restore_clipboard,
+        )
+
+    def _brief_activate_if_allowed(self, action_name: str = "UI operation") -> None:
+        if self._no_focus_steal():
+            raise IMAdapterError(
+                f"「{action_name}」在當前模式需要短暫喚起企業微信視窗，但已啟用 WECOM_AGENT_NO_FOCUS_STEAL=1。",
+                code="FOCUS_STEAL_BLOCKED",
+                remediation="改用純背景 Action（如 media.cache.wait / notify.webhook.send / message.send），或關閉 WECOM_AGENT_NO_FOCUS_STEAL。",
+            )
+        self.activate_window()
+
+    def _open_row_context_menu(
+        self, row: int, mid_x: Optional[float], keywords: Sequence[str]
+    ) -> Optional[str]:
+        """Try zero-mouse AXShowMenu on row's AXTextArea first, falling back to cursor-restoring right-click."""
+        click_el_fn = getattr(ax, "click_context_menu_item", None)
+        get_acts_fn = getattr(ax, "get_action_names", None)
+        if click_el_fn is not None and get_acts_fn is not None:
+            for cell in ax.get_children(row):
+                for ch in ax.get_children(cell):
+                    if ax.get_str(ch, "AXRole") == "AXTextArea" and "AXShowMenu" in get_acts_fn(ch):
+                        chosen = click_el_fn(self._app, ch, keywords, pid=self.pid)
+                        if chosen:
+                            return chosen
+                        break
+        pt = self._find_row_bubble_point(row, mid_x)
+        if not pt:
+            return None
+        return ax.click_context_menu_at(self._app, pt[0], pt[1], keywords, pid=self.pid)
+
     def activate_window(self) -> bool:
         with self._ui_lock:
-            subprocess.run(
-                ["osascript", "-e", 'tell application id "com.tencent.WeWorkMac" to activate'],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-            )
+            act_fn = getattr(ax, "activate_pid", None)
+            activated = bool(act_fn(self.pid)) if act_fn is not None else False
+            if not activated:
+                subprocess.run(
+                    ["osascript", "-e", 'tell application id "com.tencent.WeWorkMac" to activate'],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
             win = self._main_window()
             ax.set_bool(self._app, "AXFrontmost", True)
             ax.perform_action(win, "AXRaise")
-            time.sleep(0.12)
+            time.sleep(0.06 if activated else 0.12)
             return True
 
     def minimize_window(self) -> bool:
@@ -881,9 +935,10 @@ class WeComMacAdapter(BaseIMAdapter):
             row = self._find_session_row(target)
             if not row:
                 raise IMAdapterError(f"找不到會話：{target}", code="TARGET_NOT_FOUND")
-            self.activate_window()
-            chosen = ax.click_context_menu_item(self._app, row, keywords, pid=self.pid)
-            return chosen is not None
+            with self._user_context(restore_focus=True, restore_mouse=True):
+                self._brief_activate_if_allowed("session context menu")
+                chosen = ax.click_context_menu_item(self._app, row, keywords, pid=self.pid)
+                return chosen is not None
 
     def pin_session(self, target: str, pinned: bool = True) -> bool:
         kws = ["置顶", "置頂", "Pin"] if pinned else ["取消置顶", "取消置頂", "Unpin"]
@@ -1516,52 +1571,59 @@ class WeComMacAdapter(BaseIMAdapter):
     def copy_message_text(self, msg_index: int) -> str:
         with self._ui_lock:
             row = self._get_msg_row(msg_index)
-            # Fast silent path: if row already has clean AXTextArea text, return directly without stealing focus
+            # Fast zero-focus / zero-clipboard path: extract AXTextArea (and clean AXStaticText cards) directly
             direct_texts: List[str] = []
+            static_texts: List[str] = []
             for cell in ax.get_children(row):
                 for ch in ax.get_children(cell):
-                    if ax.get_str(ch, "AXRole") == "AXTextArea":
+                    role = ax.get_str(ch, "AXRole")
+                    if role == "AXTextArea":
                         v = (ax.get_str(ch, "AXValue") or "").replace("\ufffc", "").strip()
                         if v:
                             direct_texts.append(v)
+                    elif role == "AXStaticText":
+                        v = (ax.get_str(ch, "AXValue") or "").replace("\ufffc", "").strip()
+                        if v and not is_timestamp_text(v) and v not in ("已读", "已讀", "未读", "未讀", "转换完成", "轉換完成"):
+                            static_texts.append(v)
             if direct_texts:
                 return "\n".join(direct_texts)
+            if static_texts:
+                return "\n".join(static_texts)
 
-            # Fallback for rich cards/attachments: activate WeCom, scroll row visible, right-click bubble -> 复制
-            self.activate_window()
-            row, mid_x = self._ensure_msg_row_visible(msg_index)
-            pt = self._find_row_bubble_point(row, mid_x)
-            if not pt:
-                raise IMAdapterError(f"無法定位訊息列 {msg_index} 氣泡位置。", code="ACTION_UNAVAILABLE")
-            chosen = ax.click_context_menu_at(self._app, pt[0], pt[1], ["复制", "複製", "Copy"], pid=self.pid)
-            if not chosen:
-                raise IMAdapterError(f"訊息列 {msg_index} 找不到「複製」選單項。", code="ACTION_UNAVAILABLE")
-            time.sleep(0.15)
-            return ax.get_clipboard_text()
+            # Fallback for non-AX rich cards: preserve user focus, mouse, and clipboard!
+            with self._user_context(restore_focus=True, restore_mouse=True, restore_clipboard=True):
+                self._brief_activate_if_allowed("copy_message_text")
+                row, mid_x = self._ensure_msg_row_visible(msg_index)
+                chosen = self._open_row_context_menu(row, mid_x, ["复制", "複製", "Copy"])
+                if not chosen:
+                    raise IMAdapterError(f"訊息列 {msg_index} 找不到「複製」選單項。", code="ACTION_UNAVAILABLE")
+                time.sleep(0.15)
+                return ax.get_clipboard_text()
 
     def transcribe_voice_message(self, msg_index: int) -> str:
         with self._ui_lock:
-            self.activate_window()
-            row, mid_x = self._ensure_msg_row_visible(msg_index)
-            pt = self._find_row_bubble_point(row, mid_x)
-            if not pt:
-                raise IMAdapterError(f"無法定位語音列 {msg_index} 氣泡位置。", code="ACTION_UNAVAILABLE")
-            chosen = ax.click_context_menu_at(
-                self._app, pt[0], pt[1], ["转文字", "转换为文字", "轉為文字", "轉文字", "Convert to Text"], pid=self.pid
-            )
-            if not chosen:
-                # Maybe it was ALREADY transcribed! Check if row already has AXTextArea/extra text
-                row_cur = self._get_msg_row(msg_index)
-                existing: List[str] = []
-                for cell in ax.get_children(row_cur):
-                    for ch in ax.get_children(cell):
-                        if ax.get_str(ch, "AXRole") == "AXTextArea":
-                            v = (ax.get_str(ch, "AXValue") or "").strip()
-                            if v:
-                                existing.append(v)
-                if existing:
-                    return "\n".join(existing)
-                raise IMAdapterError(f"訊息列 {msg_index} 找不到「轉文字」選單項。", code="ACTION_UNAVAILABLE")
+            # 1. Zero-focus fast path: if already transcribed in AXTextArea, return immediately without touching UI!
+            row0 = self._get_msg_row(msg_index)
+            existing: List[str] = []
+            for cell in ax.get_children(row0):
+                for ch in ax.get_children(cell):
+                    if ax.get_str(ch, "AXRole") == "AXTextArea":
+                        v = (ax.get_str(ch, "AXValue") or "").strip()
+                        if v:
+                            existing.append(v)
+            if existing:
+                return "\n".join(existing)
+
+            # 2. Trigger WeCom native voice-to-text, restoring user focus & mouse IMMEDIATELY before waiting 1.2s for ASR!
+            with self._user_context(restore_focus=True, restore_mouse=True):
+                self._brief_activate_if_allowed("transcribe_voice_message")
+                row, mid_x = self._ensure_msg_row_visible(msg_index)
+                chosen = self._open_row_context_menu(
+                    row, mid_x, ["转文字", "转换为文字", "轉為文字", "轉文字", "Convert to Text"]
+                )
+                if not chosen:
+                    raise IMAdapterError(f"訊息列 {msg_index} 找不到「轉文字」選單項。", code="ACTION_UNAVAILABLE")
+            # User's original app & cursor are ALREADY restored while WeCom finishes ASR in background!
             time.sleep(1.2)
             row_after = self._get_msg_row(msg_index)
             texts: List[str] = []
@@ -1581,14 +1643,15 @@ class WeComMacAdapter(BaseIMAdapter):
 
     def open_message_media(self, msg_index: int) -> bool:
         with self._ui_lock:
-            self.activate_window()
-            row, mid_x = self._ensure_msg_row_visible(msg_index)
-            pt = self._find_row_bubble_point(row, mid_x)
-            if not pt:
-                raise IMAdapterError(f"訊息列 {msg_index} 無法定位媒體氣泡。", code="TARGET_NOT_FOUND")
-            ax.click_point(pt[0], pt[1], right_click=False)
-            time.sleep(0.15)
-            return True
+            with self._user_context(restore_focus=False, restore_mouse=True):
+                self._brief_activate_if_allowed("open_message_media")
+                row, mid_x = self._ensure_msg_row_visible(msg_index)
+                pt = self._find_row_bubble_point(row, mid_x)
+                if not pt:
+                    raise IMAdapterError(f"訊息列 {msg_index} 無法定位媒體氣泡。", code="TARGET_NOT_FOUND")
+                ax.click_point(pt[0], pt[1], right_click=False)
+                time.sleep(0.15)
+                return True
 
     def capture_media_thumbnail(self, x: float, y: float, w: float, h: float) -> Optional[bytes]:
         return ax.capture_window_rect_png(self.pid, x, y, w, h)
@@ -1982,6 +2045,14 @@ class WeComMacAdapter(BaseIMAdapter):
                 since_ts=since_ts,
             )
             source_tag = "local_video_cache"
+        # 3. Image bubble: "[圖片 ...]" / "[图片 ...]" when `since_ts` narrows the arrival window
+        elif since_ts is not None and re.search(r"\[(?:圖片|图片|Image)\b", raw_text, re.IGNORECASE):
+            hit = self._get_local_index().resolve_recent_image(since_ts=since_ts)
+            source_tag = "local_image_cache"
+        # 4. Voice bubble: "[語音 ...]" / "[语音 ...]" when `since_ts` narrows the arrival window
+        elif since_ts is not None and re.search(r"\[(?:語音|语音|Voice)\b", raw_text, re.IGNORECASE):
+            hit = self._get_local_index().resolve_recent_voice(since_ts=since_ts)
+            source_tag = "local_voice_cache"
 
         if not hit:
             return None
@@ -1990,25 +2061,32 @@ class WeComMacAdapter(BaseIMAdapter):
             return None
         dest_dir = Path(out_dir)
         dest_dir.mkdir(parents=True, exist_ok=True)
-        stored_name = f"idx_{uuid.uuid4().hex[:8]}_{src_path.name}"
+        # Sniff canonical extension for extensionless cached images / SILK voices
+        sniff_fn = getattr(ax, "sniff_media_file", None)
+        if sniff_fn is not None:
+            sniff_kind, sniff_mime, sniff_ext = sniff_fn(src_path)
+        else:
+            sniff_kind, sniff_mime, sniff_ext = ("file", "application/octet-stream", src_path.suffix or ".bin")
+        leaf_name = src_path.name if src_path.suffix else f"{src_path.name}{sniff_ext}"
+        stored_name = f"idx_{uuid.uuid4().hex[:8]}_{leaf_name}"
         dest_path = dest_dir / stored_name
         shutil.copy2(src_path, dest_path)
-        ext = src_path.suffix.lower()
-        kind = "file"
+        ext = dest_path.suffix.lower()
+        kind = str(hit.get("kind") or sniff_kind or "file")
         if ext in (".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"):
             kind = "video"
         elif ext in (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".heic"):
             kind = "image"
-        elif ext in (".mp3", ".m4a", ".wav", ".aac", ".ogg", ".flac"):
+        elif ext in (".mp3", ".m4a", ".wav", ".aac", ".ogg", ".flac", ".amr", ".silk") or source_tag == "local_voice_cache":
             kind = "audio"
-        mime = mimetypes.guess_type(str(dest_path))[0] or "application/octet-stream"
+        mime = mimetypes.guess_type(str(dest_path))[0] or sniff_mime or "application/octet-stream"
         size_bytes = dest_path.stat().st_size
         out: Dict[str, Any] = {
             "kind": kind,
             "path": str(dest_path),
             "stored_name": stored_name,
-            "name": src_path.name,
-            "filename": src_path.name,
+            "name": leaf_name,
+            "filename": leaf_name,
             "mime": mime,
             "mime_type": mime,
             "size": size_bytes,
@@ -2028,7 +2106,7 @@ class WeComMacAdapter(BaseIMAdapter):
         allow_ui_fallback: bool = True,
         since_ts: Optional[float] = None,
     ) -> Dict[str, Any]:
-        """Extract cached files/videos via plaintext local cache first (zero mouse/UI), with optional native Copy + snapshot fallback."""
+        """Extract cached files/videos/images/voices via plaintext local cache first (zero mouse/UI), with context-preserving fallback."""
         import mimetypes
         import uuid
         from pathlib import Path
@@ -2045,115 +2123,114 @@ class WeComMacAdapter(BaseIMAdapter):
 
         with self._fg_lock():
             msg_index = self._resolve_verified_msg_index(msg_index, expected_content)
-            self.activate_window()
-            panes0 = self._locate_panes()
-            sb0 = panes0.get("msg_scrollbar")
-            orig_msg_scroll = ax.get_float(sb0, "AXValue") if sb0 else None
-            try:
-                row, mid_x = self._ensure_msg_row_visible(msg_index)
-                panes = self._locate_panes()
-                msg_table = panes.get("msg_table")
-                msg_vp_y = self._table_viewport_y(msg_table, panes.get("window")) if msg_table else None
+            with self._user_context(restore_focus=True, restore_mouse=True, restore_clipboard=True):
+                self._brief_activate_if_allowed("extract_message_media")
+                panes0 = self._locate_panes()
+                sb0 = panes0.get("msg_scrollbar")
+                orig_msg_scroll = ax.get_float(sb0, "AXValue") if sb0 else None
+                try:
+                    row, mid_x = self._ensure_msg_row_visible(msg_index)
+                    panes = self._locate_panes()
+                    msg_table = panes.get("msg_table")
+                    msg_vp_y = self._table_viewport_y(msg_table, panes.get("window")) if msg_table else None
 
-                # Inspect row geometry for an accurate live visual snapshot fallback
-                avatar_x: Optional[float] = None
-                avatar_y: Optional[float] = None
-                large_rect: Optional[Tuple[float, float, float, float]] = None
-                has_sender_btn = False
-                is_emoji_only = False
-                for cell in ax.get_children(row):
-                    for ch in ax.get_children(cell):
-                        role = ax.get_str(ch, "AXRole")
-                        if role == "AXImage":
-                            sz = ax.get_size(ch)
-                            d = (ax.get_str(ch, "AXDescription") or "").strip()
-                            if not sz:
-                                continue
-                            w, h = sz
-                            pt = ax.get_point(ch)
-                            if not pt:
-                                continue
-                            if avatar_x is None and 20 <= w <= 42 and 20 <= h <= 42 and not d:
-                                avatar_x, avatar_y = pt[0], pt[1]
-                            elif (w > 45 or h > 45) and large_rect is None:
-                                large_rect = (pt[0], pt[1], w, h)
-                        elif role == "AXButton":
-                            bt = (ax.get_str(ch, "AXTitle") or "").strip()
-                            if bt and bt not in ("按钮", "按鈕", "Button", "转发", "轉發", "下载", "下載"):
-                                bsz = ax.get_size(ch)
-                                if bsz and 12 <= bsz[1] <= 28:
-                                    has_sender_btn = True
-                        elif role == "AXTextArea":
-                            v = (ax.get_str(ch, "AXValue") or "").strip()
-                            if v and not v.replace("\ufffc", "").strip():
-                                is_emoji_only = True
+                    # Inspect row geometry for an accurate live visual snapshot fallback
+                    avatar_x: Optional[float] = None
+                    avatar_y: Optional[float] = None
+                    large_rect: Optional[Tuple[float, float, float, float]] = None
+                    has_sender_btn = False
+                    is_emoji_only = False
+                    for cell in ax.get_children(row):
+                        for ch in ax.get_children(cell):
+                            role = ax.get_str(ch, "AXRole")
+                            if role == "AXImage":
+                                sz = ax.get_size(ch)
+                                d = (ax.get_str(ch, "AXDescription") or "").strip()
+                                if not sz:
+                                    continue
+                                w, h = sz
+                                pt = ax.get_point(ch)
+                                if not pt:
+                                    continue
+                                if avatar_x is None and 20 <= w <= 42 and 20 <= h <= 42 and not d:
+                                    avatar_x, avatar_y = pt[0], pt[1]
+                                elif (w > 45 or h > 45) and large_rect is None:
+                                    large_rect = (pt[0], pt[1], w, h)
+                            elif role == "AXButton":
+                                bt = (ax.get_str(ch, "AXTitle") or "").strip()
+                                if bt and bt not in ("按钮", "按鈕", "Button", "转发", "轉發", "下载", "下載"):
+                                    bsz = ax.get_size(ch)
+                                    if bsz and 12 <= bsz[1] <= 28:
+                                        has_sender_btn = True
+                            elif role == "AXTextArea":
+                                v = (ax.get_str(ch, "AXValue") or "").strip()
+                                if v and not v.replace("\ufffc", "").strip():
+                                    is_emoji_only = True
 
-                snap_png: Optional[bytes] = None
-                if ax.has_screen_capture_permission():
-                    if large_rect:
-                        snap_png = ax.capture_window_rect_png(self.pid, *large_rect)
-                    elif avatar_x is not None:
-                        rpt = ax.get_point(row)
-                        rsz = ax.get_size(row)
-                        if rpt and rsz:
-                            is_self = (avatar_x > mid_x) if (mid_x is not None and not has_sender_btn) else False
-                            y_pad = 22.0 if (has_sender_btn and not is_self) else 0.0
-                            y0 = (avatar_y + y_pad) if avatar_y is not None else rpt[1]
-                            if is_emoji_only:
-                                mx = (avatar_x - 54.0) if is_self else (avatar_x + 38.0)
-                                snap_png = ax.capture_window_rect_png(self.pid, mx, y0, 46.0, 44.0)
-                            else:
-                                h0 = min(max(70.0, (rpt[1] + rsz[1]) - y0 - 6.0), 340.0)
-                                if msg_vp_y:
-                                    y0 = max(y0, msg_vp_y[0])
-                                    h0 = max(50.0, min(h0, msg_vp_y[1] - y0))
-                                mx = (avatar_x - 280.0) if is_self else (avatar_x + 40.0)
-                                snap_png = ax.capture_window_rect_png(self.pid, mx, y0, 265.0, h0)
+                    snap_png: Optional[bytes] = None
+                    if ax.has_screen_capture_permission():
+                        if large_rect:
+                            snap_png = ax.capture_window_rect_png(self.pid, *large_rect)
+                        elif avatar_x is not None:
+                            rpt = ax.get_point(row)
+                            rsz = ax.get_size(row)
+                            if rpt and rsz:
+                                is_self = (avatar_x > mid_x) if (mid_x is not None and not has_sender_btn) else False
+                                y_pad = 22.0 if (has_sender_btn and not is_self) else 0.0
+                                y0 = (avatar_y + y_pad) if avatar_y is not None else rpt[1]
+                                if is_emoji_only:
+                                    mx = (avatar_x - 54.0) if is_self else (avatar_x + 38.0)
+                                    snap_png = ax.capture_window_rect_png(self.pid, mx, y0, 46.0, 44.0)
+                                else:
+                                    h0 = min(max(70.0, (rpt[1] + rsz[1]) - y0 - 6.0), 340.0)
+                                    if msg_vp_y:
+                                        y0 = max(y0, msg_vp_y[0])
+                                        h0 = max(50.0, min(h0, msg_vp_y[1] - y0))
+                                    mx = (avatar_x - 280.0) if is_self else (avatar_x + 40.0)
+                                    snap_png = ax.capture_window_rect_png(self.pid, mx, y0, 265.0, h0)
 
-                # Try native WeCom "复制" (Copy) to extract the real MP4 video / full-res image / file
-                pt = self._find_row_bubble_point(row, mid_x)
-                extracted: Dict[str, Any] = {"kind": "none"}
-                if pt:
+                    # Try native WeCom "复制" (Copy) to extract the real MP4 video / full-res image / file
+                    extracted: Dict[str, Any] = {"kind": "none"}
                     ax.clear_clipboard()
-                    chosen = ax.click_context_menu_at(self._app, pt[0], pt[1], ["复制", "複製", "Copy"], pid=self.pid)
+                    chosen = self._open_row_context_menu(row, mid_x, ["复制", "複製", "Copy"])
                     if chosen:
                         time.sleep(0.45)
                         extracted = ax.read_clipboard_media(out_dir)
 
-                if extracted.get("kind") in ("video", "image", "audio", "file"):
-                    p_str = str(extracted.get("path") or "")
-                    p_obj = Path(p_str) if p_str else None
-                    extracted.setdefault("filename", extracted.get("name") or (p_obj.name if p_obj else ""))
-                    extracted.setdefault("size_bytes", int(extracted.get("size") or (p_obj.stat().st_size if (p_obj and p_obj.is_file()) else 0)))
-                    extracted.setdefault("mime_type", extracted.get("mime") or (mimetypes.guess_type(p_str)[0] if p_str else "application/octet-stream"))
-                    return extracted
+                    if extracted.get("kind") in ("video", "image", "audio", "file"):
+                        p_str = str(extracted.get("path") or "")
+                        p_obj = Path(p_str) if p_str else None
+                        extracted.setdefault("filename", extracted.get("name") or (p_obj.name if p_obj else ""))
+                        extracted.setdefault("size_bytes", int(extracted.get("size") or (p_obj.stat().st_size if (p_obj and p_obj.is_file()) else 0)))
+                        extracted.setdefault("mime_type", extracted.get("mime") or (mimetypes.guess_type(p_str)[0] if p_str else "application/octet-stream"))
+                        return extracted
 
-                # If clipboard only returned text or nothing, save the live Retina snapshot if available
-                dest_dir = Path(out_dir)
-                dest_dir.mkdir(parents=True, exist_ok=True)
-                if snap_png:
-                    snap_path = dest_dir / f"snap_{uuid.uuid4().hex[:10]}.png"
-                    snap_path.write_bytes(snap_png)
-                    return {
-                        "kind": "snapshot",
-                        "path": str(snap_path),
-                        "stored_name": snap_path.name,
-                        "name": snap_path.name,
-                        "mime": "image/png",
-                        "size": len(snap_png),
-                        "text": extracted.get("text", ""),
-                    }
+                    # If clipboard only returned text or nothing, save the live Retina snapshot if available
+                    dest_dir = Path(out_dir)
+                    dest_dir.mkdir(parents=True, exist_ok=True)
+                    if snap_png:
+                        snap_path = dest_dir / f"snap_{uuid.uuid4().hex[:10]}.png"
+                        snap_path.write_bytes(snap_png)
+                        return {
+                            "kind": "snapshot",
+                            "path": str(snap_path),
+                            "stored_name": snap_path.name,
+                            "name": snap_path.name,
+                            "mime": "image/png",
+                            "size": len(snap_png),
+                            "text": extracted.get("text", ""),
+                        }
 
-                if extracted.get("kind") == "text":
-                    return extracted
+                    if extracted.get("kind") == "text":
+                        return extracted
 
-                raise IMAdapterError(f"訊息列 {msg_index} 暫無法提取媒體內容，請嘗試在企業微信開啟。", code="ACTION_UNAVAILABLE")
-            finally:
-                if sb0 is not None and orig_msg_scroll is not None:
-                    try:
-                        ax.set_float(sb0, "AXValue", orig_msg_scroll)
-                    except Exception:
-                        pass
+                    raise IMAdapterError(f"訊息列 {msg_index} 暫無法提取媒體內容，請嘗試在企業微信開啟。", code="ACTION_UNAVAILABLE")
+                finally:
+                    if sb0 is not None and orig_msg_scroll is not None:
+                        try:
+                            ax.set_float(sb0, "AXValue", orig_msg_scroll)
+                        except Exception:
+                            pass
 
     # --- 4. Messages: Draft, Send, Rich Media & Interactive ---
 
@@ -2274,6 +2351,37 @@ class WeComMacAdapter(BaseIMAdapter):
             self._commit_send(input_area, expected_clear_text=content)
             return SendResult(ok=True, target=resolved_target, content=content, dry_run=False, detail="Sent via AXValue + Return")
 
+    def _paste_in_background_or_brief_focus(self, input_area: int, resolved_target: str, *, wait_after_s: float = 0.35) -> str:
+        """Attempt zero-focus paste via AXMenuBar '编辑->粘贴' / PID Cmd+V; fall back to brief activate only if needed."""
+        ax.set_bool(input_area, "AXFocused", True)
+        time.sleep(0.06)
+        self._verify_still_on_target(resolved_target)
+
+        press_menu = getattr(ax, "press_menu_bar_item", None)
+        if press_menu is not None and press_menu(self._app, ["编辑", "編輯", "Edit"], ["粘贴", "貼上", "Paste"]):
+            time.sleep(wait_after_s)
+            ax.send_key_to_pid(self.pid, ax.KEYCODE_RETURN)
+            time.sleep(0.2)
+            return "background_menubar_paste"
+
+        if self._no_focus_steal():
+            ax.send_key_to_pid(self.pid, ax.KEYCODE_V, flags=ax.FLAG_COMMAND)
+            time.sleep(wait_after_s)
+            ax.send_key_to_pid(self.pid, ax.KEYCODE_RETURN)
+            time.sleep(0.2)
+            return "background_pid_cmd_v"
+
+        self.activate_window()
+        time.sleep(0.08)
+        ax.set_bool(input_area, "AXFocused", True)
+        time.sleep(0.06)
+        self._verify_still_on_target(resolved_target)
+        ax.send_key_to_pid(self.pid, ax.KEYCODE_V, flags=ax.FLAG_COMMAND)
+        time.sleep(wait_after_s)
+        ax.send_key_to_pid(self.pid, ax.KEYCODE_RETURN)
+        time.sleep(0.2)
+        return "brief_focus_cmd_v"
+
     def send_at_message(
         self,
         content: str,
@@ -2291,30 +2399,41 @@ class WeComMacAdapter(BaseIMAdapter):
             if dry_run:
                 return SendResult(ok=True, target=resolved_target, content=preview, dry_run=True, detail="Dry-run @mention verified")
 
-            self.activate_window()
-            time.sleep(0.08)
-            ax.set_bool(input_area, "AXFocused", True)
-            ax.set_str(input_area, "AXValue", "")
-            time.sleep(0.06)
+            def _type_mentions() -> None:
+                ax.set_bool(input_area, "AXFocused", True)
+                ax.set_str(input_area, "AXValue", "")
+                time.sleep(0.06)
+                for member in at_members:
+                    name = member.lstrip("@")
+                    if name.lower() == "all":
+                        name = "所有人"
+                    ax.type_unicode_to_pid(self.pid, "@")
+                    time.sleep(0.2)
+                    if name:
+                        ax.type_unicode_to_pid(self.pid, name)
+                        time.sleep(0.25)
+                    ax.send_key_to_pid(self.pid, ax.KEYCODE_RETURN)
+                    time.sleep(0.14)
+                if content:
+                    ax.type_unicode_to_pid(self.pid, content)
+                    time.sleep(0.08)
 
-            for member in at_members:
-                name = member.lstrip("@")
-                if name.lower() == "all":
-                    name = "所有人"
-                ax.type_unicode_to_pid(self.pid, "@")
-                time.sleep(0.2)
-                if name:
-                    ax.type_unicode_to_pid(self.pid, name)
-                    time.sleep(0.28)
-                ax.send_key_to_pid(self.pid, ax.KEYCODE_RETURN)
-                time.sleep(0.15)
+            # Background-first: type via PID-targeted CGEventPostToPid WITHOUT stealing focus!
+            _type_mentions()
+            typed_val = (ax.get_str(input_area, "AXValue") or "").strip()
+            mode = "background_pid"
+            if not typed_val and not self._no_focus_steal():
+                with self._user_context(restore_focus=True, restore_mouse=False):
+                    self.activate_window()
+                    time.sleep(0.06)
+                    _type_mentions()
+                    self._verify_still_on_target(resolved_target)
+                    self._commit_send(input_area, expected_clear_text=content or preview)
+                    return SendResult(ok=True, target=resolved_target, content=preview, dry_run=False, detail="Sent @mention (brief_focus_fallback)")
 
-            if content:
-                ax.type_unicode_to_pid(self.pid, content)
-                time.sleep(0.08)
             self._verify_still_on_target(resolved_target)
             self._commit_send(input_area, expected_clear_text=content or preview)
-            return SendResult(ok=True, target=resolved_target, content=preview, dry_run=False, detail="Sent @mention message")
+            return SendResult(ok=True, target=resolved_target, content=preview, dry_run=False, detail=f"Sent @mention ({mode})")
 
     def send_image(
         self, image_path: str, target: Optional[str] = None, dry_run: bool = False
@@ -2331,18 +2450,11 @@ class WeComMacAdapter(BaseIMAdapter):
             if dry_run:
                 return SendResult(ok=True, target=resolved_target, content=f"[image: {p.name}]", dry_run=True, detail="Dry-run image verified")
 
-            if not ax.set_clipboard_image(str(p)):
-                raise IMAdapterError(f"無法將圖片寫入剪貼簿：{p}", code="CLIPBOARD_ERROR")
-            self.activate_window()
-            time.sleep(0.1)
-            ax.set_bool(input_area, "AXFocused", True)
-            time.sleep(0.08)
-            self._verify_still_on_target(resolved_target)
-            ax.send_key_to_pid(self.pid, ax.KEYCODE_V, flags=ax.FLAG_COMMAND)
-            time.sleep(0.35)
-            ax.send_key_to_pid(self.pid, ax.KEYCODE_RETURN)
-            time.sleep(0.2)
-            return SendResult(ok=True, target=resolved_target, content=f"[image: {p.name}]", dry_run=False, detail="Sent image via NSPasteboard + Cmd+V + Return")
+            with self._user_context(restore_focus=True, restore_mouse=False, restore_clipboard=True):
+                if not ax.set_clipboard_image(str(p)):
+                    raise IMAdapterError(f"無法將圖片寫入剪貼簿：{p}", code="CLIPBOARD_ERROR")
+                mode = self._paste_in_background_or_brief_focus(input_area, resolved_target, wait_after_s=0.35)
+                return SendResult(ok=True, target=resolved_target, content=f"[image: {p.name}]", dry_run=False, detail=f"Sent image ({mode})")
 
     def send_files(
         self, filepaths: Sequence[str], target: Optional[str] = None, dry_run: bool = False
@@ -2361,18 +2473,11 @@ class WeComMacAdapter(BaseIMAdapter):
             if dry_run:
                 return SendResult(ok=True, target=resolved_target, content=f"[files: {names}]", dry_run=True, detail="Dry-run files verified")
 
-            if not ax.set_clipboard_files([str(p) for p in resolved_paths]):
-                raise IMAdapterError("無法將檔案寫入剪貼簿。", code="CLIPBOARD_ERROR")
-            self.activate_window()
-            time.sleep(0.1)
-            ax.set_bool(input_area, "AXFocused", True)
-            time.sleep(0.08)
-            self._verify_still_on_target(resolved_target)
-            ax.send_key_to_pid(self.pid, ax.KEYCODE_V, flags=ax.FLAG_COMMAND)
-            time.sleep(0.4)
-            ax.send_key_to_pid(self.pid, ax.KEYCODE_RETURN)
-            time.sleep(0.25)
-            return SendResult(ok=True, target=resolved_target, content=f"[files: {names}]", dry_run=False, detail="Sent files via NSPasteboard + Cmd+V + Return")
+            with self._user_context(restore_focus=True, restore_mouse=False, restore_clipboard=True):
+                if not ax.set_clipboard_files([str(p) for p in resolved_paths]):
+                    raise IMAdapterError("無法將檔案寫入剪貼簿。", code="CLIPBOARD_ERROR")
+                mode = self._paste_in_background_or_brief_focus(input_area, resolved_target, wait_after_s=0.4)
+                return SendResult(ok=True, target=resolved_target, content=f"[files: {names}]", dry_run=False, detail=f"Sent files ({mode})")
 
     def quote_reply(
         self, msg_index: int, content: str, dry_run: bool = False, expected_content: Optional[str] = None
@@ -2382,15 +2487,13 @@ class WeComMacAdapter(BaseIMAdapter):
             resolved_target = self.get_current_chat()
             if dry_run:
                 return SendResult(ok=True, target=resolved_target, content=content, dry_run=True, detail=f"Dry-run quote_reply row={msg_index}")
-            self.activate_window()
-            row, mid_x = self._ensure_msg_row_visible(msg_index)
-            pt = self._find_row_bubble_point(row, mid_x)
-            if not pt:
-                raise IMAdapterError(f"無法定位訊息列 {msg_index}。", code="ACTION_UNAVAILABLE")
-            chosen = ax.click_context_menu_at(self._app, pt[0], pt[1], ["引用", "Quote"], pid=self.pid)
-            if not chosen:
-                raise IMAdapterError(f"訊息列 {msg_index} 找不到「引用」選單項。", code="ACTION_UNAVAILABLE")
-            time.sleep(0.18)
+            with self._user_context(restore_focus=True, restore_mouse=True):
+                self._brief_activate_if_allowed("quote_reply")
+                row, mid_x = self._ensure_msg_row_visible(msg_index)
+                chosen = self._open_row_context_menu(row, mid_x, ["引用", "Quote"])
+                if not chosen:
+                    raise IMAdapterError(f"訊息列 {msg_index} 找不到「引用」選單項。", code="ACTION_UNAVAILABLE")
+                time.sleep(0.18)
             panes = self._locate_panes()
             input_area = panes.get("input_area")
             if input_area:
@@ -2416,22 +2519,20 @@ class WeComMacAdapter(BaseIMAdapter):
             msg_index = self._resolve_verified_msg_index(msg_index, expected_content)
             if dry_run:
                 return SendResult(ok=True, target=", ".join(targets), content=f"[forward row {msg_index}]", dry_run=True, detail="Dry-run forward verified")
-            self.activate_window()
-            row, mid_x = self._ensure_msg_row_visible(msg_index)
-            pt = self._find_row_bubble_point(row, mid_x)
-            if not pt:
-                raise IMAdapterError(f"無法定位訊息列 {msg_index}。", code="ACTION_UNAVAILABLE")
-            chosen = ax.click_context_menu_at(self._app, pt[0], pt[1], ["转发", "轉發", "Forward"], pid=self.pid)
-            if not chosen:
-                raise IMAdapterError(f"訊息列 {msg_index} 找不到「轉發」選單項。", code="ACTION_UNAVAILABLE")
-            time.sleep(0.35)
-            for t in targets:
-                ax.type_unicode_to_pid(self.pid, t)
-                time.sleep(0.4)
+            with self._user_context(restore_focus=True, restore_mouse=True):
+                self._brief_activate_if_allowed("forward_message")
+                row, mid_x = self._ensure_msg_row_visible(msg_index)
+                chosen = self._open_row_context_menu(row, mid_x, ["转发", "轉發", "Forward"])
+                if not chosen:
+                    raise IMAdapterError(f"訊息列 {msg_index} 找不到「轉發」選單項。", code="ACTION_UNAVAILABLE")
+                time.sleep(0.35)
+                for t in targets:
+                    ax.type_unicode_to_pid(self.pid, t)
+                    time.sleep(0.4)
+                    ax.send_key_to_pid(self.pid, ax.KEYCODE_RETURN)
+                    time.sleep(0.25)
                 ax.send_key_to_pid(self.pid, ax.KEYCODE_RETURN)
-                time.sleep(0.25)
-            ax.send_key_to_pid(self.pid, ax.KEYCODE_RETURN)
-            return SendResult(ok=True, target=", ".join(targets), content=f"[forward row {msg_index}]", dry_run=False, detail="Forwarded via context menu")
+                return SendResult(ok=True, target=", ".join(targets), content=f"[forward row {msg_index}]", dry_run=False, detail="Forwarded via context menu")
 
     def recall_message(
         self, msg_index: int, confirm: bool = False, expected_content: Optional[str] = None
@@ -2440,13 +2541,11 @@ class WeComMacAdapter(BaseIMAdapter):
             raise IMAdapterError("recall_message requires confirm=True", code="POLICY_BLOCKED")
         with self._fg_lock():
             msg_index = self._resolve_verified_msg_index(msg_index, expected_content)
-            self.activate_window()
-            row, mid_x = self._ensure_msg_row_visible(msg_index)
-            pt = self._find_row_bubble_point(row, mid_x)
-            if not pt:
-                return False
-            chosen = ax.click_context_menu_at(self._app, pt[0], pt[1], ["撤回", "Recall"], pid=self.pid)
-            return chosen is not None
+            with self._user_context(restore_focus=True, restore_mouse=True):
+                self._brief_activate_if_allowed("recall_message")
+                row, mid_x = self._ensure_msg_row_visible(msg_index)
+                chosen = self._open_row_context_menu(row, mid_x, ["撤回", "Recall"])
+                return chosen is not None
 
     # --- 5. Group ---
 

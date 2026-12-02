@@ -266,10 +266,9 @@ class CommandBus:
                 checked = self.policy.check(action_id, raw_params)
                 data, summary = self._handle_event_poll_nonblocking(checked)
             else:
-                # Optional pre-send idle wait runs OUTSIDE `_exec_lock` so other requests aren't stalled
+                # Optional pre-action idle wait runs OUTSIDE `_exec_lock` so other requests aren't stalled
                 if (
-                    action_id == "message.send"
-                    and not raw_params.get("dry_run", False)
+                    not raw_params.get("dry_run", False)
                     and float(raw_params.get("wait_idle_seconds", 0) or 0) > 0
                 ):
                     need_idle = float(raw_params.get("wait_idle_seconds", 0) or 0)
@@ -964,6 +963,18 @@ class CommandBus:
             out_dir = str(p.get("out_dir") or (Path.home() / ".wecom-agent" / "extracted_media"))
             expected = str(p["expected_content"]) if p.get("expected_content") else None
 
+            # Infer expected_content from Shadow SQLite when omitted so we can still hit disk cache without switching chats!
+            if not expected and self.shadow is not None:
+                lookup_chat = target or (self.syncer.last_active_chat if self.syncer else "")
+                if lookup_chat:
+                    try:
+                        for m in self.shadow.get_messages(lookup_chat, limit=200):
+                            if int(m.get("index", -1)) == idx and m.get("content"):
+                                expected = str(m["content"])
+                                break
+                    except Exception:
+                        pass
+
             # Strict silent disk fast path: avoid even switching chats when expected_content resolves on disk
             if expected and hasattr(self.adapter, "_try_extract_from_local_index"):
                 try:
@@ -1115,13 +1126,7 @@ class CommandBus:
             ok = self.adapter.set_draft(content=content, target=p.get("target") or None)
             return {"ok": ok, "draft": content}, f"draft len={len(content)}"
 
-        def h_send(p: Dict[str, Any]) -> tuple[Any, str]:
-            content = str(p.get("content", ""))
-            if not content:
-                raise IMAdapterError("content is required", code="INVALID_PARAMS")
-            dry_run = bool(p.get("dry_run", False))
-            restore_chat = bool(p.get("restore_chat", False))
-            target = p.get("target") or None
+        def _with_restore_chat(target: Optional[str], restore_chat: bool, fn: Callable[[], tuple[Any, str]]) -> tuple[Any, str]:
             original_chat = ""
             if restore_chat and target:
                 try:
@@ -1129,11 +1134,7 @@ class CommandBus:
                 except Exception:
                     original_chat = ""
             try:
-                actual = self._prepare_write_target("message.send", target, dry_run=dry_run)
-                res = self.adapter.send_message(content=content, target=actual, dry_run=dry_run)
-                if not res.dry_run:
-                    self._wake_shadow(res.target)
-                return asdict(res), f"{'DRY_RUN' if res.dry_run else 'SENT'} -> {res.target!r}"
+                return fn()
             finally:
                 if restore_chat and original_chat and original_chat != target:
                     try:
@@ -1141,73 +1142,115 @@ class CommandBus:
                     except Exception:
                         pass
 
+        def h_send(p: Dict[str, Any]) -> tuple[Any, str]:
+            content = str(p.get("content", ""))
+            if not content:
+                raise IMAdapterError("content is required", code="INVALID_PARAMS")
+            dry_run = bool(p.get("dry_run", False))
+            restore_chat = bool(p.get("restore_chat", False))
+            target = p.get("target") or None
+
+            def _do() -> tuple[Any, str]:
+                actual = self._prepare_write_target("message.send", target, dry_run=dry_run)
+                res = self.adapter.send_message(content=content, target=actual, dry_run=dry_run)
+                if not res.dry_run:
+                    self._wake_shadow(res.target)
+                return asdict(res), f"{'DRY_RUN' if res.dry_run else 'SENT'} -> {res.target!r}"
+
+            return _with_restore_chat(target, restore_chat, _do)
+
         def h_send_at(p: Dict[str, Any]) -> tuple[Any, str]:
             content = str(p.get("content", ""))
             at_members = list(p.get("at_members") or [])
             if not at_members:
                 raise IMAdapterError("at_members is required", code="INVALID_PARAMS")
             dry_run = bool(p.get("dry_run", False))
+            restore_chat = bool(p.get("restore_chat", False))
             target = p.get("target") or None
-            actual = self._prepare_write_target("message.send_at", target, dry_run=dry_run)
-            res = self.adapter.send_at_message(content=content, at_members=at_members, target=actual, dry_run=dry_run)
-            if not res.dry_run:
-                self._wake_shadow(res.target)
-            return asdict(res), f"AT {at_members} -> {res.target!r}"
+
+            def _do() -> tuple[Any, str]:
+                actual = self._prepare_write_target("message.send_at", target, dry_run=dry_run)
+                res = self.adapter.send_at_message(content=content, at_members=at_members, target=actual, dry_run=dry_run)
+                if not res.dry_run:
+                    self._wake_shadow(res.target)
+                return asdict(res), f"AT {at_members} -> {res.target!r}"
+
+            return _with_restore_chat(target, restore_chat, _do)
 
         def h_send_image(p: Dict[str, Any]) -> tuple[Any, str]:
             image_path = str(p.get("image_path", "")).strip()
             if not image_path:
                 raise IMAdapterError("image_path is required", code="INVALID_PARAMS")
             dry_run = bool(p.get("dry_run", False))
+            restore_chat = bool(p.get("restore_chat", False))
             target = p.get("target") or None
-            actual = self._prepare_write_target("message.send_image", target, dry_run=dry_run)
-            res = self.adapter.send_image(image_path=image_path, target=actual, dry_run=dry_run)
-            if not res.dry_run:
-                self._wake_shadow(res.target)
-            return asdict(res), f"{'DRY_RUN ' if res.dry_run else ''}IMG -> {res.target!r}"
+
+            def _do() -> tuple[Any, str]:
+                actual = self._prepare_write_target("message.send_image", target, dry_run=dry_run)
+                res = self.adapter.send_image(image_path=image_path, target=actual, dry_run=dry_run)
+                if not res.dry_run:
+                    self._wake_shadow(res.target)
+                return asdict(res), f"{'DRY_RUN ' if res.dry_run else ''}IMG -> {res.target!r}"
+
+            return _with_restore_chat(target, restore_chat, _do)
 
         def h_send_files(p: Dict[str, Any]) -> tuple[Any, str]:
             filepaths = list(p.get("filepaths") or [])
             if not filepaths:
                 raise IMAdapterError("filepaths is required", code="INVALID_PARAMS")
             dry_run = bool(p.get("dry_run", False))
+            restore_chat = bool(p.get("restore_chat", False))
             target = p.get("target") or None
-            actual = self._prepare_write_target("message.send_files", target, dry_run=dry_run)
-            res = self.adapter.send_files(filepaths=filepaths, target=actual, dry_run=dry_run)
-            if not res.dry_run:
-                self._wake_shadow(res.target)
-            return asdict(res), f"{'DRY_RUN ' if res.dry_run else ''}FILES({len(filepaths)}) -> {res.target!r}"
+
+            def _do() -> tuple[Any, str]:
+                actual = self._prepare_write_target("message.send_files", target, dry_run=dry_run)
+                res = self.adapter.send_files(filepaths=filepaths, target=actual, dry_run=dry_run)
+                if not res.dry_run:
+                    self._wake_shadow(res.target)
+                return asdict(res), f"{'DRY_RUN ' if res.dry_run else ''}FILES({len(filepaths)}) -> {res.target!r}"
+
+            return _with_restore_chat(target, restore_chat, _do)
 
         def h_quote_reply(p: Dict[str, Any]) -> tuple[Any, str]:
             dry_run = bool(p.get("dry_run", False))
+            restore_chat = bool(p.get("restore_chat", False))
             target = p.get("target") or None
-            self._prepare_write_target("message.quote_reply", target, dry_run=dry_run)
             idx = int(p["msg_index"])
             content = str(p.get("content", ""))
             if not content:
                 raise IMAdapterError("content is required", code="INVALID_PARAMS")
-            kwargs: Dict[str, Any] = {"msg_index": idx, "content": content, "dry_run": dry_run}
-            if p.get("expected_content") and _supports_kwarg(self.adapter.quote_reply, "expected_content"):
-                kwargs["expected_content"] = str(p["expected_content"])
-            res = self.adapter.quote_reply(**kwargs)
-            if not res.dry_run:
-                self._wake_shadow(res.target)
-            return asdict(res), f"QUOTE[{idx}] -> {res.target!r}"
+
+            def _do() -> tuple[Any, str]:
+                self._prepare_write_target("message.quote_reply", target, dry_run=dry_run)
+                kwargs: Dict[str, Any] = {"msg_index": idx, "content": content, "dry_run": dry_run}
+                if p.get("expected_content") and _supports_kwarg(self.adapter.quote_reply, "expected_content"):
+                    kwargs["expected_content"] = str(p["expected_content"])
+                res = self.adapter.quote_reply(**kwargs)
+                if not res.dry_run:
+                    self._wake_shadow(res.target)
+                return asdict(res), f"QUOTE[{idx}] -> {res.target!r}"
+
+            return _with_restore_chat(target, restore_chat, _do)
 
         def h_forward(p: Dict[str, Any]) -> tuple[Any, str]:
             target = p.get("target") or None
-            if target:
-                self._ensure_target(target, exact=True)
+            restore_chat = bool(p.get("restore_chat", False))
             idx = int(p["msg_index"])
             targets = list(p.get("targets") or [])
             if not targets:
                 raise IMAdapterError("targets is required", code="INVALID_PARAMS")
             dry_run = bool(p.get("dry_run", False))
-            kwargs: Dict[str, Any] = {"msg_index": idx, "targets": targets, "dry_run": dry_run}
-            if p.get("expected_content") and _supports_kwarg(self.adapter.forward_message, "expected_content"):
-                kwargs["expected_content"] = str(p["expected_content"])
-            res = self.adapter.forward_message(**kwargs)
-            return asdict(res), f"FORWARD[{idx}] -> {targets}"
+
+            def _do() -> tuple[Any, str]:
+                if target:
+                    self._ensure_target(target, exact=True)
+                kwargs: Dict[str, Any] = {"msg_index": idx, "targets": targets, "dry_run": dry_run}
+                if p.get("expected_content") and _supports_kwarg(self.adapter.forward_message, "expected_content"):
+                    kwargs["expected_content"] = str(p["expected_content"])
+                res = self.adapter.forward_message(**kwargs)
+                return asdict(res), f"FORWARD[{idx}] -> {targets}"
+
+            return _with_restore_chat(target, restore_chat, _do)
 
         def h_recall(p: Dict[str, Any]) -> tuple[Any, str]:
             target = p.get("target") or None

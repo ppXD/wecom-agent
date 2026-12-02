@@ -133,13 +133,13 @@ def mp4_duration_seconds(path: Path) -> Optional[float]:
 
 
 def has_valid_media_magic(path: Path, kind: str) -> bool:
-    """Quick header sniff to ensure a cached video/image file is plaintext and non-truncated."""
+    """Quick header sniff to ensure a cached video/image/audio file is plaintext and non-truncated."""
     try:
         with path.open("rb") as fh:
             head = fh.read(16)
     except OSError:
         return False
-    if len(head) < 8:
+    if len(head) < 6:
         return False
     if kind == "video":
         return (len(head) >= 12 and head[4:8] == b"ftyp") or head.startswith(b"\x1a\x45\xdf\xa3") or head.startswith(b"RIFF")
@@ -149,6 +149,15 @@ def has_valid_media_magic(path: Path, kind: str) -> bool:
             or head.startswith(b"\xff\xd8\xff")
             or head.startswith((b"GIF87a", b"GIF89a"))
             or (head.startswith(b"RIFF") and len(head) >= 12 and head[8:12] == b"WEBP")
+            or (len(head) >= 12 and head[4:8] == b"ftyp")
+        )
+    if kind == "audio":
+        return (
+            head.startswith(b"\x02#!SILK_V3")
+            or head.startswith(b"#!SILK_V3")
+            or head.startswith(b"#!AMR")
+            or head.startswith((b"ID3", b"\xff\xfb", b"\xff\xf3", b"OggS", b"fLaC"))
+            or (head.startswith(b"RIFF") and len(head) >= 12 and head[8:12] == b"WAVE")
             or (len(head) >= 12 and head[4:8] == b"ftyp")
         )
     return True
@@ -347,7 +356,12 @@ class WeComPlaintextIndex:
         since_ts: float = 0.0,
         limit: int = 30,
     ) -> List[Path]:
-        """Fast mtime-bounded scan of the latest 2 YYYY-MM subfolders under `Profiles/<prof>/Caches/<subdir>`."""
+        """Fast mtime-bounded scan of the latest 2 YYYY-MM subfolders under `Profiles/<prof>/Caches/<subdir>`.
+
+        Uses `os.scandir()` and sorts hash subdirectories newest-first before descending into at most
+        `max(limit * 3, 60)` directories so large image caches (1,000+ hash dirs) resolve in milliseconds
+        even on a cold filesystem cache.
+        """
         prof = self.discover_active_profile()
         if not prof:
             return []
@@ -355,32 +369,55 @@ class WeComPlaintextIndex:
         if not base.is_dir():
             return []
         try:
-            month_dirs = sorted(
-                (p for p in base.iterdir() if p.is_dir()),
-                key=lambda p: p.stat().st_mtime,
-                reverse=True,
-            )[:2]
-        except OSError:
-            return []
-        found: List[Tuple[float, Path]] = []
-        for mdir in month_dirs:
-            try:
-                for entry in mdir.iterdir():
-                    if entry.is_file():
-                        mt = entry.stat().st_mtime
-                        if mt >= since_ts:
-                            found.append((mt, entry))
-                    elif entry.is_dir():
+            month_entries: List[Tuple[float, str]] = []
+            with os.scandir(base) as it:
+                for e in it:
+                    if e.is_dir(follow_symlinks=False):
                         try:
-                            for leaf in entry.iterdir():
-                                if leaf.is_file():
-                                    mt = leaf.stat().st_mtime
-                                    if mt >= since_ts:
-                                        found.append((mt, leaf))
+                            month_entries.append((e.stat(follow_symlinks=False).st_mtime, e.path))
                         except OSError:
                             continue
+            month_entries.sort(key=lambda x: -x[0])
+            month_dirs = [p for _, p in month_entries[:2]]
+        except OSError:
+            return []
+
+        max_subdirs = max(int(limit) * 3, 60)
+        found: List[Tuple[float, Path]] = []
+        sub_cands: List[Tuple[float, str]] = []
+        for mdir in month_dirs:
+            try:
+                with os.scandir(mdir) as it:
+                    for entry in it:
+                        try:
+                            st = entry.stat(follow_symlinks=False)
+                        except OSError:
+                            continue
+                        if entry.is_file(follow_symlinks=False):
+                            if st.st_mtime >= since_ts:
+                                found.append((st.st_mtime, Path(entry.path)))
+                        elif entry.is_dir(follow_symlinks=False):
+                            if since_ts > 0 and st.st_mtime < (since_ts - 60.0):
+                                continue
+                            sub_cands.append((st.st_mtime, entry.path))
             except OSError:
                 continue
+
+        sub_cands.sort(key=lambda x: -x[0])
+        for _, spath in sub_cands[:max_subdirs]:
+            try:
+                with os.scandir(spath) as it:
+                    for leaf in it:
+                        if leaf.is_file(follow_symlinks=False):
+                            try:
+                                mt = leaf.stat(follow_symlinks=False).st_mtime
+                            except OSError:
+                                continue
+                            if mt >= since_ts:
+                                found.append((mt, Path(leaf.path)))
+            except OSError:
+                continue
+
         found.sort(key=lambda x: -x[0])
         return [p for _, p in found[: max(1, limit)]]
 
@@ -473,8 +510,8 @@ class WeComPlaintextIndex:
             seen_paths.add(key)
             results.append(item)
 
-        # 1. Check live `Caches/` subdirectories first when looking for recent arrivals (zero WAL lag!)
-        if since_ts is not None or (norm_types and "video" in norm_types):
+        # 1. Check live `Caches/` subdirectories first when looking for recent arrivals or type-specific caches (zero WAL lag!)
+        if since_ts is not None or (norm_types and norm_types & {"video", "image", "audio"}):
             subdirs: List[str] = []
             if not norm_types or "video" in norm_types:
                 subdirs.append("Videos")
@@ -508,10 +545,22 @@ class WeComPlaintextIndex:
                 if clean_ext:
                     clauses.append("LOWER(rel_path) LIKE ?")
                     params.append(f"%{clean_ext}")
-            elif allowed_exts:
-                ext_ors = " OR ".join("LOWER(rel_path) LIKE ?" for _ in allowed_exts)
-                clauses.append(f"({ext_ors})")
-                params.extend(f"%{e}" for e in allowed_exts)
+            elif allowed_exts or norm_types:
+                or_parts: List[str] = []
+                for e in (allowed_exts or ()):
+                    or_parts.append("LOWER(rel_path) LIKE ?")
+                    params.append(f"%{e}")
+                if norm_types and "image" in norm_types:
+                    or_parts.append("LOWER(rel_path) LIKE ?")
+                    params.append("%/caches/images/%")
+                if norm_types and "audio" in norm_types:
+                    or_parts.append("LOWER(rel_path) LIKE ?")
+                    params.append("%/caches/voices/%")
+                if norm_types and "video" in norm_types:
+                    or_parts.append("LOWER(rel_path) LIKE ?")
+                    params.append("%/caches/videos/%")
+                if or_parts:
+                    clauses.append(f"({' OR '.join(or_parts)})")
             if min_size > 0:
                 clauses.append("size >= ?")
                 params.append(int(min_size))
@@ -576,6 +625,46 @@ class WeComPlaintextIndex:
             return None
         matched.sort(key=lambda x: (round(x[0], 2), x[1]))
         return matched[0][2]
+
+    def resolve_recent_image(
+        self,
+        *,
+        since_ts: Optional[float] = None,
+        min_size: int = 512,
+        limit: int = 20,
+    ) -> Optional[Dict[str, Any]]:
+        """Resolve the latest plaintext cached image (including extensionless JPEGs/PNGs) in `Caches/Images/`."""
+        cands = self.find_cached_media(
+            media_types=["image"],
+            since_ts=since_ts,
+            min_size=min_size,
+            only_existing=True,
+            limit=max(10, limit),
+        )
+        for item in cands:
+            if has_valid_media_magic(Path(item["path"]), "image"):
+                return item
+        return None
+
+    def resolve_recent_voice(
+        self,
+        *,
+        since_ts: Optional[float] = None,
+        min_size: int = 128,
+        limit: int = 20,
+    ) -> Optional[Dict[str, Any]]:
+        """Resolve the latest plaintext SILK_V3/AMR cached voice clip in `Caches/Voices/`."""
+        cands = self.find_cached_media(
+            media_types=["audio"],
+            since_ts=since_ts,
+            min_size=min_size,
+            only_existing=True,
+            limit=max(10, limit),
+        )
+        for item in cands:
+            if has_valid_media_magic(Path(item["path"]), "audio"):
+                return item
+        return None
 
     def wait_for_cached_media(
         self,
