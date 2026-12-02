@@ -1753,33 +1753,47 @@
     let isLoadingHistory = false;
     let hasMoreHistory = true;
     const msgAvatarUrlCache = {}; // msgAvatarKey -> crop URL
+    const mediaThumbUrlCache = {}; // `${chat}::${msgIndex}` -> cached preview URL
 
     async function syncMessageAvatars(limit = 40) {
       if (!screenCaptureEnabled) return;
+      const chat = currentChat;
       try {
         const res = await api("/api/messages/sync_avatars", {
           method: "POST",
-          body: JSON.stringify({ limit }),
+          body: JSON.stringify({ limit, chat }),
         });
         const keys = res.keys || [];
-        if (!keys.length) return;
+        const mediaIndices = res.media_indices || [];
         const ver = Date.now();
-        for (const k of keys) {
-          msgAvatarUrlCache[k] = `/api/media/crop?key=${encodeURIComponent("msg:" + k)}&v=${ver}`;
-        }
-        document.querySelectorAll("#messagesList .msg-avatar[data-msg-av-key]").forEach(el => {
-          const k = el.getAttribute("data-msg-av-key");
-          if (keys.includes(k)) {
-            let img = el.querySelector("img");
-            if (!img) {
-              img = document.createElement("img");
-              img.alt = "";
-              img.onerror = function() { this.remove(); };
-              el.appendChild(img);
-            }
-            img.src = msgAvatarUrlCache[k];
+        if (keys.length) {
+          for (const k of keys) {
+            msgAvatarUrlCache[k] = `/api/media/crop?key=${encodeURIComponent("msg:" + k)}&v=${ver}`;
           }
-        });
+          document.querySelectorAll("#messagesList .msg-avatar[data-msg-av-key]").forEach(el => {
+            const k = el.getAttribute("data-msg-av-key");
+            if (keys.includes(k)) {
+              let img = el.querySelector("img");
+              if (!img) {
+                img = document.createElement("img");
+                img.alt = "";
+                img.onerror = function() { this.remove(); };
+                el.appendChild(img);
+              }
+              img.src = msgAvatarUrlCache[k];
+            }
+          });
+        }
+        if (mediaIndices.length && currentChat === chat) {
+          for (const midx of mediaIndices) {
+            mediaThumbUrlCache[`${chat}::${midx}`] = `/api/media/crop?key=${encodeURIComponent("mthumb:" + chat + ":" + midx)}&v=${ver}`;
+          }
+          const wrap = document.getElementById("messagesList");
+          const wasNearBottom = (wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight) < 80;
+          const prevTop = wrap.scrollTop;
+          renderMessages(currentMessages, wasNearBottom);
+          if (!wasNearBottom) wrap.scrollTop = prevTop;
+        }
       } catch (_) {}
     }
 
@@ -1979,6 +1993,11 @@
         const em = chatExtracted[m.index];
         const isLoading = extractingMediaKeys.has(`${currentChat}::${m.index}`);
 
+        const cachedThumbUrl = mediaThumbUrlCache[`${currentChat}::${m.index}`] || "";
+        const liveThumbUrl = (m.media_rect && screenCaptureEnabled)
+          ? `/api/media/crop?x=${m.media_rect.x}&y=${m.media_rect.y}&w=${m.media_rect.w}&h=${m.media_rect.h}&key=${encodeURIComponent("mthumb:" + currentChat + ":" + m.index)}`
+          : cachedThumbUrl;
+
         if (em) {
           inner = renderExtractedMedia(em, m.index);
           if (em.kind === "snapshot" && em.text && WECOM_EMOJI_MAP[em.text.trim()]) bubbleExtraCls = "bubble-emoji";
@@ -1986,34 +2005,28 @@
           bubbleExtraCls = "bubble-voice";
           inner = renderVoiceWaveform(m.content, m.index, m._transcript, side === "me");
         } else if (m.msg_type === "image") {
-          if (m.media_rect && screenCaptureEnabled) {
-            const r = m.media_rect;
-            const src = `/api/media/crop?x=${r.x}&y=${r.y}&w=${r.w}&h=${r.h}&key=${encodeURIComponent("mthumb:" + currentChat + ":" + m.index)}`;
-            inner = `<div class="media-img-wrap" onclick="extractMedia(${m.index}, 'image', true)"><img src="${src}" alt="image" /></div>`;
+          if (liveThumbUrl) {
+            inner = `<div class="media-img-wrap" onclick="extractMedia(${m.index}, 'image', true)"><img src="${liveThumbUrl}" alt="image" /></div>`;
           } else {
-            inner = `<div class="file-card" style="cursor:pointer;" onclick="extractMedia(${m.index}, 'image', false)"><div class="file-icon">🖼️</div><div><div style="font-weight:600;font-size:13px;">${esc(m.content)}</div><div style="font-size:11px;opacity:.78;">${isLoading ? "正在載入原圖..." : "點擊直接載入原圖"}</div></div></div>`;
+            inner = `<div class="file-card" style="cursor:pointer;" onclick="extractMedia(${m.index}, 'image', false)"><div class="file-icon">🖼️</div><div><div style="font-weight:600;font-size:13px;">${esc(m.content)}</div><div style="font-size:11px;opacity:.78;">${isLoading ? "正在載入原圖..." : "載入圖片中（點擊可檢視原圖）"}</div></div></div>`;
           }
         } else if (m.msg_type === "video") {
-          const thumb = (m.media_rect && screenCaptureEnabled)
-            ? `<img src="/api/media/crop?x=${m.media_rect.x}&y=${m.media_rect.y}&w=${m.media_rect.w}&h=${m.media_rect.h}&key=${encodeURIComponent("mthumb:" + currentChat + ":" + m.index)}" style="width:100%;display:block;" /><div class="play-circle" style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);"><svg width="18" height="18" viewBox="0 0 24 24" fill="#fff"><polygon points="6 4 20 12 6 20 6 4"/></svg></div>`
+          const thumb = liveThumbUrl
+            ? `<img src="${liveThumbUrl}" style="width:100%;display:block;" /><div class="play-circle" style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);"><svg width="18" height="18" viewBox="0 0 24 24" fill="#fff"><polygon points="6 4 20 12 6 20 6 4"/></svg></div>`
             : `<div class="video-placeholder"><div class="play-circle"><svg width="18" height="18" viewBox="0 0 24 24" fill="#fff"><polygon points="6 4 20 12 6 20 6 4"/></svg></div><span style="font-size:12px;opacity:.85;">${isLoading ? "正在載入影片..." : "點擊直接播放影片"}</span></div>`;
           inner = `<div class="media-video-card" onclick="extractMedia(${m.index}, 'video', false)">${thumb}<span class="video-badge">${esc(m.content)}</span></div>`;
         } else if (m.msg_type === "attachment") {
-          if (m.media_rect && screenCaptureEnabled) {
+          if (liveThumbUrl) {
             bubbleExtraCls = "bubble-emoji";
-            const r = m.media_rect;
-            const src = `/api/media/crop?x=${r.x}&y=${r.y}&w=${r.w}&h=${r.h}&key=${encodeURIComponent("mthumb:" + currentChat + ":" + m.index)}`;
-            inner = `<img class="emoji-inline-img" src="${src}" alt="emoji" style="cursor:pointer;" onclick="extractMedia(${m.index}, 'emoji', false)" />`;
+            inner = `<img class="emoji-inline-img" src="${liveThumbUrl}" alt="emoji" style="cursor:pointer;" onclick="extractMedia(${m.index}, 'emoji', false)" />`;
           } else {
             inner = `<div class="file-card" style="cursor:pointer;min-width:120px;" onclick="extractMedia(${m.index}, 'emoji', false)"><div class="file-icon">😊</div><div><div style="font-weight:500;font-size:13px;">${esc(m.content || "[表情]")}</div><div style="font-size:11px;opacity:.78;">${isLoading ? "載入表情中..." : "點擊顯示表情"}</div></div></div>`;
           }
         } else if (m.msg_type === "media") {
-          if (m.media_rect && screenCaptureEnabled) {
-            const r = m.media_rect;
-            const src = `/api/media/crop?x=${r.x}&y=${r.y}&w=${r.w}&h=${r.h}&key=${encodeURIComponent("mthumb:" + currentChat + ":" + m.index)}`;
-            inner = `<div class="media-img-wrap" onclick="extractMedia(${m.index}, 'image', true)"><img src="${src}" alt="media" /></div>`;
+          if (liveThumbUrl) {
+            inner = `<div class="media-img-wrap" onclick="extractMedia(${m.index}, 'image', true)"><img src="${liveThumbUrl}" alt="media" /></div>`;
           } else {
-            inner = `<div class="file-card" style="cursor:pointer;" onclick="extractMedia(${m.index}, 'media', false)"><div class="file-icon">🖼️</div><div><div style="font-weight:500;font-size:13px;">${esc(m.content)}</div><div style="font-size:11px;opacity:.78;">${isLoading ? "正在載入圖片／媒體..." : "點擊直接載入圖片與內容"}</div></div></div>`;
+            inner = `<div class="file-card" style="cursor:pointer;" onclick="extractMedia(${m.index}, 'media', false)"><div class="file-icon">🖼️</div><div><div style="font-weight:500;font-size:13px;">${esc(m.content)}</div><div style="font-size:11px;opacity:.78;">${isLoading ? "正在載入圖片／媒體..." : "載入圖片中（點擊可看原圖）"}</div></div></div>`;
           }
         } else {
           const quoteHtml = (m.quote && (m.quote.author || m.quote.text))

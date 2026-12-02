@@ -328,7 +328,7 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
             parsed = urlparse(self.path)
             path = parsed.path
 
-            # Silently sync unique speaker avatars for current chat into _MEDIA_CACHE
+            # Silently sync unique speaker avatars AND inline image/sticker/video previews for current chat
             if path == "/api/messages/sync_avatars":
                 try:
                     payload = self._read_json()
@@ -336,25 +336,54 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                     self._send_json({"ok": False, "error": {"code": "INVALID_JSON", "message": str(exc)}}, status=400)
                     return
                 limit = min(80, max(10, int(payload.get("limit", 40))))
+                chat_name = str(payload.get("chat", "") or "")
                 now = time.time()
+                media_prefix = f"mthumb:{chat_name}:"
                 with _MEDIA_CACHE_LOCK:
                     cached_keys = [
                         k[4:]
                         for k, (ts, _) in _MEDIA_CACHE.items()
                         if k.startswith("msg:") and (now - ts < _MEDIA_CACHE_TTL)
                     ]
+                    cached_media_indices = []
+                    if chat_name:
+                        for k, (ts, _) in _MEDIA_CACHE.items():
+                            if k.startswith(media_prefix) and (now - ts < _MEDIA_CACHE_TTL):
+                                try:
+                                    cached_media_indices.append(int(k[len(media_prefix):]))
+                                except ValueError:
+                                    pass
                 try:
                     with bus._exec_lock:
-                        captured = bus.adapter.capture_message_avatars(limit=limit, skip_keys=cached_keys)
+                        assets = bus.adapter.capture_message_assets(
+                            limit=limit,
+                            skip_avatar_keys=cached_keys,
+                            skip_media_indices=cached_media_indices,
+                        )
+                    av_map = assets.get("avatars") or {}
+                    med_map = assets.get("media") or {}
                     ts_now = time.time()
                     with _MEDIA_CACHE_LOCK:
-                        for key, png in captured.items():
+                        for key, png in av_map.items():
                             if len(_MEDIA_CACHE) >= _MEDIA_CACHE_MAX:
                                 oldest = min(_MEDIA_CACHE.items(), key=lambda kv: kv[1][0])[0]
                                 _MEDIA_CACHE.pop(oldest, None)
                             _MEDIA_CACHE[f"msg:{key}"] = (ts_now, png)
+                        for midx, png in med_map.items():
+                            if len(_MEDIA_CACHE) >= _MEDIA_CACHE_MAX:
+                                oldest = min(_MEDIA_CACHE.items(), key=lambda kv: kv[1][0])[0]
+                                _MEDIA_CACHE.pop(oldest, None)
+                            _MEDIA_CACHE[f"mthumb:{chat_name}:{midx}"] = (ts_now, png)
                     self._send_json(
-                        {"ok": True, "data": {"synced": len(captured), "keys": list(captured.keys())}}
+                        {
+                            "ok": True,
+                            "data": {
+                                "synced": len(av_map),
+                                "keys": list(av_map.keys()),
+                                "media_synced": len(med_map),
+                                "media_indices": sorted(med_map.keys()),
+                            },
+                        }
                     )
                 except Exception as exc:
                     self._send_json({"ok": False, "error": {"code": "AVATAR_SYNC_FAILED", "message": str(exc)}}, status=500)

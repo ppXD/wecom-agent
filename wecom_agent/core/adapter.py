@@ -115,6 +115,14 @@ class BaseIMAdapter(ABC):
     ) -> Dict[str, bytes]:
         return {}
 
+    def capture_message_assets(
+        self,
+        limit: int = 40,
+        skip_avatar_keys: Optional[Sequence[str]] = None,
+        skip_media_indices: Optional[Sequence[int]] = None,
+    ) -> Dict[str, Any]:
+        return {"avatars": self.capture_message_avatars(limit=limit, skip_keys=skip_avatar_keys), "media": {}}
+
     def extract_message_media(self, msg_index: int, out_dir: str) -> Dict[str, Any]:
         raise IMAdapterError("extract_message_media not supported", code="CAPABILITY_UNSUPPORTED")
 

@@ -1093,20 +1093,30 @@ class WeComMacAdapter(BaseIMAdapter):
     def capture_message_avatars(
         self, limit: int = 40, skip_keys: Optional[Sequence[str]] = None
     ) -> Dict[str, bytes]:
-        """Silently capture unique speaker 30x30 avatars in the current chat by scanning msg_table and restoring scroll."""
+        return self.capture_message_assets(limit=limit, skip_avatar_keys=skip_keys).get("avatars", {})
+
+    def capture_message_assets(
+        self,
+        limit: int = 40,
+        skip_avatar_keys: Optional[Sequence[str]] = None,
+        skip_media_indices: Optional[Sequence[int]] = None,
+    ) -> Dict[str, Any]:
+        """Silently capture unique speaker avatars AND inline previews for all image/sticker/emoji/video rows, then restore scroll."""
         if not ax.has_screen_capture_permission():
-            return {}
-        skip = set(skip_keys or ())
-        captured: Dict[str, bytes] = {}
+            return {"avatars": {}, "media": {}}
+        skip_av = set(skip_avatar_keys or ())
+        skip_media = set(int(i) for i in (skip_media_indices or ()))
+        avatars: Dict[str, bytes] = {}
+        media: Dict[int, bytes] = {}
         with self._ui_lock:
             panes = self._locate_panes()
             table = panes.get("msg_table")
             sb = panes.get("msg_scrollbar")
             if not table:
-                return {}
+                return {"avatars": {}, "media": {}}
             vp_y = self._table_viewport_y(table, panes.get("window"))
             if not vp_y:
-                return {}
+                return {"avatars": {}, "media": {}}
             sa_top, sa_bot = vp_y
             table_pos = ax.get_point(table)
             table_size = ax.get_size(table)
@@ -1114,44 +1124,130 @@ class WeComMacAdapter(BaseIMAdapter):
             chat_name = self.get_current_chat()
             rows = ax.get_rows(table)
             if not rows:
-                return {}
-            target_rows = rows[-limit:] if limit > 0 else rows
+                return {"avatars": {}, "media": {}}
+            start_idx = max(0, len(rows) - limit) if limit > 0 else 0
+            target_pairs = [(start_idx + i, r) for i, r in enumerate(rows[start_idx:])]
             orig_scroll = ax.get_float(sb, "AXValue") if sb else None
 
             def _scan_visible() -> int:
                 uncached_offscreen = 0
-                for row in target_rows:
+                for msg_idx, row in target_pairs:
                     cells = ax.get_children(row)
                     if not cells:
                         continue
                     av_x: Optional[float] = None
                     av_y: Optional[float] = None
                     sender_btn = ""
+                    large_rect: Optional[Tuple[float, float, float, float]] = None
+                    media_btn_rect: Optional[Tuple[float, float, float, float]] = None
+                    img_descs: List[str] = []
+                    text_areas: List[str] = []
+                    static_texts: List[str] = []
+
                     for ch in ax.get_children(cells[0]):
                         role = ax.get_str(ch, "AXRole")
-                        if role == "AXImage" and av_x is None:
+                        if role == "AXImage":
                             d = (ax.get_str(ch, "AXDescription") or "").strip()
+                            if d:
+                                img_descs.append(d)
                             sz = ax.get_size(ch)
-                            if sz and 20 <= sz[0] <= 42 and 20 <= sz[1] <= 42 and not d:
-                                pt = ax.get_point(ch)
-                                if pt:
-                                    av_x, av_y = pt[0], pt[1]
-                        elif role == "AXButton" and not sender_btn:
+                            if not sz:
+                                continue
+                            w, h = sz
+                            pt = ax.get_point(ch)
+                            if not pt:
+                                continue
+                            if av_x is None and 20 <= w <= 42 and 20 <= h <= 42 and not d:
+                                av_x, av_y = pt[0], pt[1]
+                            elif (w > 45 or h > 45) and large_rect is None:
+                                large_rect = (pt[0], pt[1], w, h)
+                        elif role == "AXButton":
                             bt = (ax.get_str(ch, "AXTitle") or "").strip()
-                            if bt and bt not in ("按钮", "按鈕", "Button", "转发", "轉發", "下载", "下載", "更多", "播放", "暂停", "重新编辑"):
-                                bsz = ax.get_size(ch)
+                            bsz = ax.get_size(ch)
+                            if not sender_btn and bt and bt not in ("按钮", "按鈕", "Button", "转发", "轉發", "下载", "下載", "更多", "播放", "暂停", "重新编辑"):
                                 if bsz and 12 <= bsz[1] <= 28:
                                     sender_btn = bt
-                    if av_x is None or av_y is None:
+                            elif bsz and bsz[0] >= 44 and bsz[1] >= 44 and media_btn_rect is None:
+                                bpt = ax.get_point(ch)
+                                if bpt:
+                                    media_btn_rect = (bpt[0], bpt[1], bsz[0], bsz[1])
+                        elif role == "AXTextArea":
+                            v = (ax.get_str(ch, "AXValue") or "").strip()
+                            if v:
+                                text_areas.append(v)
+                        elif role == "AXStaticText":
+                            v = (ax.get_str(ch, "AXValue") or "").strip()
+                            if v:
+                                static_texts.append(v)
+
+                    is_self = False if sender_btn else ((av_x > mid_x) if (av_x is not None and mid_x is not None) else False)
+
+                    # 1. Capture speaker avatar if needed
+                    if av_x is not None and av_y is not None:
+                        key = "_self" if is_self else (sender_btn or chat_name)
+                        if key and key not in skip_av and key not in avatars:
+                            if sa_top <= av_y and av_y + 30 <= sa_bot:
+                                png = ax.capture_window_rect_png(self.pid, av_x, av_y, 30, 30)
+                                if png:
+                                    avatars[key] = png
+                            else:
+                                uncached_offscreen += 1
+
+                    # 2. Capture inline preview for image / video / sticker / emoji / media card rows
+                    if msg_idx in skip_media or msg_idx in media:
                         continue
-                    is_self = False if sender_btn else ((av_x > mid_x) if mid_x is not None else False)
-                    key = "_self" if is_self else (sender_btn or chat_name)
-                    if not key or key in skip or key in captured:
+                    is_voice = any("voice" in d.lower() for d in img_descs)
+                    is_video = any("play action" in d.lower() for d in img_descs)
+                    joined_ta = "\n".join(text_areas)
+                    is_emoji_only = bool(text_areas) and not joined_ta.replace("\ufffc", "").strip() and "\ufffc" in joined_ta
+                    has_plain_text = bool(text_areas) and not is_emoji_only
+                    if is_voice or has_plain_text:
                         continue
-                    if sa_top <= av_y and av_y + 30 <= sa_bot:
-                        png = ax.capture_window_rect_png(self.pid, av_x, av_y, 30, 30)
+
+                    rpt = ax.get_point(row)
+                    rsz = ax.get_size(row)
+                    is_media_candidate = (
+                        is_video
+                        or large_rect is not None
+                        or is_emoji_only
+                        or av_x is not None
+                        or (rsz is not None and rsz[1] > 48 and bool(static_texts))
+                    )
+                    if not is_media_candidate:
+                        continue
+
+                    crop_box: Optional[Tuple[float, float, float, float]] = None
+                    if large_rect is not None:
+                        lx, ly, lw, lh = large_rect
+                        if sa_top <= ly and ly + min(lh, 40) <= sa_bot:
+                            crop_box = (lx, ly, lw, min(lh, sa_bot - ly))
+                    elif media_btn_rect is not None:
+                        bx, by, bw, bh = media_btn_rect
+                        if sa_top <= by and by + min(bh, 40) <= sa_bot:
+                            crop_box = (bx, by, min(bw, 320.0), min(bh, sa_bot - by, 340.0))
+                    elif av_x is not None and av_y is not None and rpt and rsz:
+                        y_pad = 22.0 if (sender_btn and not is_self) else 0.0
+                        y0 = av_y + y_pad
+                        if is_emoji_only:
+                            if sa_top <= y0 and y0 + 44 <= sa_bot:
+                                ex0 = (av_x - 54.0) if is_self else (av_x + 38.0)
+                                crop_box = (ex0, y0, 46.0, 44.0)
+                        else:
+                            row_bot = rpt[1] + rsz[1] - 8.0
+                            vis_top = max(y0, sa_top)
+                            vis_bot = min(row_bot, sa_bot)
+                            h0 = min(vis_bot - vis_top, 320.0)
+                            # Only capture when at least 65% of the bubble is inside viewport (avoid sliced half-crops)
+                            full_h = max(40.0, min(row_bot - y0, 320.0))
+                            if h0 >= max(44.0, full_h * 0.65) and y0 >= sa_top - 4:
+                                w0 = 225.0 if is_video else 260.0
+                                mx = (av_x - w0 - 12.0) if is_self else (av_x + 40.0)
+                                crop_box = (mx, y0, w0, h0)
+
+                    if crop_box is not None:
+                        png = ax.capture_window_rect_png(self.pid, *crop_box)
                         if png:
-                            captured[key] = png
+                            media[msg_idx] = png
                     else:
                         uncached_offscreen += 1
                 return uncached_offscreen
@@ -1159,8 +1255,18 @@ class WeComMacAdapter(BaseIMAdapter):
             try:
                 rem = _scan_visible()
                 if rem > 0 and sb is not None:
-                    # Step backwards through at most 4 viewport stops to pick up remaining speaker avatars
-                    for frac in (0.75, 0.5, 0.25, 0.0):
+                    vp_h = max(200.0, sa_bot - sa_top)
+                    tbl_h = float(table_size[1]) if (table_size and table_size[1] > vp_h) else vp_h
+                    # Estimate scroll range covering target_pairs (near bottom of table)
+                    step = max(0.08, min(0.28, (vp_h * 0.72) / max(1.0, tbl_h - vp_h)))
+                    fracs: List[float] = []
+                    f = 1.0
+                    while f >= 0.0 and len(fracs) < 10:
+                        fracs.append(round(f, 3))
+                        if f == 0.0:
+                            break
+                        f = max(0.0, f - step)
+                    for frac in fracs:
                         if rem <= 0:
                             break
                         ax.set_float(sb, "AXValue", frac)
@@ -1172,7 +1278,7 @@ class WeComMacAdapter(BaseIMAdapter):
                         ax.set_float(sb, "AXValue", orig_scroll)
                     except Exception:
                         pass
-        return captured
+        return {"avatars": avatars, "media": media}
 
     def extract_message_media(self, msg_index: int, out_dir: str) -> Dict[str, Any]:
         """Scroll message row visible and extract full-res image / MP4 video / file via native WeCom Copy, with visual snapshot fallback."""
