@@ -735,7 +735,7 @@ class WeComMacAdapter(BaseIMAdapter):
                     continue
                 children = ax.get_children(cells[0])
 
-                text_areas: List[str] = []
+                raw_text_areas: List[Tuple[str, Optional[Tuple[float, float]], Optional[Tuple[float, float]]]] = []
                 static_texts: List[str] = []
                 img_descs: List[str] = []
                 avatar_x: Optional[float] = None
@@ -743,13 +743,15 @@ class WeComMacAdapter(BaseIMAdapter):
                 large_img_rect: Optional[Dict[str, int]] = None
                 has_button = False
                 sender_btn_title = ""
+                small_icon_btns: List[Tuple[Tuple[float, float], Tuple[float, float]]] = []
+                quote_btn_bottom: Optional[float] = None
 
                 for ch in children:
                     role = ax.get_str(ch, "AXRole")
                     if role == "AXTextArea":
                         v = (ax.get_str(ch, "AXValue") or "").strip()
                         if v:
-                            text_areas.append(v)
+                            raw_text_areas.append((v, ax.get_point(ch), ax.get_size(ch)))
                     elif role == "AXStaticText":
                         v = (ax.get_str(ch, "AXValue") or "").strip()
                         if v:
@@ -777,14 +779,62 @@ class WeComMacAdapter(BaseIMAdapter):
                     elif role == "AXButton":
                         has_button = True
                         bt = (ax.get_str(ch, "AXTitle") or "").strip()
-                        if (
+                        bsz = ax.get_size(ch)
+                        if not bt and bsz and 14 <= bsz[0] <= 26 and 14 <= bsz[1] <= 26:
+                            bpt = ax.get_point(ch)
+                            if bpt:
+                                small_icon_btns.append((bpt, bsz))
+                        elif bt in ("按钮", "按鈕", "Button") and bsz and quote_btn_bottom is None:
+                            bpt = ax.get_point(ch)
+                            if bpt:
+                                quote_btn_bottom = bpt[1] + bsz[1]
+                        elif (
                             not sender_btn_title
                             and bt
                             and bt not in ("按钮", "按鈕", "Button", "转发", "轉發", "下载", "下載", "更多", "播放", "暂停", "重新编辑")
                         ):
-                            bsz = ax.get_size(ch)
                             if bsz and 12 <= bsz[1] <= 28:
                                 sender_btn_title = bt
+
+                # Separate WeCom emoji reaction pills ([20x20 emoji AXButton] + [h<=20 AXTextArea reactor names])
+                # so reactions never hijack image/media rows or pollute message text!
+                body_text_entries: List[Tuple[str, Optional[Tuple[float, float]], Optional[Tuple[float, float]]]] = []
+                reactions: List[Dict[str, Any]] = []
+                reaction_top_y: Optional[float] = None
+                for v, pt, sz in raw_text_areas:
+                    matched_btn = None
+                    if pt and sz and sz[1] <= 20.5 and small_icon_btns:
+                        for bpt, bsz in small_icon_btns:
+                            if (
+                                abs(pt[1] - bpt[1]) <= 8.0
+                                and pt[0] >= bpt[0] - 4.0
+                                and (avatar_y is None or bpt[1] >= avatar_y + 18.0)
+                            ):
+                                matched_btn = (bpt, bsz)
+                                break
+                    if matched_btn is not None:
+                        bpt, bsz = matched_btn
+                        if reaction_top_y is None or bpt[1] < reaction_top_y:
+                            reaction_top_y = bpt[1]
+                        in_vp = (msg_vp_y[0] <= bpt[1] and bpt[1] + bsz[1] <= msg_vp_y[1]) if msg_vp_y else (bpt[1] >= 0)
+                        reactions.append(
+                            {
+                                "label": v,
+                                "rect": (
+                                    {
+                                        "x": int(round(bpt[0])),
+                                        "y": int(round(bpt[1])),
+                                        "w": int(round(bsz[0])),
+                                        "h": int(round(bsz[1])),
+                                    }
+                                    if in_vp
+                                    else None
+                                ),
+                            }
+                        )
+                    else:
+                        body_text_entries.append((v, pt, sz))
+                text_areas = [e[0] for e in body_text_entries]
 
                 msg_type = "unknown"
                 content = ""
@@ -879,13 +929,26 @@ class WeComMacAdapter(BaseIMAdapter):
                         if quote_labels and len(text_areas) >= 2:
                             q_author_raw = quote_labels[0].strip()
                             q_author_clean = q_author_raw.rstrip(":：").strip()
-                            reply_body = text_areas[-1].replace("\ufffc", "[表情]").strip()
-                            q_parts = [
-                                t.replace("\ufffc", "[表情]").strip()
-                                for t in text_areas[:-1]
-                                if t.strip() and t.strip().rstrip(":：").strip() != q_author_clean
-                            ]
-                            # Also check non_ts_texts after quote_labels[0] if text_areas[:-1] was empty
+                            if quote_btn_bottom is not None and all(e[1] is not None for e in body_text_entries):
+                                q_parts = [
+                                    e[0].replace("\ufffc", "[表情]").strip()
+                                    for e in body_text_entries
+                                    if e[1][1] < quote_btn_bottom + 4.0 and e[0].strip().rstrip(":：").strip() != q_author_clean
+                                ]
+                                reply_parts = [
+                                    e[0].replace("\ufffc", "[表情]").strip()
+                                    for e in body_text_entries
+                                    if e[1][1] >= quote_btn_bottom + 4.0 and e[0].strip()
+                                ]
+                                reply_body = "\n".join(reply_parts).strip() or text_areas[-1].replace("\ufffc", "[表情]").strip()
+                            else:
+                                reply_body = text_areas[-1].replace("\ufffc", "[表情]").strip()
+                                q_parts = [
+                                    t.replace("\ufffc", "[表情]").strip()
+                                    for t in text_areas[:-1]
+                                    if t.strip() and t.strip().rstrip(":：").strip() != q_author_clean
+                                ]
+                            # Also check non_ts_texts after quote_labels[0] if q_parts was empty
                             if not q_parts:
                                 q_idx = non_ts_texts.index(quote_labels[0])
                                 extra_q = [t for t in non_ts_texts[q_idx + 1:] if t.strip() and t.strip() != q_author_raw]
@@ -904,20 +967,22 @@ class WeComMacAdapter(BaseIMAdapter):
                         else:
                             content = joined_text.replace("\ufffc", "[表情]").strip()
                 elif avatar_x is not None:
-                    # Sticker, custom emoji, or rich media card (with or without AXButton)
+                    # Sticker, custom emoji, or rich media card (with or without AXButton or emoji reactions)
                     msg_type = "media"
-                    content = "[圖片 / 媒體卡片]" if has_button else "[貼圖 / 媒體卡片]"
+                    content = "[圖片 / 媒體卡片]" if (has_button or reactions) else "[貼圖 / 媒體卡片]"
                     row_pt = ax.get_point(row)
                     row_sz = ax.get_size(row)
                     if row_pt and row_sz and row_sz[1] > 40:
                         y0 = (int(round(avatar_y)) + sender_y_pad) if avatar_y is not None else int(round(row_pt[1]))
-                        h0 = min(max(60, int(round(row_pt[1] + row_sz[1] - y0 - 8))), 340)
+                        bot_limit = (reaction_top_y - 6.0) if reaction_top_y is not None else (row_pt[1] + row_sz[1] - 8.0)
+                        h0 = min(max(60, int(round(bot_limit - y0))), 340)
                         in_vp = (msg_vp_y[0] <= y0 and y0 + 40 <= msg_vp_y[1]) if msg_vp_y else (y0 >= 0)
                         if in_vp:
                             if msg_vp_y:
                                 h0 = max(40, min(h0, int(round(msg_vp_y[1] - y0))))
-                            mx = int(round(avatar_x - 280)) if is_self else int(round(avatar_x + 40))
-                            media_rect = {"x": mx, "y": y0, "w": 265, "h": h0}
+                            w0 = 320 if reactions else 265
+                            mx = int(round(avatar_x - w0 - 15)) if is_self else int(round(avatar_x + 40))
+                            media_rect = {"x": mx, "y": y0, "w": w0, "h": h0}
                 elif non_ts_texts:
                     msg_type = "system"
                     is_self = None
@@ -953,6 +1018,7 @@ class WeComMacAdapter(BaseIMAdapter):
                         media_rect=media_rect,
                         avatar_rect=avatar_rect,
                         quote=quote_obj,
+                        reactions=reactions or None,
                     )
                 )
             return messages
@@ -1212,7 +1278,8 @@ class WeComMacAdapter(BaseIMAdapter):
                     large_rect: Optional[Tuple[float, float, float, float]] = None
                     media_btn_rect: Optional[Tuple[float, float, float, float]] = None
                     img_descs: List[str] = []
-                    text_areas: List[str] = []
+                    raw_ta_assets: List[Tuple[str, Optional[Tuple[float, float]], Optional[Tuple[float, float]]]] = []
+                    small_react_btns: List[Tuple[Tuple[float, float], Tuple[float, float]]] = []
                     static_texts: List[str] = []
 
                     for ch in ax.get_children(cells[0]):
@@ -1235,7 +1302,11 @@ class WeComMacAdapter(BaseIMAdapter):
                         elif role == "AXButton":
                             bt = (ax.get_str(ch, "AXTitle") or "").strip()
                             bsz = ax.get_size(ch)
-                            if not sender_btn and bt and bt not in ("按钮", "按鈕", "Button", "转发", "轉發", "下载", "下載", "更多", "播放", "暂停", "重新编辑"):
+                            if not bt and bsz and 14 <= bsz[0] <= 26 and 14 <= bsz[1] <= 26:
+                                bpt = ax.get_point(ch)
+                                if bpt:
+                                    small_react_btns.append((bpt, bsz))
+                            elif not sender_btn and bt and bt not in ("按钮", "按鈕", "Button", "转发", "轉發", "下载", "下載", "更多", "播放", "暂停", "重新编辑"):
                                 if bsz and 12 <= bsz[1] <= 28:
                                     sender_btn = bt
                             elif bsz and bsz[0] >= 44 and bsz[1] >= 44 and media_btn_rect is None:
@@ -1245,11 +1316,26 @@ class WeComMacAdapter(BaseIMAdapter):
                         elif role == "AXTextArea":
                             v = (ax.get_str(ch, "AXValue") or "").strip()
                             if v:
-                                text_areas.append(v)
+                                raw_ta_assets.append((v, ax.get_point(ch), ax.get_size(ch)))
                         elif role == "AXStaticText":
                             v = (ax.get_str(ch, "AXValue") or "").strip()
                             if v:
                                 static_texts.append(v)
+
+                    # Exclude emoji reaction pills from text_areas so image+reaction rows get their thumbnail captured!
+                    text_areas: List[str] = []
+                    react_top_y: Optional[float] = None
+                    for v, pt, sz in raw_ta_assets:
+                        is_react = False
+                        if pt and sz and sz[1] <= 20.5 and small_react_btns:
+                            for bpt, _bsz in small_react_btns:
+                                if abs(pt[1] - bpt[1]) <= 8.0 and pt[0] >= bpt[0] - 4.0 and (av_y is None or bpt[1] >= av_y + 18.0):
+                                    is_react = True
+                                    if react_top_y is None or bpt[1] < react_top_y:
+                                        react_top_y = bpt[1]
+                                    break
+                        if not is_react:
+                            text_areas.append(v)
 
                     is_self = False if sender_btn else ((av_x > mid_x) if (av_x is not None and mid_x is not None) else False)
 
@@ -1304,14 +1390,14 @@ class WeComMacAdapter(BaseIMAdapter):
                                 ex0 = (av_x - 54.0) if is_self else (av_x + 38.0)
                                 crop_box = (ex0, y0, 46.0, 44.0)
                         else:
-                            row_bot = rpt[1] + rsz[1] - 8.0
+                            row_bot = (react_top_y - 6.0) if react_top_y is not None else (rpt[1] + rsz[1] - 8.0)
                             vis_top = max(y0, sa_top)
                             vis_bot = min(row_bot, sa_bot)
                             h0 = min(vis_bot - vis_top, 320.0)
                             # Capture when at least 55% of the bubble is inside viewport
                             full_h = max(40.0, min(row_bot - y0, 320.0))
                             if h0 >= max(44.0, full_h * 0.55):
-                                w0 = 225.0 if is_video else 260.0
+                                w0 = 225.0 if is_video else (320.0 if react_top_y is not None else 260.0)
                                 mx = (av_x - w0 - 12.0) if is_self else (av_x + 40.0)
                                 crop_box = (mx, vis_top, w0, h0)
 

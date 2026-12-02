@@ -587,6 +587,66 @@
     }
     .media-img-wrap:hover img { transform: scale(1.02); }
 
+    /* WeCom-style Emoji Reaction Pills below Bubbles */
+    .msg-reactions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 5px;
+      padding-left: 40px;
+    }
+    .msg-group.me .msg-reactions {
+      justify-content: flex-end;
+      padding-left: 0;
+      padding-right: 40px;
+    }
+    .reaction-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 26px;
+      padding: 0 9px;
+      border-radius: 8px;
+      background: var(--bg-surface-hover);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      font-size: 12px;
+      line-height: 1;
+      user-select: none;
+    }
+    .reaction-emoji-wrap {
+      width: 18px;
+      height: 18px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      flex-shrink: 0;
+      font-size: 13px;
+    }
+    .reaction-emoji-wrap img {
+      position: absolute;
+      inset: 0;
+      width: 18px;
+      height: 18px;
+      object-fit: contain;
+      border-radius: 3px;
+    }
+    .reaction-sep {
+      width: 1px;
+      height: 12px;
+      background: var(--border-strong);
+      opacity: 0.7;
+    }
+    .reaction-label {
+      color: var(--text-secondary);
+      font-weight: 500;
+      max-width: 240px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
     .media-video-card {
       position: relative;
       border-radius: 12px;
@@ -2326,6 +2386,21 @@
           msgAvatar = `<div class="msg-avatar" data-msg-av-key="${esc(msgAvatarKey)}" style="background:${hashColor(avLabel)}"><span>${esc(initials(avLabel))}</span>${imgUrl ? `<img src="${imgUrl}" loading="lazy" decoding="async" alt="" onerror="this.remove()" />` : ""}</div>`;
         }
 
+        let reactionsHtml = "";
+        if (Array.isArray(m.reactions) && m.reactions.length) {
+          reactionsHtml = `<div class="msg-reactions">` + m.reactions.map((r, ri) => {
+            const rKey = encodeURIComponent(`mreact:${currentChat}:${m.index}:${ri}`);
+            let rImg = "";
+            if (screenCaptureEnabled) {
+              const rUrl = (r.rect && r.rect.w > 0 && r.rect.h > 0)
+                ? `/api/media/crop?x=${r.rect.x}&y=${r.rect.y}&w=${r.rect.w}&h=${r.rect.h}&key=${rKey}`
+                : `/api/media/crop?key=${rKey}`;
+              rImg = `<img src="${rUrl}" loading="lazy" decoding="async" alt="" onerror="this.remove()" />`;
+            }
+            return `<span class="reaction-pill"><span class="reaction-emoji-wrap"><span>👍</span>${rImg}</span><span class="reaction-sep"></span><span class="reaction-label">${esc(r.label || "")}</span></span>`;
+          }).join("") + `</div>`;
+        }
+
         html += `
           <div class="msg-group ${side}${noAnim ? " no-anim" : ""}" data-msg-idx="${m.index}" data-msg-sig="${esc(msgSignature(m))}">
             ${m.sender && side === "other" ? `<div class="msg-sender">${esc(m.sender)}</div>` : ""}
@@ -2334,6 +2409,7 @@
               <div class="bubble ${bubbleExtraCls}">${inner}</div>
               ${actions}
             </div>
+            ${reactionsHtml}
           </div>
         `;
       }
