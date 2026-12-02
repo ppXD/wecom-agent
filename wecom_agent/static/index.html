@@ -345,8 +345,10 @@
       align-self: center;
       font-size: 11.5px;
       color: var(--text-muted);
-      padding: 4px 12px 8px;
-      min-height: 22px;
+      padding: 0 12px;
+      height: 28px;
+      line-height: 28px;
+      flex-shrink: 0;
       user-select: none;
     }
     .session-body { flex: 1; min-width: 0; }
@@ -460,7 +462,8 @@
       display: flex;
       flex-direction: column;
       gap: 10px;
-      scroll-behavior: smooth;
+      scroll-behavior: auto;
+      overflow-anchor: none;
     }
     .load-more-bar {
       align-self: center;
@@ -2051,10 +2054,27 @@
       btn.classList.toggle("show", distFromBottom > 260);
     }
 
+    function findFirstVisibleMsgNode(wrap) {
+      if (!wrap) return null;
+      const wrapTop = wrap.getBoundingClientRect().top;
+      const nodes = wrap.querySelectorAll(".msg-group, .time-divider");
+      for (const el of nodes) {
+        const r = el.getBoundingClientRect();
+        if (r.bottom >= wrapTop + 4) return el;
+      }
+      const bar = document.getElementById("historyLoaderBar");
+      return bar ? bar.nextElementSibling : wrap.firstElementChild;
+    }
+
     function jumpToLatestMessages() {
       const wrap = document.getElementById("messagesList");
-      setMsgScrollTop(wrap.scrollHeight);
-      updateScrollBottomBtn();
+      isProgrammaticScroll = true;
+      wrap.scrollTo({ top: wrap.scrollHeight, behavior: "smooth" });
+      setTimeout(() => {
+        lastMsgScrollTop = wrap.scrollTop;
+        isProgrammaticScroll = false;
+        updateScrollBottomBtn();
+      }, 320);
     }
 
     async function syncMessageAvatars(limit = 40, expectedSeq = chatLoadSeq) {
@@ -2090,6 +2110,8 @@
         if (mediaIndices.length && expectedSeq === chatLoadSeq && currentChat === chat) {
           const wrap = document.getElementById("messagesList");
           const wasNearBottom = (wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight) < 80;
+          const anchorEl = !wasNearBottom ? findFirstVisibleMsgNode(wrap) : null;
+          const anchorTopBefore = anchorEl ? anchorEl.getBoundingClientRect().top : null;
           const chatExtracted = extractedMediaByChat[chat] || {};
           for (const midx of mediaIndices) {
             const url = `/api/media/crop?key=${encodeURIComponent("mthumb:" + chat + ":" + midx)}&v=${ver}`;
@@ -2100,6 +2122,7 @@
             const bubble = grp.querySelector(".bubble");
             const msgObj = currentMessages.find(x => x.index === midx);
             if (!bubble || !msgObj) continue;
+            const isAboveAnchor = !!(anchorEl && grp !== anchorEl && (grp.compareDocumentPosition(anchorEl) & Node.DOCUMENT_POSITION_FOLLOWING));
             // Patch ONLY this single bubble in-place (zero full DOM rebuild, zero scroll reset!)
             if (msgObj.msg_type === "video") {
               bubble.innerHTML = `<div class="media-video-card" data-act="extract-video"><img src="${url}" loading="lazy" decoding="async" style="width:100%;display:block;" /><div class="play-circle" style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);"><svg width="18" height="18" viewBox="0 0 24 24" fill="#fff"><polygon points="6 4 20 12 6 20 6 4"/></svg></div><span class="video-badge">${esc(msgObj.content)}</span></div>`;
@@ -2108,6 +2131,32 @@
               bubble.innerHTML = `<img class="emoji-inline-img" src="${url}" loading="lazy" decoding="async" alt="emoji" style="cursor:pointer;" data-act="extract-emoji" />`;
             } else if (msgObj.msg_type === "image" || msgObj.msg_type === "media") {
               bubble.innerHTML = `<div class="media-img-wrap" data-act="extract-image-zoom"><img src="${url}" loading="lazy" decoding="async" alt="media" /></div>`;
+            }
+            // If an image above the user's current reading position finishes decoding later, compensate scrollTop so viewport never shifts
+            if (isAboveAnchor && anchorEl) {
+              const imgEl = bubble.querySelector("img");
+              if (imgEl && !imgEl.complete) {
+                const preTop = anchorEl.getBoundingClientRect().top;
+                imgEl.addEventListener("load", () => {
+                  if (expectedSeq !== chatLoadSeq || currentChat !== chat || !anchorEl.isConnected) return;
+                  const delta = anchorEl.getBoundingClientRect().top - preTop;
+                  if (Math.abs(delta) > 0.5) {
+                    isProgrammaticScroll = true;
+                    wrap.scrollTop += delta;
+                    lastMsgScrollTop = wrap.scrollTop;
+                    requestAnimationFrame(() => { isProgrammaticScroll = false; });
+                  }
+                }, { once: true });
+              }
+            }
+          }
+          if (anchorEl && anchorTopBefore !== null && anchorEl.isConnected) {
+            const delta = anchorEl.getBoundingClientRect().top - anchorTopBefore;
+            if (Math.abs(delta) > 0.5) {
+              isProgrammaticScroll = true;
+              wrap.scrollTop += delta;
+              lastMsgScrollTop = wrap.scrollTop;
+              requestAnimationFrame(() => { isProgrammaticScroll = false; });
             }
           }
           if (wasNearBottom) {
@@ -2272,7 +2321,10 @@
         if (currentChat) messagesByChat[currentChat] = currentMessages;
         updateChatHeader(currentChat, `${currentMessages.length} 則訊息`);
 
-        // Prepend-only DOM insertion + synchronous scrollHeight delta -> ZERO visual jump, ZERO flicker!
+        // Pixel-locked prepend: anchor to the exact first visible DOM node's viewport Y before insertion!
+        const bar = document.getElementById("historyLoaderBar");
+        const anchorEl = findFirstVisibleMsgNode(wrap);
+        const anchorTopBefore = anchorEl ? anchorEl.getBoundingClientRect().top : 0;
         const prevScrollHeight = wrap.scrollHeight;
         const prevScrollTop = wrap.scrollTop;
 
@@ -2288,21 +2340,26 @@
         const olderHtml = buildMessagesHtmlFragment(olderSlice, nextMsgs, true);
         const tpl = document.createElement("template");
         tpl.innerHTML = olderHtml;
-        const bar = document.getElementById("historyLoaderBar");
         isProgrammaticScroll = true;
         if (bar) {
+          bar.textContent = hasMoreHistory ? "" : "已載入全部歷史訊息";
           bar.after(tpl.content);
         } else {
           wrap.prepend(tpl.content);
         }
-        // 3. Synchronously compensate scrollTop in the SAME frame before browser paint -> imperceptible!
-        const heightDelta = wrap.scrollHeight - prevScrollHeight;
-        wrap.scrollTop = prevScrollTop + heightDelta;
+        // 3. Synchronously lock anchorEl's visual Y pixel to 0.00px delta in the EXACT same frame (scroll-behavior: auto, overflow-anchor: none)!
+        if (anchorEl && anchorEl.isConnected) {
+          const anchorTopAfter = anchorEl.getBoundingClientRect().top;
+          wrap.scrollTop = wrap.scrollTop + (anchorTopAfter - anchorTopBefore);
+        } else {
+          const heightDelta = wrap.scrollHeight - prevScrollHeight;
+          wrap.scrollTop = prevScrollTop + heightDelta;
+        }
         lastMsgScrollTop = wrap.scrollTop;
         setTimeout(() => {
           lastMsgScrollTop = wrap.scrollTop;
           isProgrammaticScroll = false;
-        }, 220);
+        }, 160);
 
         scheduleSyncMessageAssets(Math.min(80, currentMessages.length), mySeq, 220);
       } catch (e) {
@@ -2326,10 +2383,10 @@
       }
       const scrollingUp = curTop < lastMsgScrollTop;
       lastMsgScrollTop = curTop;
-      // Proactive prefetch when scrolling up near top (<= 280px) so older messages arrive smoothly before hitting ceiling
+      // Trigger cleanly when user scrolls up near the top ceiling (<= 120px)
       if (
         scrollingUp &&
-        curTop <= 280 &&
+        curTop <= 120 &&
         el.scrollHeight > el.clientHeight + 80 &&
         hasMoreHistory &&
         !isLoadingHistory &&
