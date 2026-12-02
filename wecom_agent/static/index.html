@@ -1152,6 +1152,30 @@
       box-shadow: var(--shadow-lg);
     }
 
+    /* Floating Jump-to-Latest Button */
+    .scroll-bottom-btn {
+      position: absolute;
+      right: 22px;
+      bottom: 158px;
+      height: 32px;
+      padding: 0 13px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-size: 12px;
+      font-weight: 500;
+      box-shadow: var(--shadow-md);
+      cursor: pointer;
+      display: none;
+      align-items: center;
+      gap: 5px;
+      z-index: 25;
+      transition: transform 0.15s var(--ease), background 0.15s;
+    }
+    .scroll-bottom-btn.show { display: inline-flex; }
+    .scroll-bottom-btn:hover { background: var(--bg-surface-hover); transform: translateY(-1px); }
+
     /* Toast */
     .toast {
       position: fixed;
@@ -1257,6 +1281,8 @@
         <div class="skeleton" style="width:45%;align-self:flex-end;"></div>
         <div class="skeleton" style="width:65%;"></div>
       </div>
+
+      <button id="scrollBottomBtn" class="scroll-bottom-btn" onclick="jumpToLatestMessages()">↓ 回到最新訊息</button>
 
       <div class="composer-shell">
         <div class="ai-chips">
@@ -1752,10 +1778,45 @@
 
     let isLoadingHistory = false;
     let hasMoreHistory = true;
+    let chatLoadSeq = 0;
+    let isProgrammaticScroll = false;
+    let lastChatRenderAt = 0;
+    let lastMsgScrollTop = 0;
     const msgAvatarUrlCache = {}; // msgAvatarKey -> crop URL
     const mediaThumbUrlCache = {}; // `${chat}::${msgIndex}` -> cached preview URL
 
-    async function syncMessageAvatars(limit = 40) {
+    function msgSignature(m) {
+      return `${m.msg_type}|${m.sender || ""}|${m.time || ""}|${(m.content || "").slice(0, 48)}`;
+    }
+
+    function setMsgScrollTop(val) {
+      const wrap = document.getElementById("messagesList");
+      isProgrammaticScroll = true;
+      wrap.scrollTop = val;
+      lastMsgScrollTop = wrap.scrollTop;
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          lastMsgScrollTop = wrap.scrollTop;
+          isProgrammaticScroll = false;
+        });
+      });
+    }
+
+    function updateScrollBottomBtn() {
+      const wrap = document.getElementById("messagesList");
+      const btn = document.getElementById("scrollBottomBtn");
+      if (!wrap || !btn) return;
+      const distFromBottom = wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight;
+      btn.classList.toggle("show", distFromBottom > 260);
+    }
+
+    function jumpToLatestMessages() {
+      const wrap = document.getElementById("messagesList");
+      setMsgScrollTop(wrap.scrollHeight);
+      updateScrollBottomBtn();
+    }
+
+    async function syncMessageAvatars(limit = 40, expectedSeq = chatLoadSeq) {
       if (!screenCaptureEnabled) return;
       const chat = currentChat;
       try {
@@ -1763,6 +1824,7 @@
           method: "POST",
           body: JSON.stringify({ limit, chat }),
         });
+        if (expectedSeq !== chatLoadSeq || currentChat !== chat) return;
         const keys = res.keys || [];
         const mediaIndices = res.media_indices || [];
         const ver = Date.now();
@@ -1784,15 +1846,34 @@
             }
           });
         }
-        if (mediaIndices.length && currentChat === chat) {
-          for (const midx of mediaIndices) {
-            mediaThumbUrlCache[`${chat}::${midx}`] = `/api/media/crop?key=${encodeURIComponent("mthumb:" + chat + ":" + midx)}&v=${ver}`;
-          }
+        if (mediaIndices.length && expectedSeq === chatLoadSeq && currentChat === chat) {
           const wrap = document.getElementById("messagesList");
           const wasNearBottom = (wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight) < 80;
-          const prevTop = wrap.scrollTop;
-          renderMessages(currentMessages, wasNearBottom);
-          if (!wasNearBottom) wrap.scrollTop = prevTop;
+          const chatExtracted = extractedMediaByChat[chat] || {};
+          for (const midx of mediaIndices) {
+            const url = `/api/media/crop?key=${encodeURIComponent("mthumb:" + chat + ":" + midx)}&v=${ver}`;
+            mediaThumbUrlCache[`${chat}::${midx}`] = url;
+            if (chatExtracted[midx]) continue;
+            const grp = wrap.querySelector(`.msg-group[data-msg-idx="${midx}"]`);
+            if (!grp) continue;
+            const bubble = grp.querySelector(".bubble");
+            const msgObj = currentMessages.find(x => x.index === midx);
+            if (!bubble || !msgObj) continue;
+            // Patch ONLY this single bubble in-place (zero full DOM rebuild, zero scroll reset!)
+            if (msgObj.msg_type === "video") {
+              bubble.innerHTML = `<div class="media-video-card" onclick="extractMedia(${midx}, 'video', false)"><img src="${url}" style="width:100%;display:block;" /><div class="play-circle" style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);"><svg width="18" height="18" viewBox="0 0 24 24" fill="#fff"><polygon points="6 4 20 12 6 20 6 4"/></svg></div><span class="video-badge">${esc(msgObj.content)}</span></div>`;
+            } else if (msgObj.msg_type === "attachment") {
+              bubble.classList.add("bubble-emoji");
+              bubble.innerHTML = `<img class="emoji-inline-img" src="${url}" alt="emoji" style="cursor:pointer;" onclick="extractMedia(${midx}, 'emoji', false)" />`;
+            } else if (msgObj.msg_type === "image" || msgObj.msg_type === "media") {
+              bubble.innerHTML = `<div class="media-img-wrap" onclick="extractMedia(${midx}, 'image', true)"><img src="${url}" alt="media" /></div>`;
+            }
+          }
+          if (wasNearBottom) {
+            setTimeout(() => {
+              if (expectedSeq === chatLoadSeq && currentChat === chat) setMsgScrollTop(wrap.scrollHeight);
+            }, 80);
+          }
         }
       } catch (_) {}
     }
@@ -1801,6 +1882,7 @@
     async function switchChat(name, rowIndex = null) {
       if (isSwitching) return;
       isSwitching = true;
+      const mySeq = ++chatLoadSeq;
       currentChat = name;
       hasMoreHistory = true;
       isLoadingHistory = false;
@@ -1810,10 +1892,12 @@
       // Instant render from local cache if available, otherwise crisp shimmer skeleton
       if (messagesByChat[name]) {
         currentMessages = messagesByChat[name];
-        renderMessages(currentMessages);
+        renderMessages(currentMessages, true);
       } else {
+        isProgrammaticScroll = true;
         document.getElementById("messagesList").innerHTML =
           '<div class="skeleton" style="width:52%;"></div><div class="skeleton" style="width:40%;align-self:flex-end;"></div><div class="skeleton" style="width:62%;"></div>';
+        requestAnimationFrame(() => { isProgrammaticScroll = false; });
       }
 
       try {
@@ -1821,16 +1905,17 @@
           method: "POST",
           body: JSON.stringify({ target: name, exact: false, row_index: rowIndex, include_messages: true, limit: 35 }),
         });
+        if (mySeq !== chatLoadSeq) return;
         currentChat = res.current_chat || name;
         currentMessages = res.messages || [];
         messagesByChat[currentChat] = currentMessages;
         updateChatHeader(currentChat, `${currentMessages.length} 則近期訊息`);
         renderSessions();
-        renderMessages(currentMessages);
+        renderMessages(currentMessages, true);
         pickedMentions.clear();
         closeMentionPopup();
         prefetchGroupMembers(currentChat);
-        syncMessageAvatars(35);
+        syncMessageAvatars(35, mySeq);
       } catch (e) {
         toast("切換失敗：" + e.message);
       } finally {
@@ -1839,15 +1924,18 @@
     }
 
     async function loadMessages() {
+      const mySeq = ++chatLoadSeq;
       try {
         const res = await api("/api/messages?limit=35");
+        if (mySeq !== chatLoadSeq) return;
         currentChat = res.chat || currentChat;
         currentMessages = res.messages || [];
         hasMoreHistory = true;
+        isLoadingHistory = false;
         if (currentChat) messagesByChat[currentChat] = currentMessages;
         updateChatHeader(currentChat, `${currentMessages.length} 則近期訊息`);
-        renderMessages(currentMessages);
-        syncMessageAvatars(35);
+        renderMessages(currentMessages, true);
+        syncMessageAvatars(35, mySeq);
       } catch (e) {
         toast("讀取訊息失敗：" + e.message);
       }
@@ -1855,43 +1943,94 @@
 
     async function loadMoreHistory() {
       if (isLoadingHistory || !hasMoreHistory || isSwitching) return;
+      const mySeq = chatLoadSeq;
+      const chat = currentChat;
       isLoadingHistory = true;
       const wrap = document.getElementById("messagesList");
       const loaderEl = document.getElementById("historyLoaderBar");
       if (loaderEl) loaderEl.textContent = "正在載入更早訊息...";
+
+      // Capture exact visible anchor message BEFORE fetching so reading position never jumps
+      let anchorSig = "";
+      let anchorOffset = 0;
+      for (const el of wrap.querySelectorAll(".msg-group[data-msg-sig]")) {
+        if (el.offsetTop + el.offsetHeight >= wrap.scrollTop + 10) {
+          anchorSig = el.getAttribute("data-msg-sig") || "";
+          anchorOffset = el.offsetTop - wrap.scrollTop;
+          break;
+        }
+      }
       const prevCount = currentMessages.length;
+      const prevLastSig = prevCount > 0 ? msgSignature(currentMessages[prevCount - 1]) : "";
       const prevScrollHeight = wrap.scrollHeight;
       const prevScrollTop = wrap.scrollTop;
-      const targetLimit = Math.min(300, Math.max(80, prevCount + 40));
+      const targetLimit = Math.min(400, Math.max(80, prevCount + 40));
+
       try {
         const res = await api("/api/messages/load_more", {
           method: "POST",
           body: JSON.stringify({ pages: 1, limit: targetLimit }),
         });
+        if (mySeq !== chatLoadSeq || currentChat !== chat) return;
         const nextMsgs = res.messages || [];
-        if (nextMsgs.length <= prevCount) {
+        // Rigor check: ensure newer messages at the tail were NOT lost/overwritten
+        const hasPrevTail = !prevLastSig || nextMsgs.some(m => msgSignature(m) === prevLastSig);
+        if (nextMsgs.length <= prevCount || !hasPrevTail) {
           hasMoreHistory = false;
+          return;
         }
         currentMessages = nextMsgs;
         if (currentChat) messagesByChat[currentChat] = currentMessages;
         updateChatHeader(currentChat, `${currentMessages.length} 則訊息`);
         renderMessages(currentMessages, false);
-        // Preserve exact reading position without scroll jump
-        const addedHeight = wrap.scrollHeight - prevScrollHeight;
-        wrap.scrollTop = Math.max(0, prevScrollTop + addedHeight);
-        syncMessageAvatars(Math.min(80, currentMessages.length));
+
+        // Restore exact reading anchor cleanly (never jumps or triggers recursive load)
+        let restored = false;
+        if (anchorSig) {
+          const allMatches = wrap.querySelectorAll(".msg-group[data-msg-sig]");
+          for (const el of allMatches) {
+            if (el.getAttribute("data-msg-sig") === anchorSig) {
+              setMsgScrollTop(Math.max(60, el.offsetTop - anchorOffset));
+              restored = true;
+              break;
+            }
+          }
+        }
+        if (!restored) {
+          setMsgScrollTop(Math.max(60, prevScrollTop + (wrap.scrollHeight - prevScrollHeight)));
+        }
+        syncMessageAvatars(Math.min(80, currentMessages.length), mySeq);
       } catch (e) {
         toast("載入歷史失敗：" + e.message);
       } finally {
-        isLoadingHistory = false;
-        const bar = document.getElementById("historyLoaderBar");
-        if (bar) bar.textContent = hasMoreHistory ? "向上捲動自動載入更早訊息" : "已載入全部歷史訊息";
+        if (mySeq === chatLoadSeq) {
+          isLoadingHistory = false;
+          const bar = document.getElementById("historyLoaderBar");
+          if (bar) bar.textContent = hasMoreHistory ? "向上捲動自動載入更早訊息" : "已載入全部歷史訊息";
+        }
       }
     }
 
     document.getElementById("messagesList").addEventListener("scroll", (e) => {
       const el = e.currentTarget;
-      if (el.scrollTop <= 55 && hasMoreHistory && !isLoadingHistory && !isSwitching && currentMessages.length > 0) {
+      const curTop = el.scrollTop;
+      updateScrollBottomBtn();
+      if (isProgrammaticScroll) {
+        lastMsgScrollTop = curTop;
+        return;
+      }
+      const scrollingUp = curTop < lastMsgScrollTop;
+      lastMsgScrollTop = curTop;
+      if (
+        scrollingUp &&
+        curTop <= 50 &&
+        el.scrollHeight > el.clientHeight + 80 &&
+        hasMoreHistory &&
+        !isLoadingHistory &&
+        !isSwitching &&
+        currentMessages.length > 0 &&
+        (Date.now() - lastChatRenderAt > 700)
+      ) {
         loadMoreHistory();
       }
     });
@@ -2062,7 +2201,7 @@
         }
 
         html += `
-          <div class="msg-group ${side}" data-msg-idx="${m.index}">
+          <div class="msg-group ${side}" data-msg-idx="${m.index}" data-msg-sig="${esc(msgSignature(m))}">
             ${m.sender && side === "other" ? `<div class="msg-sender">${esc(m.sender)}</div>` : ""}
             <div class="bubble-row">
               ${msgAvatar}
@@ -2088,8 +2227,18 @@
         html += `<div class="msg-group me"><div class="bubble-row"><div class="bubble">${mHtml}</div></div></div>`;
       }
 
+      isProgrammaticScroll = true;
+      lastChatRenderAt = Date.now();
       wrap.innerHTML = html;
-      if (scrollBottom) wrap.scrollTop = wrap.scrollHeight;
+      if (scrollBottom) {
+        setMsgScrollTop(wrap.scrollHeight);
+      } else {
+        requestAnimationFrame(() => {
+          lastMsgScrollTop = wrap.scrollTop;
+          isProgrammaticScroll = false;
+        });
+      }
+      updateScrollBottomBtn();
     }
 
     // --- Lightbox & Per-Message Actions ---

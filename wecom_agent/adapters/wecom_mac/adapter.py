@@ -588,6 +588,12 @@ class WeComMacAdapter(BaseIMAdapter):
                             cur = (ax.get_str(title_field, "AXValue") or "").strip()
                             if cur and (cur == target or target in cur):
                                 break
+                    # Anchor switched chat at bottom (latest messages) so we never land on stale scrolled-up history
+                    panes_after = self._locate_panes()
+                    sb_after = panes_after.get("msg_scrollbar")
+                    if sb_after:
+                        ax.set_float(sb_after, "AXValue", 1.0)
+                        time.sleep(0.05)
                     return True
 
             sf = panes.get("search_field")
@@ -667,11 +673,17 @@ class WeComMacAdapter(BaseIMAdapter):
             msg_vp_y = self._table_viewport_y(table, panes.get("window"))
 
             rows = ax.get_rows(table)
-            sliced = rows[-limit:] if limit > 0 else rows
-            start_idx = max(0, len(rows) - len(sliced))
+            # Enforce strict chronological top-to-bottom ordering by Y coordinate (guards AppKit row order)
+            indexed_rows = []
+            for orig_idx, r in enumerate(rows):
+                rpt = ax.get_point(r)
+                y_key = rpt[1] if rpt else float(orig_idx * 1000)
+                indexed_rows.append((y_key, orig_idx, r))
+            indexed_rows.sort(key=lambda item: (item[0], item[1]))
+            sliced_entries = indexed_rows[-limit:] if limit > 0 else indexed_rows
             messages: List[ChatMessage] = []
 
-            for offset, row in enumerate(sliced):
+            for _y, orig_idx, row in sliced_entries:
                 cells = ax.get_children(row)
                 if not cells:
                     continue
@@ -886,7 +898,7 @@ class WeComMacAdapter(BaseIMAdapter):
 
                 messages.append(
                     ChatMessage(
-                        index=start_idx + offset,
+                        index=orig_idx,
                         msg_type=msg_type,
                         content=content,
                         sender=sender,
@@ -903,12 +915,16 @@ class WeComMacAdapter(BaseIMAdapter):
         with self._ui_lock:
             panes = self._locate_panes()
             sb = panes.get("msg_scrollbar")
+            table = panes.get("msg_table")
             if not sb:
                 raise IMAdapterError("找不到訊息區捲軸 AXScrollBar。", code="UI_STRUCTURE_CHANGED")
             for _ in range(max(1, pages)):
                 ax.set_float(sb, "AXValue", 0.0)
-                time.sleep(0.55)
-            return self.get_messages(limit=limit)
+                time.sleep(0.5)
+            # Always include all loaded rows up to the newest message so newer messages are never truncated
+            total_now = len(ax.get_rows(table)) if table else limit
+            effective_limit = max(limit, total_now) if limit > 0 else 0
+            return self.get_messages(limit=effective_limit)
 
     def scroll_messages_bottom(self) -> bool:
         with self._ui_lock:
@@ -1257,19 +1273,21 @@ class WeComMacAdapter(BaseIMAdapter):
                 if rem > 0 and sb is not None:
                     vp_h = max(200.0, sa_bot - sa_top)
                     tbl_h = float(table_size[1]) if (table_size and table_size[1] > vp_h) else vp_h
-                    step = max(0.06, min(0.25, (vp_h * 0.65) / max(1.0, tbl_h - vp_h)))
+                    # CRITICAL: never scroll to 0.0 (which triggers WeCom top pagination & shifts row indices!)
+                    min_frac = 0.05
+                    step = max(0.08, min(0.25, (vp_h * 0.68) / max(1.0, tbl_h - vp_h)))
                     fracs: List[float] = []
                     f = 1.0
-                    while f >= 0.0 and len(fracs) < 16:
+                    while f >= min_frac and len(fracs) < 12:
                         fracs.append(round(f, 3))
-                        if f == 0.0:
+                        if f <= min_frac:
                             break
-                        f = max(0.0, f - step)
+                        f = max(min_frac, f - step)
                     for frac in fracs:
                         if rem <= 0:
                             break
                         ax.set_float(sb, "AXValue", frac)
-                        time.sleep(0.07)
+                        time.sleep(0.06)
                         rem = _scan_visible()
             finally:
                 if sb is not None and orig_scroll is not None:
