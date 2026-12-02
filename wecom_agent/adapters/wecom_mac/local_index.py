@@ -27,13 +27,131 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 SQLITE_MAGIC = b"SQLite format 3\x00"
 DEFAULT_WECOM_DOCS_ROOT = Path.home() / "Library" / "Containers" / "com.tencent.WeWorkMac" / "Data" / "Documents"
+
+MEDIA_TYPE_EXTENSIONS: Dict[str, Tuple[str, ...]] = {
+    "video": (".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm"),
+    "image": (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".heic", ".tiff"),
+    "audio": (".mp3", ".m4a", ".wav", ".aac", ".ogg", ".flac", ".amr", ".silk"),
+    "file": (".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".zip", ".rar", ".7z", ".tar", ".gz", ".txt", ".md", ".csv", ".json", ".key", ".pages", ".numbers"),
+}
+
+
+def classify_media_kind(ext: str, rel_path: str = "") -> str:
+    low_ext = (ext or "").strip().lower()
+    low_rel = (rel_path or "").lower()
+    for kind, exts in MEDIA_TYPE_EXTENSIONS.items():
+        if low_ext in exts:
+            return kind
+    if "/videos/" in low_rel:
+        return "video"
+    if "/images/" in low_rel:
+        return "image"
+    if "/voices/" in low_rel:
+        return "audio"
+    return "file"
+
+
+def parse_bubble_duration_seconds(text: str) -> Optional[float]:
+    """Parse WeCom video/voice bubble duration text like '[影片 01:24]', '[视频 00:15]', '[語音 12\"]' into seconds."""
+    s = (text or "").strip()
+    if not s:
+        return None
+    m_hms = re.search(r"\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b", s)
+    if m_hms:
+        g1, g2, g3 = int(m_hms.group(1)), int(m_hms.group(2)), m_hms.group(3)
+        if g3 is not None:
+            return float(g1 * 3600 + g2 * 60 + int(g3))
+        return float(g1 * 60 + g2)
+    m_sec = re.search(r"(\d+(?:\.\d+)?)\s*(?:秒|s\b|\"|″)", s, re.IGNORECASE)
+    if m_sec:
+        return float(m_sec.group(1))
+    return None
+
+
+def mp4_duration_seconds(path: Path) -> Optional[float]:
+    """Parse MP4/MOV container `moov -> mvhd` duration in pure Python (<1ms, zero external deps)."""
+    try:
+        total_size = path.stat().st_size
+    except OSError:
+        return None
+    if total_size < 16:
+        return None
+
+    def _scan(fh: Any, start: int, end: int, depth: int = 0) -> Optional[float]:
+        if depth > 4:
+            return None
+        pos = start
+        steps = 0
+        while pos + 8 <= end and steps < 512:
+            steps += 1
+            fh.seek(pos)
+            hdr = fh.read(8)
+            if len(hdr) < 8:
+                break
+            box_size, box_type = struct.unpack(">I4s", hdr)
+            hdr_len = 8
+            if box_size == 1:
+                ext = fh.read(8)
+                if len(ext) < 8:
+                    break
+                box_size = struct.unpack(">Q", ext)[0]
+                hdr_len = 16
+            elif box_size == 0:
+                box_size = end - pos
+            if box_size < hdr_len or pos + box_size > end:
+                break
+            if box_type == b"moov":
+                res = _scan(fh, pos + hdr_len, pos + box_size, depth + 1)
+                if res is not None:
+                    return res
+            elif box_type == b"mvhd":
+                body = fh.read(32)
+                if len(body) >= 20:
+                    ver = body[0]
+                    if ver == 0:
+                        ts, dur = struct.unpack(">II", body[12:20])
+                        return round(dur / ts, 3) if ts > 0 else None
+                    if ver == 1 and len(body) >= 32:
+                        ts, dur = struct.unpack(">IQ", body[20:32])
+                        return round(dur / ts, 3) if ts > 0 else None
+            pos += box_size
+        return None
+
+    try:
+        with path.open("rb") as fh:
+            return _scan(fh, 0, total_size)
+    except OSError:
+        return None
+
+
+def has_valid_media_magic(path: Path, kind: str) -> bool:
+    """Quick header sniff to ensure a cached video/image file is plaintext and non-truncated."""
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(16)
+    except OSError:
+        return False
+    if len(head) < 8:
+        return False
+    if kind == "video":
+        return (len(head) >= 12 and head[4:8] == b"ftyp") or head.startswith(b"\x1a\x45\xdf\xa3") or head.startswith(b"RIFF")
+    if kind == "image":
+        return (
+            head.startswith(b"\x89PNG\r\n\x1a\n")
+            or head.startswith(b"\xff\xd8\xff")
+            or head.startswith((b"GIF87a", b"GIF89a"))
+            or (head.startswith(b"RIFF") and len(head) >= 12 and head[8:12] == b"WEBP")
+            or (len(head) >= 12 and head[4:8] == b"ftyp")
+        )
+    return True
 
 _LIBC_CLONEFILE = None
 if sys.platform == "darwin":
@@ -220,96 +338,321 @@ class WeComPlaintextIndex:
                 pass
         return best
 
-    # --- 1. Plaintext `local_storage_index.db` (Cached Media & Files) ---
+    # --- 1. Plaintext `local_storage_index.db` + `Caches/` (Cached Media & Files) ---
+
+    def _scan_recent_cache_dir(
+        self,
+        subdir: str,
+        *,
+        since_ts: float = 0.0,
+        limit: int = 30,
+    ) -> List[Path]:
+        """Fast mtime-bounded scan of the latest 2 YYYY-MM subfolders under `Profiles/<prof>/Caches/<subdir>`."""
+        prof = self.discover_active_profile()
+        if not prof:
+            return []
+        base = self.documents_root / "Profiles" / prof / "Caches" / subdir
+        if not base.is_dir():
+            return []
+        try:
+            month_dirs = sorted(
+                (p for p in base.iterdir() if p.is_dir()),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )[:2]
+        except OSError:
+            return []
+        found: List[Tuple[float, Path]] = []
+        for mdir in month_dirs:
+            try:
+                for entry in mdir.iterdir():
+                    if entry.is_file():
+                        mt = entry.stat().st_mtime
+                        if mt >= since_ts:
+                            found.append((mt, entry))
+                    elif entry.is_dir():
+                        try:
+                            for leaf in entry.iterdir():
+                                if leaf.is_file():
+                                    mt = leaf.stat().st_mtime
+                                    if mt >= since_ts:
+                                        found.append((mt, leaf))
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+        found.sort(key=lambda x: -x[0])
+        return [p for _, p in found[: max(1, limit)]]
 
     def find_cached_media(
         self,
         *,
+        media_types: Optional[Sequence[str]] = None,
         filename: Optional[str] = None,
         ext: Optional[str] = None,
         min_size: int = 0,
         max_size: Optional[int] = None,
+        since_ts: Optional[float] = None,
+        include_duration: bool = False,
         only_existing: bool = True,
         limit: int = 30,
     ) -> List[Dict[str, Any]]:
-        """Query WeCom's plaintext `local_storage_index.db` (`MD5Record`) for cached local files/media."""
+        """Query WeCom's plaintext `local_storage_index.db` (+ recent `Caches/` folders) for cached local media/files."""
+        norm_types = {str(t).strip().lower() for t in (media_types or []) if str(t).strip()} or None
+        allowed_exts: Optional[Tuple[str, ...]] = None
+        if norm_types:
+            exts_acc: List[str] = []
+            for t in norm_types:
+                exts_acc.extend(MEDIA_TYPE_EXTENSIONS.get(t, ()))
+            allowed_exts = tuple(dict.fromkeys(exts_acc))
+
         db_path = self.storage_index_path
-        if not is_plaintext_sqlite(db_path):
-            return []
-
-        clauses: List[str] = []
-        params: List[Any] = []
-        if filename:
-            clean_name = filename.strip()
-            if clean_name:
-                clauses.append("rel_path LIKE ?")
-                params.append(f"%{clean_name}%")
-        if ext:
-            clean_ext = ext.strip().lower()
-            if clean_ext and not clean_ext.startswith("."):
-                clean_ext = "." + clean_ext
-            if clean_ext:
-                clauses.append("LOWER(rel_path) LIKE ?")
-                params.append(f"%{clean_ext}")
-        if min_size > 0:
-            clauses.append("size >= ?")
-            params.append(int(min_size))
-        if max_size is not None and max_size >= 0:
-            clauses.append("size <= ?")
-            params.append(int(max_size))
-
-        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        # Fetch extra rows when filtering by on-disk existence
-        fetch_lim = max(1, min(500, int(limit) * (3 if only_existing else 1)))
-        sql = f"SELECT md5, rel_path, size FROM MD5Record {where_sql} ORDER BY rowid DESC LIMIT ?"
-        params.append(fetch_lim)
-
-        results: List[Dict[str, Any]] = []
-        try:
-            with open_readonly_sqlite(db_path) as conn:
-                rows = conn.execute(sql, params).fetchall()
-        except Exception:
-            return []
-
         root_resolved = self.documents_root.resolve()
-        for r in rows:
-            rel_path = str(r["rel_path"] or "").lstrip("/")
-            if not rel_path:
-                continue
-            abs_path = (self.documents_root / rel_path).resolve()
-            # Path traversal containment guard
+        seen_paths: set[str] = set()
+        results: List[Dict[str, Any]] = []
+
+        def _append_candidate(abs_path: Path, rel_path: str, md5_val: str, db_size: int = 0) -> None:
+            key = str(abs_path)
+            if key in seen_paths:
+                return
             try:
                 abs_path.relative_to(root_resolved)
             except ValueError:
-                continue
+                return
             exists = abs_path.is_file()
             if only_existing and not exists:
-                continue
+                return
+            ext_low = abs_path.suffix.lower()
+            if ext:
+                want_ext = ext.strip().lower()
+                if want_ext and not want_ext.startswith("."):
+                    want_ext = "." + want_ext
+                if ext_low != want_ext:
+                    return
+            if filename and filename.strip().lower() not in abs_path.name.lower() and filename.strip().lower() not in rel_path.lower():
+                return
+            kind = classify_media_kind(ext_low, rel_path)
+            if norm_types and kind not in norm_types:
+                return
+
+            mtime_ts = 0.0
             mtime_iso = ""
-            actual_size = int(r["size"] or 0)
+            actual_size = int(db_size or 0)
             if exists:
                 try:
                     st = abs_path.stat()
                     actual_size = st.st_size
-                    mtime_iso = _format_epoch(int(st.st_mtime))
+                    mtime_ts = float(st.st_mtime)
+                    mtime_iso = _format_epoch(int(mtime_ts))
                 except OSError:
                     if only_existing:
+                        return
+            if min_size > 0 and actual_size < int(min_size):
+                return
+            if max_size is not None and max_size >= 0 and actual_size > int(max_size):
+                return
+            if since_ts is not None and since_ts > 0 and mtime_ts < float(since_ts):
+                return
+
+            item: Dict[str, Any] = {
+                "kind": kind,
+                "md5": md5_val,
+                "filename": abs_path.name,
+                "ext": ext_low,
+                "rel_path": rel_path,
+                "path": key,
+                "size_bytes": actual_size,
+                "exists": exists,
+                "mtime": mtime_iso,
+                "mtime_ts": round(mtime_ts, 3),
+            }
+            if include_duration and exists and kind == "video" and ext_low in (".mp4", ".mov", ".m4v"):
+                dur = mp4_duration_seconds(abs_path)
+                if dur is not None:
+                    item["duration_seconds"] = dur
+            seen_paths.add(key)
+            results.append(item)
+
+        # 1. Check live `Caches/` subdirectories first when looking for recent arrivals (zero WAL lag!)
+        if since_ts is not None or (norm_types and "video" in norm_types):
+            subdirs: List[str] = []
+            if not norm_types or "video" in norm_types:
+                subdirs.append("Videos")
+            if not norm_types or "file" in norm_types:
+                subdirs.append("Files")
+            if not norm_types or "image" in norm_types:
+                subdirs.append("Images")
+            if not norm_types or "audio" in norm_types:
+                subdirs.append("Voices")
+            for sd in subdirs:
+                for cand in self._scan_recent_cache_dir(sd, since_ts=float(since_ts or 0.0), limit=max(limit * 2, 30)):
+                    try:
+                        rel = str(cand.resolve().relative_to(root_resolved))
+                    except ValueError:
                         continue
-            results.append(
-                {
-                    "md5": str(r["md5"] or ""),
-                    "filename": abs_path.name,
-                    "ext": abs_path.suffix.lower(),
-                    "rel_path": rel_path,
-                    "path": str(abs_path),
-                    "size_bytes": actual_size,
-                    "exists": exists,
-                    "mtime": mtime_iso,
-                }
+                    _append_candidate(cand.resolve(), rel, "", 0)
+
+        # 2. Query plaintext `local_storage_index.db` (`MD5Record`)
+        if is_plaintext_sqlite(db_path):
+            clauses: List[str] = []
+            params: List[Any] = []
+            if filename:
+                clean_name = filename.strip()
+                if clean_name:
+                    clauses.append("rel_path LIKE ?")
+                    params.append(f"%{clean_name}%")
+            if ext:
+                clean_ext = ext.strip().lower()
+                if clean_ext and not clean_ext.startswith("."):
+                    clean_ext = "." + clean_ext
+                if clean_ext:
+                    clauses.append("LOWER(rel_path) LIKE ?")
+                    params.append(f"%{clean_ext}")
+            elif allowed_exts:
+                ext_ors = " OR ".join("LOWER(rel_path) LIKE ?" for _ in allowed_exts)
+                clauses.append(f"({ext_ors})")
+                params.extend(f"%{e}" for e in allowed_exts)
+            if min_size > 0:
+                clauses.append("size >= ?")
+                params.append(int(min_size))
+            if max_size is not None and max_size >= 0:
+                clauses.append("size <= ?")
+                params.append(int(max_size))
+
+            where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            fetch_lim = max(1, min(600, int(limit) * (4 if (only_existing or since_ts) else 1)))
+            sql = f"SELECT md5, rel_path, size FROM MD5Record {where_sql} ORDER BY rowid DESC LIMIT ?"
+            params.append(fetch_lim)
+
+            try:
+                with open_readonly_sqlite(db_path) as conn:
+                    rows = conn.execute(sql, params).fetchall()
+            except Exception:
+                rows = []
+
+            for r in rows:
+                rel_path = str(r["rel_path"] or "").lstrip("/")
+                if not rel_path:
+                    continue
+                abs_path = (self.documents_root / rel_path).resolve()
+                _append_candidate(abs_path, rel_path, str(r["md5"] or ""), int(r["size"] or 0))
+
+        results.sort(key=lambda x: (-float(x.get("mtime_ts") or 0.0), -int(x.get("size_bytes") or 0)))
+        return results[: max(1, int(limit))]
+
+    def resolve_recent_video(
+        self,
+        *,
+        duration_seconds: Optional[float] = None,
+        duration_tolerance: float = 2.5,
+        since_ts: Optional[float] = None,
+        limit: int = 30,
+    ) -> Optional[Dict[str, Any]]:
+        """Resolve a recently cached plaintext MP4/MOV video by duration (`moov->mvhd`) and/or recency."""
+        cands = self.find_cached_media(
+            media_types=["video"],
+            since_ts=since_ts,
+            min_size=1024,
+            include_duration=True,
+            only_existing=True,
+            limit=max(10, limit),
+        )
+        matched: List[Tuple[float, float, Dict[str, Any]]] = []
+        for item in cands:
+            p = Path(item["path"])
+            if not has_valid_media_magic(p, "video"):
+                continue
+            dur = item.get("duration_seconds")
+            if duration_seconds is not None and duration_seconds > 0:
+                if dur is None:
+                    continue
+                diff = abs(float(dur) - float(duration_seconds))
+                if diff > float(duration_tolerance):
+                    continue
+                matched.append((diff, -float(item.get("mtime_ts") or 0.0), item))
+            else:
+                matched.append((0.0, -float(item.get("mtime_ts") or 0.0), item))
+        if not matched:
+            return None
+        matched.sort(key=lambda x: (round(x[0], 2), x[1]))
+        return matched[0][2]
+
+    def wait_for_cached_media(
+        self,
+        *,
+        media_types: Optional[Sequence[str]] = None,
+        filename: Optional[str] = None,
+        ext: Optional[str] = None,
+        since_ts: Optional[float] = None,
+        duration_seconds: Optional[float] = None,
+        duration_tolerance: float = 2.5,
+        min_size: int = 1,
+        wait_seconds: float = 15.0,
+        poll_interval: float = 0.5,
+        stable_seconds: float = 0.6,
+        copy_to_dir: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Wait (lock-free, zero UI) until a matching local cached media file lands and finishes writing."""
+        eff_since = float(since_ts) if since_ts is not None else (time.time() - 5.0)
+        wait_s = max(0.0, min(120.0, float(wait_seconds)))
+        poll_s = max(0.05, min(5.0, float(poll_interval)))
+        stable_s = max(0.0, min(5.0, float(stable_seconds)))
+        deadline = time.perf_counter() + wait_s
+        need_dur = duration_seconds is not None and float(duration_seconds) > 0
+
+        # Track first-seen size + timestamp for stability verification so partially written files are never returned
+        stability: Dict[str, Tuple[int, float]] = {}
+
+        while True:
+            cands = self.find_cached_media(
+                media_types=media_types,
+                filename=filename,
+                ext=ext,
+                min_size=max(1, int(min_size)),
+                since_ts=eff_since,
+                include_duration=need_dur,
+                only_existing=True,
+                limit=30,
             )
-            if len(results) >= limit:
-                break
-        return results
+            now_mono = time.perf_counter()
+            for item in cands:
+                p = Path(item["path"])
+                kind = str(item.get("kind") or "file")
+                if not has_valid_media_magic(p, kind):
+                    continue
+                if need_dur:
+                    dur = item.get("duration_seconds")
+                    if dur is None or abs(float(dur) - float(duration_seconds)) > float(duration_tolerance):
+                        continue
+                cur_sz = int(item.get("size_bytes") or 0)
+                if cur_sz < max(1, int(min_size)):
+                    continue
+                prev = stability.get(item["path"])
+                if prev is None or prev[0] != cur_sz:
+                    stability[item["path"]] = (cur_sz, now_mono)
+                    if stable_s > 0:
+                        continue
+                elif (now_mono - prev[1]) < stable_s:
+                    continue
+
+                # File is valid, matches criteria, and size has stabilized
+                result = dict(item)
+                if copy_to_dir:
+                    dest_dir = Path(copy_to_dir).expanduser().resolve()
+                    dest_dir.mkdir(parents=True, exist_ok=True)
+                    stored_name = f"cache_{uuid.uuid4().hex[:8]}_{p.name}"
+                    dest_path = dest_dir / stored_name
+                    shutil.copy2(p, dest_path)
+                    result["source_path"] = result["path"]
+                    result["path"] = str(dest_path)
+                    result["stored_name"] = stored_name
+                    result["copied"] = True
+                return {"found": True, "timed_out": False, "media": result}
+
+            rem = deadline - time.perf_counter()
+            if rem <= 0:
+                return {"found": False, "timed_out": True, "media": None}
+            time.sleep(min(poll_s, rem))
 
     def resolve_cached_file(
         self,

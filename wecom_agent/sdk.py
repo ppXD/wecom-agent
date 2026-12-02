@@ -192,6 +192,8 @@ class WeComAgent:
         out_dir: Optional[str] = None,
         expected_content: Optional[str] = None,
         restore_chat: bool = False,
+        allow_ui_fallback: bool = True,
+        since_ts: Optional[float] = None,
     ) -> Dict[str, Any]:
         return self.call(
             "message.media.extract",
@@ -201,6 +203,8 @@ class WeComAgent:
                 "out_dir": out_dir,
                 "expected_content": expected_content,
                 "restore_chat": restore_chat,
+                "allow_ui_fallback": allow_ui_fallback,
+                "since_ts": since_ts,
             },
         )
 
@@ -291,8 +295,116 @@ class WeComAgent:
             return self.call("message.draft.get", {"target": target})
         return self.call("message.draft.set", {"content": content, "target": target})
 
-    def send(self, content: str, target: Optional[str] = None, dry_run: bool = False) -> Dict[str, Any]:
-        return self.call("message.send", {"content": content, "target": target, "dry_run": dry_run})
+    def send(
+        self,
+        content: str,
+        target: Optional[str] = None,
+        dry_run: bool = False,
+        *,
+        restore_chat: bool = False,
+        wait_idle_seconds: float = 0.0,
+        idle_timeout_seconds: float = 30.0,
+    ) -> Dict[str, Any]:
+        return self.call(
+            "message.send",
+            {
+                "content": content,
+                "target": target,
+                "dry_run": dry_run,
+                "restore_chat": restore_chat,
+                "wait_idle_seconds": wait_idle_seconds,
+                "idle_timeout_seconds": idle_timeout_seconds,
+            },
+        )
+
+    def send_webhook(
+        self,
+        content: str,
+        *,
+        webhook_url: Optional[str] = None,
+        target: Optional[str] = None,
+        msg_type: str = "markdown",
+        mentioned_list: Optional[Sequence[str]] = None,
+        payload_format: str = "auto",
+        dry_run: bool = False,
+    ) -> Dict[str, Any]:
+        """Deliver a zero-UI background notification via HTTPS Webhook (WeCom robot or generic JSON)."""
+        return self.call(
+            "notify.webhook.send",
+            {
+                "content": content,
+                "webhook_url": webhook_url,
+                "target": target,
+                "msg_type": msg_type,
+                "mentioned_list": list(mentioned_list) if mentioned_list is not None else None,
+                "payload_format": payload_format,
+                "dry_run": dry_run,
+            },
+        )
+
+    def list_cached_media(
+        self,
+        *,
+        media_types: Optional[Sequence[str]] = None,
+        filename: Optional[str] = None,
+        ext: Optional[str] = None,
+        since_ts: Optional[float] = None,
+        min_size: int = 0,
+        max_size: Optional[int] = None,
+        include_duration: bool = False,
+        limit: int = 20,
+    ) -> Dict[str, Any]:
+        """Execute generic `media.cache.list` action (zero UI / zero mouse)."""
+        return self.call(
+            "media.cache.list",
+            {
+                "media_types": list(media_types) if media_types is not None else None,
+                "filename": filename,
+                "ext": ext,
+                "since_ts": since_ts,
+                "min_size": min_size,
+                "max_size": max_size,
+                "include_duration": include_duration,
+                "limit": limit,
+            },
+        )
+
+    def wait_cached_media(
+        self,
+        *,
+        media_types: Optional[Sequence[str]] = None,
+        filename: Optional[str] = None,
+        ext: Optional[str] = None,
+        since_ts: Optional[float] = None,
+        duration_seconds: Optional[float] = None,
+        duration_tolerance: float = 2.5,
+        min_size: int = 1,
+        wait_seconds: float = 15.0,
+        poll_interval: float = 0.5,
+        stable_seconds: float = 0.6,
+        copy_to_dir: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Execute generic `media.cache.wait` action (non-blocking, zero UI / zero mouse)."""
+        return self.call(
+            "media.cache.wait",
+            {
+                "media_types": list(media_types) if media_types is not None else None,
+                "filename": filename,
+                "ext": ext,
+                "since_ts": since_ts,
+                "duration_seconds": duration_seconds,
+                "duration_tolerance": duration_tolerance,
+                "min_size": min_size,
+                "wait_seconds": wait_seconds,
+                "poll_interval": poll_interval,
+                "stable_seconds": stable_seconds,
+                "copy_to_dir": copy_to_dir,
+            },
+        )
+
+    def list_indexed_conversations(self, keyword: Optional[str] = None, limit: int = 50) -> Dict[str, Any]:
+        """Execute generic `index.conversations.list` action (zero UI / zero mouse)."""
+        return self.call("index.conversations.list", {"keyword": keyword, "limit": limit})
 
     def send_at(self, content: str, at_members: Sequence[str], target: Optional[str] = None, dry_run: bool = False) -> Dict[str, Any]:
         return self.call("message.send_at", {"content": content, "at_members": list(at_members), "target": target, "dry_run": dry_run})

@@ -82,14 +82,53 @@ class WeComMacAdapter(BaseIMAdapter):
     def find_cached_media(
         self,
         *,
+        media_types: Optional[Sequence[str]] = None,
         filename: Optional[str] = None,
         ext: Optional[str] = None,
         min_size: int = 0,
         max_size: Optional[int] = None,
+        since_ts: Optional[float] = None,
+        include_duration: bool = False,
         limit: int = 30,
     ) -> List[Dict[str, Any]]:
         return self._get_local_index().find_cached_media(
-            filename=filename, ext=ext, min_size=min_size, max_size=max_size, limit=limit
+            media_types=media_types,
+            filename=filename,
+            ext=ext,
+            min_size=min_size,
+            max_size=max_size,
+            since_ts=since_ts,
+            include_duration=include_duration,
+            limit=limit,
+        )
+
+    def wait_for_cached_media(
+        self,
+        *,
+        media_types: Optional[Sequence[str]] = None,
+        filename: Optional[str] = None,
+        ext: Optional[str] = None,
+        since_ts: Optional[float] = None,
+        duration_seconds: Optional[float] = None,
+        duration_tolerance: float = 2.5,
+        min_size: int = 1,
+        wait_seconds: float = 15.0,
+        poll_interval: float = 0.5,
+        stable_seconds: float = 0.6,
+        copy_to_dir: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return self._get_local_index().wait_for_cached_media(
+            media_types=media_types,
+            filename=filename,
+            ext=ext,
+            since_ts=since_ts,
+            duration_seconds=duration_seconds,
+            duration_tolerance=duration_tolerance,
+            min_size=min_size,
+            wait_seconds=wait_seconds,
+            poll_interval=poll_interval,
+            stable_seconds=stable_seconds,
+            copy_to_dir=copy_to_dir,
         )
 
     @property
@@ -1905,26 +1944,45 @@ class WeComMacAdapter(BaseIMAdapter):
                         pass
         return {"avatars": avatars, "media": media, "ownership": ownership}
 
-    def _try_extract_from_local_index(self, expected_content: Optional[str], out_dir: str) -> Optional[Dict[str, Any]]:
-        """Zero-UI fast path: resolve cached file cards directly from plaintext `local_storage_index.db`."""
+    def _try_extract_from_local_index(
+        self,
+        expected_content: Optional[str],
+        out_dir: str,
+        *,
+        since_ts: Optional[float] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Zero-UI fast path: resolve cached file cards OR video bubbles directly from plaintext local cache."""
         if not expected_content:
-            return None
-        m = re.match(r"^\s*\[(?:檔案|文件|附件|File)\]\s+(.+?)(?:\s+\(([^()]+)\))?\s*$", str(expected_content))
-        if not m:
-            return None
-        fname = m.group(1).strip()
-        size_label = (m.group(2) or "").strip()
-        if not fname or "/" in fname or "\\" in fname:
             return None
 
         import mimetypes
         import shutil
         import uuid
         from pathlib import Path
-        from .local_index import parse_human_size_bytes
+        from .local_index import parse_bubble_duration_seconds, parse_human_size_bytes
 
-        approx_bytes = parse_human_size_bytes(size_label) if size_label else None
-        hit = self._get_local_index().resolve_cached_file(fname, approx_size_bytes=approx_bytes)
+        raw_text = str(expected_content).strip()
+        hit: Optional[Dict[str, Any]] = None
+        source_tag = "local_storage_index"
+
+        # 1. File card: "[檔案] spec.pdf (1.1M)" / "[文件] demo.mov (12.4M)"
+        m = re.match(r"^\[(?:檔案|文件|附件|File)\]\s+(.+?)(?:\s+\(([^()]+)\))?$", raw_text)
+        if m:
+            fname = m.group(1).strip()
+            size_label = (m.group(2) or "").strip()
+            if fname and "/" not in fname and "\\" not in fname:
+                approx_bytes = parse_human_size_bytes(size_label) if size_label else None
+                hit = self._get_local_index().resolve_cached_file(fname, approx_size_bytes=approx_bytes)
+        # 2. Video bubble: "[影片 01:24]" / "[视频 00:45]" -> match MP4/MOV `mvhd` duration + recency
+        elif re.search(r"\[(?:影片|视频|Video)\b", raw_text, re.IGNORECASE):
+            dur_s = parse_bubble_duration_seconds(raw_text)
+            hit = self._get_local_index().resolve_recent_video(
+                duration_seconds=dur_s,
+                duration_tolerance=2.5,
+                since_ts=since_ts,
+            )
+            source_tag = "local_video_cache"
+
         if not hit:
             return None
         src_path = Path(hit["path"])
@@ -1945,7 +2003,7 @@ class WeComMacAdapter(BaseIMAdapter):
             kind = "audio"
         mime = mimetypes.guess_type(str(dest_path))[0] or "application/octet-stream"
         size_bytes = dest_path.stat().st_size
-        return {
+        out: Dict[str, Any] = {
             "kind": kind,
             "path": str(dest_path),
             "stored_name": stored_name,
@@ -1955,21 +2013,35 @@ class WeComMacAdapter(BaseIMAdapter):
             "mime_type": mime,
             "size": size_bytes,
             "size_bytes": size_bytes,
-            "source": "local_storage_index",
+            "source": source_tag,
             "md5": hit.get("md5", ""),
         }
+        if hit.get("duration_seconds") is not None:
+            out["duration_seconds"] = hit["duration_seconds"]
+        return out
 
     def extract_message_media(
-        self, msg_index: int, out_dir: str, expected_content: Optional[str] = None
+        self,
+        msg_index: int,
+        out_dir: str,
+        expected_content: Optional[str] = None,
+        allow_ui_fallback: bool = True,
+        since_ts: Optional[float] = None,
     ) -> Dict[str, Any]:
-        """Extract cached files via plaintext `local_storage_index.db` when possible, falling back to native WeCom Copy + visual snapshot."""
+        """Extract cached files/videos via plaintext local cache first (zero mouse/UI), with optional native Copy + snapshot fallback."""
         import mimetypes
         import uuid
         from pathlib import Path
 
-        idx_hit = self._try_extract_from_local_index(expected_content, out_dir)
+        idx_hit = self._try_extract_from_local_index(expected_content, out_dir, since_ts=since_ts)
         if idx_hit is not None:
             return idx_hit
+        if not allow_ui_fallback:
+            raise IMAdapterError(
+                "本地明文快取未命中符合條件的媒體檔案，且已設定 allow_ui_fallback=false（不操作鼠標與視窗）。",
+                code="CACHE_MISS_NO_UI",
+                remediation="確認企業微信已開啟自動下載，或改用 media.cache.wait 等待落盤，或傳入 allow_ui_fallback=true。",
+            )
 
         with self._fg_lock():
             msg_index = self._resolve_verified_msg_index(msg_index, expected_content)

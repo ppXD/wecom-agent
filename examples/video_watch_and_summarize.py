@@ -121,20 +121,84 @@ def is_video_preview(preview: str) -> bool:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Watch a WeCom group for video messages, summarize, and forward summary text.")
     ap.add_argument("--source-chat", required=True, help="Exact name of Group A to monitor")
-    ap.add_argument("--target-chat", required=True, help="Exact name of Group B to receive summary text")
+    ap.add_argument("--target-chat", default=None, help="Exact name of Group B / 文件传输助手 to receive summary text")
+    ap.add_argument("--webhook-url", default=None, help="Zero-UI HTTPS webhook URL (WeCom group robot or generic JSON)")
+    ap.add_argument("--webhook-target", default=None, help="Named webhook alias from ~/.wecom-agent/policy.json (e.g. 'self')")
+    ap.add_argument("--background", action="store_true", help="Strict zero-mouse mode: use media.cache.wait instead of UI Copy")
+    ap.add_argument("--wait-idle", type=float, default=0.0, help="Wait until user HID idle >= N seconds before UI message.send")
     ap.add_argument("--daemon-url", default="http://127.0.0.1:8765")
     ap.add_argument("--out-dir", default=str(Path.home() / ".wecom-agent" / "video_inbox"))
     ap.add_argument("--prompt", default="請用繁體中文簡明條列總結這段影片的核心重點、結論與待辦事項（3-5 點）。")
-    ap.add_argument("--dry-run", action="store_true", help="Do not actually send to target chat")
+    ap.add_argument("--dry-run", action="store_true", help="Do not actually send to target chat / webhook")
     ap.add_argument("--once", action="store_true", help="Scan current videos once and exit")
     args = ap.parse_args()
+
+    if not args.target_chat and not args.webhook_url and not args.webhook_target:
+        ap.error("Provide --target-chat, --webhook-url, or --webhook-target")
 
     token = read_daemon_token()
     seen: Set[str] = set()
 
+    def deliver_summary(summary: str) -> None:
+        if args.webhook_url or args.webhook_target:
+            sent = call_daemon(
+                args.daemon_url,
+                "notify.webhook.send",
+                {
+                    "content": summary,
+                    "webhook_url": args.webhook_url,
+                    "target": args.webhook_target,
+                    "msg_type": "markdown",
+                    "dry_run": args.dry_run,
+                },
+                token,
+            )
+            print(f"[WEBHOOK] ok={sent.get('ok')} dry_run={args.dry_run}")
+        else:
+            sent = call_daemon(
+                args.daemon_url,
+                "message.send",
+                {
+                    "target": args.target_chat,
+                    "content": summary,
+                    "dry_run": args.dry_run,
+                    "restore_chat": True,
+                    "wait_idle_seconds": args.wait_idle,
+                },
+                token,
+            )
+            print(f"[SEND] ok={sent.get('ok')} dry_run={args.dry_run} -> {args.target_chat!r}")
+
     # Seed cursor & existing videos so we only summarize NEW arrivals (unless --once)
     init_ev = call_daemon(args.daemon_url, "event.poll", {"since_seq": 0, "limit": 1}, token)
     cursor = int((init_ev.get("data") or {}).get("current_seq", 0))
+
+    def process_background_video(event_ts: float, sender: str = "") -> None:
+        """Pure zero-mouse / zero-focus path composing `media.cache.wait` -> summarize -> deliver."""
+        waited = call_daemon(
+            args.daemon_url,
+            "media.cache.wait",
+            {
+                "media_types": ["video"],
+                "since_ts": max(0.0, event_ts - 10.0),
+                "wait_seconds": 25.0,
+                "stable_seconds": 0.8,
+                "copy_to_dir": args.out_dir,
+            },
+            token,
+        )
+        wdata = waited.get("data") or {}
+        if not waited.get("ok") or not wdata.get("found"):
+            print(f"[WARN] background cache wait timed out (enable WeCom auto-download for silent capture)", file=sys.stderr)
+            return
+        media = wdata.get("media") or {}
+        vpath = Path(str(media.get("path") or ""))
+        dedup_key = f"cache:{media.get('source_path') or vpath}:{media.get('size_bytes', 0)}"
+        if not vpath.is_file() or dedup_key in seen:
+            return
+        seen.add(dedup_key)
+        summary = summarize_video(vpath, sender, args.source_chat, args.prompt)
+        deliver_summary(summary)
 
     def process_source_videos(seed_only: bool = False) -> None:
         res = call_daemon(
@@ -163,6 +227,7 @@ def main() -> int:
                     "out_dir": args.out_dir,
                     "expected_content": m.get("content") or None,
                     "restore_chat": True,
+                    "allow_ui_fallback": not args.background,
                 },
                 token,
             )
@@ -174,20 +239,22 @@ def main() -> int:
             if not vpath.is_file():
                 continue
             summary = summarize_video(vpath, str(m.get("sender") or ""), args.source_chat, args.prompt)
-            sent = call_daemon(
-                args.daemon_url,
-                "message.send",
-                {"target": args.target_chat, "content": summary, "dry_run": args.dry_run},
-                token,
-            )
-            print(f"[SEND] ok={sent.get('ok')} dry_run={args.dry_run} -> {args.target_chat!r}")
+            deliver_summary(summary)
 
     if args.once:
-        process_source_videos(seed_only=False)
+        if args.background:
+            process_background_video(time.time() - 3600.0)
+        else:
+            process_source_videos(seed_only=False)
         return 0
 
-    print(f"Watching {args.source_chat!r} -> summaries to {args.target_chat!r} (dry_run={args.dry_run}, cursor={cursor})")
-    process_source_videos(seed_only=True)
+    dest_desc = args.webhook_target or args.webhook_url or args.target_chat
+    print(
+        f"Watching {args.source_chat!r} -> {dest_desc!r} "
+        f"(background={args.background}, dry_run={args.dry_run}, cursor={cursor})"
+    )
+    if not args.background:
+        process_source_videos(seed_only=True)
 
     while True:
         try:
@@ -207,19 +274,27 @@ def main() -> int:
             cursor = int(data.get("next_seq", cursor))
             events = data.get("events") or []
             should_scan = False
+            ev_ts = time.time()
+            ev_sender = ""
             for ev in events:
                 if ev.get("type") == "session.updated":
                     prev = str((ev.get("session") or {}).get("preview") or "")
                     if is_video_preview(prev):
                         should_scan = True
+                        ev_ts = float(ev.get("timestamp") or time.time())
                 else:
                     msg = ev.get("message") or {}
                     mt = str(msg.get("msg_type") or "")
                     ft = str((msg.get("card") or {}).get("file_type") or "")
                     if mt == "video" or (mt == "file" and ft == "video"):
                         should_scan = True
+                        ev_ts = float(ev.get("timestamp") or time.time())
+                        ev_sender = str(msg.get("sender") or "")
             if should_scan:
-                process_source_videos(seed_only=False)
+                if args.background:
+                    process_background_video(ev_ts, sender=ev_sender)
+                else:
+                    process_source_videos(seed_only=False)
         except KeyboardInterrupt:
             return 0
         except Exception as exc:

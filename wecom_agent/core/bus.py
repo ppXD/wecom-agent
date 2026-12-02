@@ -7,6 +7,9 @@ import json
 import queue
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
 from collections import deque
 from dataclasses import asdict
@@ -240,15 +243,20 @@ class CommandBus:
         t0 = time.perf_counter()
 
         try:
-            # Fast lock-free CQRS read path for pure Shadow SQLite queries (never blocks behind AX!)
+            # Lock-free actions (pure Shadow SQLite, unencrypted local cache/index, non-blocking waits, webhooks)
+            # execute OUTSIDE `_exec_lock` so they NEVER block or starve concurrent HTTP / MCP / Web requests!
+            is_lockfree_builtin = action_id in (
+                "media.cache.list",
+                "media.cache.wait",
+                "index.conversations.list",
+                "notify.webhook.send",
+            )
             is_pure_shadow_read = self._can_serve_shadow_lockfree(action_id, raw_params)
 
-            if self.syncer is not None and not is_pure_shadow_read:
+            if self.syncer is not None and not is_pure_shadow_read and not is_lockfree_builtin:
                 self.syncer.note_foreground_activity()
 
-            # Long-waiting `message.wait_reply` and `event.poll` run OUTSIDE `_exec_lock` so they NEVER
-            # starve concurrent HTTP / MCP / Web requests while waiting for events.
-            if is_pure_shadow_read:
+            if is_pure_shadow_read or is_lockfree_builtin:
                 checked = self.policy.check(action_id, raw_params)
                 data, summary = self._dispatch(action_id, checked)
             elif action_id == "message.wait_reply":
@@ -258,6 +266,24 @@ class CommandBus:
                 checked = self.policy.check(action_id, raw_params)
                 data, summary = self._handle_event_poll_nonblocking(checked)
             else:
+                # Optional pre-send idle wait runs OUTSIDE `_exec_lock` so other requests aren't stalled
+                if (
+                    action_id == "message.send"
+                    and not raw_params.get("dry_run", False)
+                    and float(raw_params.get("wait_idle_seconds", 0) or 0) > 0
+                ):
+                    need_idle = float(raw_params.get("wait_idle_seconds", 0) or 0)
+                    idle_timeout = max(1.0, min(120.0, float(raw_params.get("idle_timeout_seconds", 30.0) or 30.0)))
+                    deadline = time.perf_counter() + idle_timeout
+                    while time.perf_counter() < deadline:
+                        try:
+                            cur_idle = float(self.adapter.user_idle_seconds())
+                        except Exception:
+                            break
+                        if cur_idle >= need_idle:
+                            break
+                        time.sleep(min(0.25, max(0.02, deadline - time.perf_counter())))
+
                 has_fg_hooks = hasattr(self.adapter, "begin_foreground_wait") and hasattr(self.adapter, "end_foreground_wait")
                 if has_fg_hooks:
                     self.adapter.begin_foreground_wait()  # type: ignore[attr-defined]
@@ -932,6 +958,22 @@ class CommandBus:
         def h_media_extract(p: Dict[str, Any]) -> tuple[Any, str]:
             target = p.get("target") or None
             restore_chat = bool(p.get("restore_chat", False))
+            allow_ui_fallback = bool(p.get("allow_ui_fallback", True))
+            since_ts = float(p["since_ts"]) if p.get("since_ts") is not None else None
+            idx = int(p["msg_index"])
+            out_dir = str(p.get("out_dir") or (Path.home() / ".wecom-agent" / "extracted_media"))
+            expected = str(p["expected_content"]) if p.get("expected_content") else None
+
+            # Strict silent disk fast path: avoid even switching chats when expected_content resolves on disk
+            if expected and hasattr(self.adapter, "_try_extract_from_local_index"):
+                try:
+                    fast = self.adapter._try_extract_from_local_index(expected, out_dir, since_ts=since_ts)  # type: ignore[attr-defined]
+                    if fast is not None:
+                        result = {"chat": target or "", "msg_index": idx, **fast}
+                        return result, f"extracted {fast.get('kind', 'media')} (cache) -> {fast.get('filename') or fast.get('path', '')}"
+                except Exception:
+                    pass
+
             original_chat = ""
             if restore_chat:
                 try:
@@ -939,12 +981,16 @@ class CommandBus:
                 except Exception:
                     original_chat = ""
             try:
-                cur_chat = self._ensure_target(target)
-                idx = int(p["msg_index"])
-                out_dir = str(p.get("out_dir") or (Path.home() / ".wecom-agent" / "extracted_media"))
+                cur_chat = target or ""
+                if allow_ui_fallback or not expected:
+                    cur_chat = self._ensure_target(target)
                 kwargs: Dict[str, Any] = {"msg_index": idx, "out_dir": out_dir}
-                if p.get("expected_content") and _supports_kwarg(self.adapter.extract_message_media, "expected_content"):
-                    kwargs["expected_content"] = str(p["expected_content"])
+                if expected and _supports_kwarg(self.adapter.extract_message_media, "expected_content"):
+                    kwargs["expected_content"] = expected
+                if _supports_kwarg(self.adapter.extract_message_media, "allow_ui_fallback"):
+                    kwargs["allow_ui_fallback"] = allow_ui_fallback
+                if since_ts is not None and _supports_kwarg(self.adapter.extract_message_media, "since_ts"):
+                    kwargs["since_ts"] = since_ts
                 info = self.adapter.extract_message_media(**kwargs)
                 result = {"chat": cur_chat, "msg_index": idx, **info}
                 return result, f"extracted {info.get('kind', 'media')} -> {info.get('filename') or info.get('path', '')}"
@@ -1074,12 +1120,26 @@ class CommandBus:
             if not content:
                 raise IMAdapterError("content is required", code="INVALID_PARAMS")
             dry_run = bool(p.get("dry_run", False))
+            restore_chat = bool(p.get("restore_chat", False))
             target = p.get("target") or None
-            actual = self._prepare_write_target("message.send", target, dry_run=dry_run)
-            res = self.adapter.send_message(content=content, target=actual, dry_run=dry_run)
-            if not res.dry_run:
-                self._wake_shadow(res.target)
-            return asdict(res), f"{'DRY_RUN' if res.dry_run else 'SENT'} -> {res.target!r}"
+            original_chat = ""
+            if restore_chat and target:
+                try:
+                    original_chat = self.adapter.get_current_chat()
+                except Exception:
+                    original_chat = ""
+            try:
+                actual = self._prepare_write_target("message.send", target, dry_run=dry_run)
+                res = self.adapter.send_message(content=content, target=actual, dry_run=dry_run)
+                if not res.dry_run:
+                    self._wake_shadow(res.target)
+                return asdict(res), f"{'DRY_RUN' if res.dry_run else 'SENT'} -> {res.target!r}"
+            finally:
+                if restore_chat and original_chat and original_chat != target:
+                    try:
+                        self.adapter.switch_chat(original_chat, exact=True)
+                    except Exception:
+                        pass
 
         def h_send_at(p: Dict[str, Any]) -> tuple[Any, str]:
             content = str(p.get("content", ""))
@@ -1303,11 +1363,191 @@ class CommandBus:
                 payload["indexed_conversations"] = indexed_convs
             return payload, f"{len(hits)} hits for {q!r}"
 
+        def h_media_cache_list(p: Dict[str, Any]) -> tuple[Any, str]:
+            media_types = [str(x).strip().lower() for x in (p.get("media_types") or []) if str(x).strip()] or None
+            filename = str(p.get("filename") or "").strip() or None
+            ext = str(p.get("ext") or "").strip() or None
+            since_ts = float(p["since_ts"]) if p.get("since_ts") is not None else None
+            min_size = max(0, int(p.get("min_size", 0) or 0))
+            max_size = int(p["max_size"]) if p.get("max_size") is not None else None
+            include_duration = bool(p.get("include_duration", False))
+            limit = max(1, min(200, int(p.get("limit", 20) or 20)))
+            items = list(
+                self.adapter.find_cached_media(
+                    media_types=media_types,
+                    filename=filename,
+                    ext=ext,
+                    min_size=min_size,
+                    max_size=max_size,
+                    since_ts=since_ts,
+                    include_duration=include_duration,
+                    limit=limit,
+                )
+                or []
+            )
+            return {
+                "count": len(items),
+                "media": items,
+                "source": "plaintext_cache",
+            }, f"{len(items)} cached media items"
+
+        def h_media_cache_wait(p: Dict[str, Any]) -> tuple[Any, str]:
+            media_types = [str(x).strip().lower() for x in (p.get("media_types") or []) if str(x).strip()] or None
+            filename = str(p.get("filename") or "").strip() or None
+            ext = str(p.get("ext") or "").strip() or None
+            since_ts = float(p["since_ts"]) if p.get("since_ts") is not None else None
+            duration_s = float(p["duration_seconds"]) if p.get("duration_seconds") is not None else None
+            dur_tol = float(p.get("duration_tolerance", 2.5) or 2.5)
+            min_size = max(1, int(p.get("min_size", 1) or 1))
+            wait_s = max(0.0, min(120.0, float(p.get("wait_seconds", 15.0) or 0.0)))
+            poll_s = max(0.05, min(5.0, float(p.get("poll_interval", 0.5) or 0.5)))
+            stable_s = max(0.0, min(5.0, float(p.get("stable_seconds", 0.6) or 0.0)))
+            copy_to_dir = str(p.get("copy_to_dir") or "").strip() or None
+            res = self.adapter.wait_for_cached_media(
+                media_types=media_types,
+                filename=filename,
+                ext=ext,
+                since_ts=since_ts,
+                duration_seconds=duration_s,
+                duration_tolerance=dur_tol,
+                min_size=min_size,
+                wait_seconds=wait_s,
+                poll_interval=poll_s,
+                stable_seconds=stable_s,
+                copy_to_dir=copy_to_dir,
+            )
+            found = bool(res.get("found"))
+            media = res.get("media") if isinstance(res, dict) else None
+            fname = (media or {}).get("filename", "") if isinstance(media, dict) else ""
+            return {
+                "found": found,
+                "timed_out": bool(res.get("timed_out", not found)),
+                "media": media,
+                "source": "plaintext_cache",
+            }, (f"matched cached {fname}" if found else f"timeout after {wait_s}s")
+
+        def h_index_conversations(p: Dict[str, Any]) -> tuple[Any, str]:
+            keyword = str(p.get("keyword") or "").strip() or None
+            limit = max(1, min(500, int(p.get("limit", 50) or 50)))
+            items = list(self.adapter.search_plaintext_conversations(keyword=keyword, limit=limit) or [])
+            return {
+                "keyword": keyword or "",
+                "count": len(items),
+                "conversations": items,
+                "source": "plaintext_index",
+            }, f"{len(items)} indexed conversations"
+
+        def h_notify_webhook(p: Dict[str, Any]) -> tuple[Any, str]:
+            content = str(p.get("content") or "")
+            if not content:
+                raise IMAdapterError("content is required", code="INVALID_PARAMS")
+            dry_run = bool(p.get("dry_run", False))
+            alias = str(p.get("target") or "").strip()
+            raw_url = str(p.get("webhook_url") or "").strip()
+            if not raw_url:
+                wh_map = self.policy.config.webhooks or {}
+                if alias and alias in wh_map:
+                    raw_url = wh_map[alias]
+                elif not alias:
+                    raw_url = wh_map.get("self") or wh_map.get("default") or ""
+            if not raw_url:
+                raise IMAdapterError(
+                    "未提供 webhook_url，且未在 policy.json['webhooks'] 或環境變數 WECOM_AGENT_WEBHOOK_URL 找到對應別名。",
+                    code="INVALID_PARAMS",
+                    remediation="傳入 webhook_url，或在 ~/.wecom-agent/policy.json 設定 webhooks['self']，或設定 WECOM_AGENT_WEBHOOK_URL。",
+                )
+
+            parsed = urllib.parse.urlparse(raw_url)
+            host = (parsed.hostname or "").lower()
+            is_local = host in ("127.0.0.1", "localhost", "::1")
+            if parsed.scheme not in ("https", "http") or (parsed.scheme == "http" and not is_local):
+                raise IMAdapterError(
+                    f"Webhook URL 僅允許 https://（本機測試可允許 http://127.0.0.1 / localhost），收到：{parsed.scheme}://{host}",
+                    code="INVALID_PARAMS",
+                )
+            allowed_hosts = self.policy.config.allowed_webhook_hosts
+            if allowed_hosts is not None and host not in allowed_hosts:
+                raise IMAdapterError(
+                    f"Webhook host '{host}' is not in allowed_webhook_hosts whitelist.",
+                    code="POLICY_BLOCKED",
+                )
+
+            msg_type = str(p.get("msg_type", "markdown")).lower()
+            if msg_type not in ("markdown", "text"):
+                msg_type = "markdown"
+            fmt = str(p.get("payload_format", "auto")).lower()
+            mentioned = [str(m).strip() for m in (p.get("mentioned_list") or []) if str(m).strip()]
+
+            use_wecom_fmt = fmt == "wecom" or (fmt == "auto" and ("qyapi.weixin.qq.com" in host or "/webhook/send" in parsed.path))
+            if use_wecom_fmt:
+                if msg_type == "text":
+                    body_obj: Dict[str, Any] = {"msgtype": "text", "text": {"content": content}}
+                    if mentioned:
+                        body_obj["text"]["mentioned_list"] = mentioned
+                else:
+                    body_obj = {"msgtype": "markdown", "markdown": {"content": content}}
+            else:
+                body_obj = {"msg_type": msg_type, "content": content}
+                if mentioned:
+                    body_obj["mentioned_list"] = mentioned
+
+            masked_endpoint = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+            if dry_run:
+                return {
+                    "ok": True,
+                    "dry_run": True,
+                    "endpoint": masked_endpoint,
+                    "target": alias or masked_endpoint,
+                    "msg_type": msg_type,
+                    "payload_format": "wecom" if use_wecom_fmt else "raw",
+                    "content": content,
+                }, f"DRY_RUN webhook -> {masked_endpoint}"
+
+            req = urllib.request.Request(
+                raw_url,
+                data=json.dumps(body_obj, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json; charset=utf-8"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=15.0) as resp:
+                    status_code = int(getattr(resp, "status", 200))
+                    resp_raw = resp.read().decode("utf-8", errors="replace")
+            except urllib.error.HTTPError as http_err:
+                err_body = http_err.read().decode("utf-8", errors="replace")[:300]
+                raise IMAdapterError(f"Webhook HTTP {http_err.code}: {err_body}", code="WEBHOOK_ERROR") from http_err
+            except Exception as exc:
+                raise IMAdapterError(f"Webhook 請求失敗：{exc}", code="WEBHOOK_ERROR") from exc
+
+            resp_json: Any = None
+            try:
+                resp_json = json.loads(resp_raw)
+            except Exception:
+                resp_json = resp_raw[:300]
+            if isinstance(resp_json, dict) and "errcode" in resp_json and int(resp_json.get("errcode", 0)) != 0:
+                raise IMAdapterError(
+                    f"WeCom Webhook 回傳錯誤 errcode={resp_json.get('errcode')}: {resp_json.get('errmsg', '')}",
+                    code="WEBHOOK_ERROR",
+                )
+            return {
+                "ok": True,
+                "dry_run": False,
+                "status_code": status_code,
+                "endpoint": masked_endpoint,
+                "target": alias or masked_endpoint,
+                "msg_type": msg_type,
+                "response": resp_json,
+            }, f"WEBHOOK {status_code} -> {masked_endpoint}"
+
         self._handlers.update(
             {
                 "shadow.status": h_shadow_status,
                 "shadow.search": h_shadow_search,
                 "event.poll": self._handle_event_poll_nonblocking,
                 "message.wait_reply": self._handle_wait_reply_nonblocking,
+                "media.cache.list": h_media_cache_list,
+                "media.cache.wait": h_media_cache_wait,
+                "index.conversations.list": h_index_conversations,
+                "notify.webhook.send": h_notify_webhook,
             }
         )

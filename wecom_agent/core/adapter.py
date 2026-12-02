@@ -345,11 +345,32 @@ class BaseIMAdapter(ABC):
     def find_cached_media(
         self,
         *,
+        media_types: Optional[Sequence[str]] = None,
         filename: Optional[str] = None,
         ext: Optional[str] = None,
         min_size: int = 0,
         max_size: Optional[int] = None,
+        since_ts: Optional[float] = None,
+        include_duration: bool = False,
         limit: int = 30,
     ) -> List[Dict[str, Any]]:
         """Query locally cached media/file metadata from unencrypted local indexes (zero UI touch)."""
         return []
+
+    def wait_for_cached_media(
+        self,
+        *,
+        media_types: Optional[Sequence[str]] = None,
+        filename: Optional[str] = None,
+        ext: Optional[str] = None,
+        since_ts: Optional[float] = None,
+        duration_seconds: Optional[float] = None,
+        duration_tolerance: float = 2.5,
+        min_size: int = 1,
+        wait_seconds: float = 15.0,
+        poll_interval: float = 0.5,
+        stable_seconds: float = 0.6,
+        copy_to_dir: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Non-blocking wait for a matching local cached media file (zero UI/mouse touch)."""
+        return {"found": False, "timed_out": True, "media": None}

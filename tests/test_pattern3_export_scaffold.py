@@ -28,7 +28,7 @@ class TestPattern3ExportAndScaffold(unittest.TestCase):
     def test_schema_integrity_and_bus_coverage(self) -> None:
         raw = json.loads(SPEC_PATH.read_text(encoding="utf-8"))
         actions = raw["actions"]
-        self.assertEqual(len(actions), 48)
+        self.assertEqual(len(actions), 52)
 
         ids = [a["id"] for a in actions]
         mcp_names = [a["mcp_name"] for a in actions]
@@ -44,37 +44,42 @@ class TestPattern3ExportAndScaffold(unittest.TestCase):
         # Every single action in schema must be recognized by CommandBus (not UNKNOWN_ACTION)
         agent = WeComAgent(adapter="mock", allow_destructive=True)
         for aid in ids:
-            probe_params = {"timeout_seconds": 0.05, "poll_interval": 0.02} if aid == "message.wait_reply" else {}
+            if aid == "message.wait_reply":
+                probe_params = {"timeout_seconds": 0.05, "poll_interval": 0.02}
+            elif aid == "media.cache.wait":
+                probe_params = {"wait_seconds": 0.02, "poll_interval": 0.02}
+            else:
+                probe_params = {}
             res = agent.call(aid, probe_params)
             if not res["ok"]:
                 self.assertNotEqual(res["error"]["code"], "UNKNOWN_ACTION", f"Bus missing dispatch for {aid}")
 
     def test_all_5_framework_exporters_structural_contracts(self) -> None:
         oa = export_tools("openai")
-        self.assertEqual(len(oa["tools"]), 48)
+        self.assertEqual(len(oa["tools"]), 52)
         self.assertEqual(oa["tools"][0]["type"], "function")
         self.assertIn("parameters", oa["tools"][0]["function"])
 
         gm = export_tools("gemini")
-        self.assertEqual(len(gm["function_declarations"]), 48)
+        self.assertEqual(len(gm["function_declarations"]), 52)
         self.assertIn("parameters", gm["function_declarations"][0])
 
         an = export_tools("anthropic")
-        self.assertEqual(len(an["tools"]), 48)
+        self.assertEqual(len(an["tools"]), 52)
         self.assertIn("input_schema", an["tools"][0])
 
         mc = export_tools("mcp")
-        self.assertEqual(len(mc["tools"]), 48)
+        self.assertEqual(len(mc["tools"]), 52)
         self.assertIn("annotations", mc["tools"][0])
 
         oapi = export_tools("openapi")
         self.assertEqual(oapi["openapi"], "3.1.0")
         self.assertIn("/v1/execute", oapi["paths"])
-        self.assertEqual(len(oapi["x-actions"]), 48)
+        self.assertEqual(len(oapi["x-actions"]), 52)
 
         # Tool-family filtering reduces exact count
         oa_read = export_tools("openai", tool_families=["read"])
-        self.assertLess(len(oa_read["tools"]), 48)
+        self.assertLess(len(oa_read["tools"]), 52)
         self.assertGreater(len(oa_read["tools"]), 5)
 
     def test_scaffolded_plugins_and_code_actually_validate_and_execute(self) -> None:

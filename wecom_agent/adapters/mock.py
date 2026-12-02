@@ -53,6 +53,11 @@ class MockAdapter(BaseIMAdapter):
         self._listen_mode = "whitelist"
         self._filter_mute = True
         self._listening = False
+        self._cached_media: List[Dict[str, object]] = []
+        self._indexed_conversations: List[Dict[str, object]] = [
+            {"conv_id": "mock_0", "conv_name": "文件传输助手", "conv_type": 0, "chunk_count": 5, "last_active_ts": 0, "last_active": "", "senders_sample": []},
+            {"conv_id": "mock_1", "conv_name": "研發測試群", "conv_type": 1, "chunk_count": 12, "last_active_ts": 0, "last_active": "", "senders_sample": ["Alice", "Bob"]},
+        ]
 
     @property
     def adapter_id(self) -> str:
@@ -164,8 +169,13 @@ class MockAdapter(BaseIMAdapter):
         return True
 
     def extract_message_media(
-        self, msg_index: int, out_dir: str, expected_content: Optional[str] = None
-    ) -> Dict[str, Any]:
+        self,
+        msg_index: int,
+        out_dir: str,
+        expected_content: Optional[str] = None,
+        allow_ui_fallback: bool = True,
+        since_ts: Optional[float] = None,
+    ) -> Dict[str, object]:
         msgs = self._messages.get(self._current, [])
         if not (0 <= msg_index < len(msgs)):
             raise IMAdapterError("Invalid msg_index", code="INVALID_PARAMS")
@@ -186,7 +196,102 @@ class MockAdapter(BaseIMAdapter):
             "filename": dest.name,
             "size_bytes": len(payload),
             "mime_type": "video/mp4" if is_vid else ("image/png" if kind == "image" else "application/octet-stream"),
+            "source": "mock_cache" if not allow_ui_fallback else "mock",
         }
+
+    def plaintext_index_stats(self) -> Dict[str, object]:
+        return {
+            "available": True,
+            "active_profile": "mock",
+            "apfs_clone_supported": False,
+            "local_storage_index": {"available": True, "records": len(self._cached_media)},
+            "ai_chunks_index": {"available": True, "chunks": len(self._indexed_conversations), "cached_conversations": len(self._indexed_conversations)},
+        }
+
+    def search_plaintext_conversations(self, keyword: Optional[str] = None, limit: int = 50) -> List[Dict[str, object]]:
+        q = (keyword or "").strip().lower()
+        items = self._indexed_conversations
+        if q:
+            items = [
+                c
+                for c in items
+                if q in str(c.get("conv_name", "")).lower()
+                or q in str(c.get("conv_id", "")).lower()
+                or any(q in str(s).lower() for s in (c.get("senders_sample") or []))
+            ]
+        return list(items[: max(1, int(limit))])
+
+    def find_cached_media(
+        self,
+        *,
+        media_types: Optional[Sequence[str]] = None,
+        filename: Optional[str] = None,
+        ext: Optional[str] = None,
+        min_size: int = 0,
+        max_size: Optional[int] = None,
+        since_ts: Optional[float] = None,
+        include_duration: bool = False,
+        limit: int = 30,
+    ) -> List[Dict[str, object]]:
+        types_set = {t.lower() for t in (media_types or []) if t} or None
+        out: List[Dict[str, object]] = []
+        for item in self._cached_media:
+            if types_set and str(item.get("kind", "")).lower() not in types_set:
+                continue
+            if filename and filename.lower() not in str(item.get("filename", "")).lower():
+                continue
+            if ext:
+                want = ext.lower() if ext.startswith(".") else f".{ext.lower()}"
+                if str(item.get("ext", "")).lower() != want:
+                    continue
+            sz = int(item.get("size_bytes", 0))
+            if min_size > 0 and sz < min_size:
+                continue
+            if max_size is not None and sz > max_size:
+                continue
+            if since_ts is not None and float(item.get("mtime_ts", 0.0)) < float(since_ts):
+                continue
+            out.append(dict(item))
+        return out[: max(1, int(limit))]
+
+    def wait_for_cached_media(
+        self,
+        *,
+        media_types: Optional[Sequence[str]] = None,
+        filename: Optional[str] = None,
+        ext: Optional[str] = None,
+        since_ts: Optional[float] = None,
+        duration_seconds: Optional[float] = None,
+        duration_tolerance: float = 2.5,
+        min_size: int = 1,
+        wait_seconds: float = 15.0,
+        poll_interval: float = 0.5,
+        stable_seconds: float = 0.6,
+        copy_to_dir: Optional[str] = None,
+    ) -> Dict[str, object]:
+        import time as _t
+
+        deadline = _t.perf_counter() + max(0.0, min(5.0, float(wait_seconds)))
+        while True:
+            hits = self.find_cached_media(
+                media_types=media_types,
+                filename=filename,
+                ext=ext,
+                min_size=min_size,
+                since_ts=since_ts,
+                include_duration=True,
+                limit=10,
+            )
+            for h in hits:
+                if duration_seconds is not None and duration_seconds > 0:
+                    d = h.get("duration_seconds")
+                    if d is None or abs(float(d) - float(duration_seconds)) > float(duration_tolerance):
+                        continue
+                return {"found": True, "timed_out": False, "media": h}
+            rem = deadline - _t.perf_counter()
+            if rem <= 0:
+                return {"found": False, "timed_out": True, "media": None}
+            _t.sleep(min(max(0.02, float(poll_interval)), rem))
 
     def get_draft(self, target: Optional[str] = None) -> str:
         return self._drafts.get(target or self._current, "")

@@ -19,13 +19,27 @@ from wecom_agent.adapters.wecom_mac.adapter import WeComMacAdapter
 from wecom_agent.adapters.wecom_mac.local_index import (
     WeComPlaintextIndex,
     is_plaintext_sqlite,
+    mp4_duration_seconds,
     open_readonly_sqlite,
+    parse_bubble_duration_seconds,
     parse_human_size_bytes,
 )
 from wecom_agent.core.bus import CommandBus
-from wecom_agent.core.models import ChatMessage, ChatSession
+from wecom_agent.core.models import ChatMessage, ChatSession, IMAdapterError
+from wecom_agent.core.policy import PolicyConfig, PolicyEngine
 from wecom_agent.core.shadow import ShadowStore
 from wecom_agent.transports import http_server
+
+
+def _make_minimal_mp4(duration_seconds: float, timescale: int = 1000) -> bytes:
+    """Build a valid minimal plaintext MP4/MOV byte buffer with `ftyp` + `moov -> mvhd` (v0)."""
+    ftyp = struct.pack(">I4s4sI4s", 20, b"ftyp", b"isom", 0, b"isom")
+    # mvhd v0: 4 bytes ver/flags + 4 ctime + 4 mtime + 4 timescale + 4 duration + 80 padding = 100 bytes payload
+    mvhd_body = struct.pack(">BBHIIII", 0, 0, 0, 0, 0, timescale, int(duration_seconds * timescale)) + (b"\x00" * 80)
+    mvhd = struct.pack(">I4s", 8 + len(mvhd_body), b"mvhd") + mvhd_body
+    moov = struct.pack(">I4s", 8 + len(mvhd), b"moov") + mvhd
+    mdat = struct.pack(">I4s", 8 + 1024, b"mdat") + (b"\x00" * 1024)
+    return ftyp + moov + mdat
 
 
 def _build_synthetic_wecom_docs(root: Path) -> Path:
@@ -389,6 +403,189 @@ class TestShadowIncrementalAndLockFreeCQRS(unittest.TestCase):
                     t.join(timeout=2.0)
             finally:
                 bus.close_shadow()
+
+
+class TestGenericBackgroundActions(unittest.TestCase):
+    def test_mp4_duration_video_cache_wait_and_strict_silent_extract(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "docs"
+            out_dir = Path(tmp) / "out"
+            prof_dir = _build_synthetic_wecom_docs(root)
+            idx = WeComPlaintextIndex(documents_root=root)
+
+            # Write a minimal valid 84.0s MP4 into Caches/Videos/2026-12/hash/
+            vid_dir = prof_dir / "Caches" / "Videos" / "2026-12" / "deadbeef"
+            vid_dir.mkdir(parents=True, exist_ok=True)
+            vid_file = vid_dir / "clip_84s.mov"
+            vid_file.write_bytes(_make_minimal_mp4(84.0))
+
+            self.assertEqual(parse_bubble_duration_seconds("[影片 01:24]"), 84.0)
+            self.assertEqual(parse_bubble_duration_seconds("[视频 00:15]"), 15.0)
+            self.assertAlmostEqual(mp4_duration_seconds(vid_file) or 0.0, 84.0, places=2)
+
+            # WeComMacAdapter zero-mouse video bubble extraction via duration matching
+            mac_ad = WeComMacAdapter.__new__(WeComMacAdapter)
+            mac_ad._local_index = idx
+            hit = mac_ad.extract_message_media(
+                msg_index=5,
+                out_dir=str(out_dir),
+                expected_content="[影片 01:24]",
+                allow_ui_fallback=False,
+            )
+            self.assertEqual(hit["source"], "local_video_cache")
+            self.assertEqual(hit["kind"], "video")
+            self.assertAlmostEqual(hit["duration_seconds"], 84.0, places=1)
+            self.assertTrue(Path(hit["path"]).is_file())
+
+            # Strict silent miss raises CACHE_MISS_NO_UI without touching AX
+            with self.assertRaises(IMAdapterError) as ctx:
+                mac_ad.extract_message_media(
+                    msg_index=5,
+                    out_dir=str(out_dir),
+                    expected_content="[影片 09:59]",
+                    allow_ui_fallback=False,
+                )
+            self.assertEqual(ctx.exception.code, "CACHE_MISS_NO_UI")
+
+            # Generic CommandBus actions: media.cache.list, media.cache.wait (non-blocking), index.conversations.list
+            class CacheMockAdapter(MockAdapter):
+                def search_plaintext_conversations(self, keyword: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+                    return idx.list_conversations(keyword=keyword, limit=limit)
+
+                def find_cached_media(self, **kwargs: Any) -> List[Dict[str, Any]]:
+                    return idx.find_cached_media(**kwargs)
+
+                def wait_for_cached_media(self, **kwargs: Any) -> Dict[str, Any]:
+                    return idx.wait_for_cached_media(**kwargs)
+
+            bus = CommandBus(CacheMockAdapter())
+
+            # Hold _exec_lock in another thread -> ALL 3 read actions MUST still succeed lock-free!
+            held = threading.Event()
+            release = threading.Event()
+
+            def hold_lock() -> None:
+                with bus._exec_lock:
+                    held.set()
+                    release.wait(timeout=3.0)
+
+            holder = threading.Thread(target=hold_lock, daemon=True)
+            holder.start()
+            self.assertTrue(held.wait(timeout=2.0))
+            try:
+                r_list = bus.execute("media.cache.list", {"media_types": ["video"], "include_duration": True, "limit": 10})
+                self.assertTrue(r_list["ok"])
+                self.assertTrue(any(m.get("filename") == "clip_84s.mov" and abs((m.get("duration_seconds") or 0) - 84.0) < 0.5 for m in r_list["data"]["media"]))
+
+                r_conv = bus.execute("index.conversations.list", {"keyword": "研發", "limit": 10})
+                self.assertTrue(r_conv["ok"])
+                self.assertEqual(r_conv["data"]["conversations"][0]["conv_name"], "研發架構群")
+
+                # Async arrival into Caches/Videos -> media.cache.wait picks it up, verifies stability & copies out!
+                t_start = time.time()
+
+                def drop_video_later() -> None:
+                    time.sleep(0.08)
+                    late_dir = prof_dir / "Caches" / "Videos" / "2026-12" / "feedface"
+                    late_dir.mkdir(parents=True, exist_ok=True)
+                    (late_dir / "late_33s.mov").write_bytes(_make_minimal_mp4(33.0))
+
+                writer = threading.Thread(target=drop_video_later, daemon=True)
+                writer.start()
+                r_wait = bus.execute(
+                    "media.cache.wait",
+                    {
+                        "media_types": ["video"],
+                        "since_ts": t_start - 1.0,
+                        "duration_seconds": 33.0,
+                        "wait_seconds": 3.0,
+                        "poll_interval": 0.05,
+                        "stable_seconds": 0.05,
+                        "copy_to_dir": str(out_dir / "inbox"),
+                    },
+                )
+                writer.join(timeout=2.0)
+                self.assertTrue(r_wait["ok"])
+                self.assertTrue(r_wait["data"]["found"])
+                self.assertTrue(r_wait["data"]["media"]["copied"])
+                self.assertTrue(Path(r_wait["data"]["media"]["path"]).is_file())
+            finally:
+                release.set()
+                holder.join(timeout=2.0)
+
+    def test_notify_webhook_send_and_silent_message_send_options(self) -> None:
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        received: List[Dict[str, Any]] = []
+
+        class WebhookSink(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                received.append({"path": self.path, "body": body})
+                resp = json.dumps({"errcode": 0, "errmsg": "ok"}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                pass
+
+        sink = HTTPServer(("127.0.0.1", 0), WebhookSink)
+        port = sink.server_address[1]
+        t = threading.Thread(target=sink.serve_forever, daemon=True)
+        t.start()
+        try:
+            wh_url = f"http://127.0.0.1:{port}/cgi-bin/webhook/send?key=secret-demo-token"
+            pol = PolicyEngine(
+                PolicyConfig(
+                    allowed_write_targets={"文件传输助手"},
+                    webhooks={"self": wh_url},
+                )
+            )
+            ad = MockAdapter()
+            bus = CommandBus(ad, policy=pol)
+
+            # 1. Dry-run masks secret query key & never hits network
+            r_dry = bus.execute("notify.webhook.send", {"target": "self", "content": "**摘要**", "dry_run": True})
+            self.assertTrue(r_dry["ok"])
+            self.assertTrue(r_dry["data"]["dry_run"])
+            self.assertNotIn("secret-demo-token", r_dry["data"]["endpoint"])
+            self.assertEqual(len(received), 0)
+
+            # 2. Live POST via alias 'self' formats WeCom markdown payload & runs lock-free!
+            r_live = bus.execute("notify.webhook.send", {"target": "self", "content": "**重點**：已完成", "msg_type": "markdown"})
+            self.assertTrue(r_live["ok"])
+            self.assertEqual(len(received), 1)
+            self.assertEqual(received[0]["body"], {"msgtype": "markdown", "markdown": {"content": "**重點**：已完成"}})
+
+            # 3. Non-HTTPS remote URL rejected
+            r_bad = bus.execute("notify.webhook.send", {"webhook_url": "http://example.com/hook", "content": "hi"})
+            self.assertFalse(r_bad["ok"])
+            self.assertEqual(r_bad["error"]["code"], "INVALID_PARAMS")
+
+            # 4. Read-only policy blocks live webhook
+            bus_ro = CommandBus(ad, policy=PolicyEngine(PolicyConfig(allow_external_write=False, webhooks={"self": wh_url})))
+            r_ro = bus_ro.execute("notify.webhook.send", {"target": "self", "content": "hi"})
+            self.assertFalse(r_ro["ok"])
+            self.assertEqual(r_ro["error"]["code"], "POLICY_BLOCKED")
+
+            # 5. message.send with restore_chat=True & wait_idle_seconds restores previous chat cleanly
+            ad.switch_chat("研發測試群")
+            ad.user_idle_seconds = lambda: 10.0  # type: ignore[method-assign]
+            r_send = bus.execute(
+                "message.send",
+                {"target": "文件传输助手", "content": "quiet delivery", "restore_chat": True, "wait_idle_seconds": 1.0},
+            )
+            self.assertTrue(r_send["ok"])
+            self.assertEqual(ad.get_current_chat(), "研發測試群")
+            self.assertEqual(ad._messages["文件传输助手"][-1].content, "quiet delivery")
+        finally:
+            sink.shutdown()
+            sink.server_close()
+            t.join(timeout=2.0)
 
 
 if __name__ == "__main__":

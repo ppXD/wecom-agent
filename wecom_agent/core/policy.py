@@ -37,6 +37,8 @@ class PolicyConfig:
     force_dry_run: bool = False
     allow_external_write: bool = True
     allow_destructive: bool = False
+    webhooks: Dict[str, str] = field(default_factory=dict)
+    allowed_webhook_hosts: Optional[Set[str]] = None
     risk_map: Dict[str, str] = field(default_factory=_load_default_risk_map)
 
     @classmethod
@@ -66,6 +68,16 @@ class PolicyConfig:
                         cfg.allow_destructive = bool(raw["allow_destructive"])
                     if isinstance(raw.get("allowed_write_targets"), list):
                         cfg.allowed_write_targets = {str(x).strip() for x in raw["allowed_write_targets"] if str(x).strip()}
+                    if isinstance(raw.get("webhooks"), dict):
+                        cfg.webhooks = {
+                            str(k).strip(): str(v).strip()
+                            for k, v in raw["webhooks"].items()
+                            if str(k).strip() and str(v).strip()
+                        }
+                    if isinstance(raw.get("allowed_webhook_hosts"), list):
+                        cfg.allowed_webhook_hosts = {
+                            str(h).strip().lower() for h in raw["allowed_webhook_hosts"] if str(h).strip()
+                        }
             except Exception:
                 pass
 
@@ -81,6 +93,13 @@ class PolicyConfig:
         env_targets = os.environ.get("WECOM_AGENT_ALLOW_TARGETS", "").strip()
         if env_targets:
             cfg.allowed_write_targets = {t.strip() for t in env_targets.split(",") if t.strip()}
+        env_wh = os.environ.get("WECOM_AGENT_WEBHOOK_URL", "").strip()
+        if env_wh:
+            cfg.webhooks.setdefault("default", env_wh)
+            cfg.webhooks.setdefault("self", env_wh)
+        env_wh_hosts = os.environ.get("WECOM_AGENT_ALLOWED_WEBHOOK_HOSTS", "").strip()
+        if env_wh_hosts:
+            cfg.allowed_webhook_hosts = {h.strip().lower() for h in env_wh_hosts.split(",") if h.strip()}
 
         if read_only is True:
             cfg.allow_external_write = False
@@ -137,7 +156,7 @@ class PolicyEngine:
                         f"Action '{action_id}' is blocked by policy (external_write disabled).",
                         code="POLICY_BLOCKED",
                     )
-                if self.config.allowed_write_targets is not None:
+                if action_id != "notify.webhook.send" and self.config.allowed_write_targets is not None:
                     targets = out.get("targets") or ([out.get("target") or resolved_target or ""])
                     for t in targets:
                         if t not in self.config.allowed_write_targets:
