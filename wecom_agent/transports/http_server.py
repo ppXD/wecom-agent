@@ -16,7 +16,7 @@ STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 SPEC_PATH = Path(__file__).resolve().parent.parent / "spec" / "actions.schema.json"
 
 
-def make_handler(bus: CommandBus):
+def make_handler(bus: CommandBus, enable_web_ui: bool = True):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
             return
@@ -59,7 +59,17 @@ def make_handler(bus: CommandBus):
             qs = parse_qs(parsed.query)
 
             if path in ("/", "/index.html"):
-                self._send_file(STATIC_DIR / "index.html", "text/html; charset=utf-8")
+                if enable_web_ui:
+                    self._send_file(STATIC_DIR / "index.html", "text/html; charset=utf-8")
+                else:
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "mode": "headless_daemon",
+                            "adapter": bus.adapter.adapter_id,
+                            "endpoints": ["/v1/execute", "/v1/schema", "/v1/events/stream", "/api/status"],
+                        }
+                    )
                 return
 
             if path in ("/api/schema", "/v1/schema"):
@@ -212,5 +222,10 @@ def make_handler(bus: CommandBus):
     return Handler
 
 
-def create_http_server(bus: CommandBus, host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
-    return ThreadingHTTPServer((host, port), make_handler(bus))
+def create_http_server(
+    bus: CommandBus,
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    enable_web_ui: bool = True,
+) -> ThreadingHTTPServer:
+    return ThreadingHTTPServer((host, port), make_handler(bus, enable_web_ui=enable_web_ui))

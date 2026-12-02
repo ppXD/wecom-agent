@@ -1,17 +1,25 @@
 #!/usr/bin/env python3
-"""Unified CLI entrypoint for `wecom-agent` (web | mcp | setup | exec | actions)."""
+"""Unified CLI for `wecom-agent` (REA-style setup/doctor/uninstall + daemon/web/mcp/export/scaffold/exec)."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import sys
-from typing import Any
+from typing import Any, List, Optional
 
-from .adapters import create_adapter
+from .adapters import create_adapter, list_registered_adapters
 from .core.bus import CommandBus
 from .core.policy import PolicyConfig, PolicyEngine
-from .transports import MCPStdioServer, create_http_server, setup_harness
+from .harnesses import (
+    export_tools,
+    get_harness_registry,
+    init_plugin,
+    run_doctor,
+    setup_harnesses,
+    uninstall_harnesses,
+)
+from .transports import MCPStdioServer, create_http_server
 
 
 def _print_result(res: dict[str, Any], as_json: bool) -> int:
@@ -28,40 +36,77 @@ def _print_result(res: dict[str, Any], as_json: bool) -> int:
     return 0
 
 
+def _parse_families(raw: Optional[str]) -> Optional[List[str]]:
+    if not raw:
+        return None
+    return [x.strip() for x in raw.split(",") if x.strip()]
+
+
 def main(argv: list[str] | None = None) -> int:
+    supported_clients = list(get_harness_registry().keys())
+
     parser = argparse.ArgumentParser(
         prog="wecom-agent",
-        description="Generic local IM automation core (WeCom macOS/Windows) for Web, CLI, SDK, and AI Harnesses.",
+        description="Generic local IM automation core (SDK, headless daemon, optional Web UI, MCP & 10+ AI Harnesses).",
     )
-    parser.add_argument("--adapter", default="auto", choices=["auto", "wecom_mac", "wecom_win", "mock"])
+    parser.add_argument("--adapter", default="auto", help=f"IM adapter driver (available: {', '.join(list_registered_adapters())})")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Output raw JSON ActionResponse")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    # 1. Web Console & Daemon
-    p_web = sub.add_parser("web", help="Start local daemon + Web Console (REST + SSE)")
+    # 1. Headless Daemon (no Web UI) & Optional Official Web Console
+    p_daemon = sub.add_parser("daemon", help="Start headless local API/SSE daemon (no Web UI; for Apps & multi-Harness lock sharing)")
+    p_daemon.add_argument("--host", default="127.0.0.1")
+    p_daemon.add_argument("--port", type=int, default=8765)
+    p_daemon.add_argument("--force-dry-run", action="store_true")
+
+    p_web = sub.add_parser("web", help="Start optional official Web Console + local daemon")
     p_web.add_argument("--host", default="127.0.0.1")
     p_web.add_argument("--port", type=int, default=8765)
     p_web.add_argument("--force-dry-run", action="store_true")
 
-    # 2. MCP Server
-    p_mcp = sub.add_parser("mcp", help="Run stdio MCP Server for AI Agent Harnesses")
+    # 2. Universal MCP Server (with optional --tool-families scoping)
+    p_mcp = sub.add_parser("mcp", help="Run stdio MCP Server for any AI Agent Harness")
     p_mcp.add_argument("--daemon-url", default="http://127.0.0.1:8765")
     p_mcp.add_argument("--standalone", action="store_true")
+    p_mcp.add_argument("--tool-families", default=None, help="Comma-separated filter: all,read,write,system,session,message,group,listener")
 
-    # 3. Harness Setup
-    p_setup = sub.add_parser("setup", help="Register MCP & SKILL.md into an AI Agent Harness")
-    p_setup.add_argument("--client", required=True, choices=["antigravity", "claude_code", "cursor"])
+    # 3. REA-style Multi-Harness Setup / Doctor / Uninstall
+    p_setup = sub.add_parser("setup", help="Register MCP & SKILL.md into one or more AI Agent Harnesses")
+    p_setup.add_argument("--client", action="append", choices=supported_clients, default=[], help="Target harness (repeatable)")
+    p_setup.add_argument("--all-detected", action="store_true", help="Configure every detected harness on this machine")
+    p_setup.add_argument("--tool-families", default=None, help="Limit MCP tool families (e.g. 'read' or 'session,message')")
+    p_setup.add_argument("--daemon-url", default="http://127.0.0.1:8765")
+    p_setup.add_argument("--standalone", action="store_true")
     p_setup.add_argument("--dry-run", action="store_true")
     p_setup.add_argument("--no-skill", action="store_true")
 
-    # 4. Generic Action Executor (supports all 38 actions!)
-    p_exec = sub.add_parser("exec", help="Execute any generic action by ID with JSON params")
-    p_exec.add_argument("action_id", help="e.g. message.send_image, session.unread.list, group.announcement.get")
-    p_exec.add_argument("params", nargs="?", default="{}", help="JSON object of parameters")
+    p_doc = sub.add_parser("doctor", help="Diagnose OS permissions, daemon health, and all 10 harness registrations")
+    p_doc.add_argument("--client", action="append", choices=supported_clients, default=[])
+    p_doc.add_argument("--daemon-url", default="http://127.0.0.1:8765")
 
-    # 5. Convenient Shorthand Subcommands
+    p_un = sub.add_parser("uninstall", help="Remove wecom-agent MCP & Skill from selected harnesses")
+    p_un.add_argument("--client", required=True, action="append", choices=supported_clients)
+    p_un.add_argument("--dry-run", action="store_true")
+    p_un.add_argument("--keep-skill", action="store_true")
+
+    # 4. Cross-Framework Exporter & Plugin/Bot Scaffolder
+    p_exp = sub.add_parser("export-tools", help="Export 38 generic actions as OpenAI / Gemini / Anthropic / MCP / OpenAPI schema")
+    p_exp.add_argument("--format", required=True, choices=["openai", "gemini", "anthropic", "mcp", "openapi"])
+    p_exp.add_argument("--tool-families", default=None)
+    p_exp.add_argument("--out", default=None, help="Optional output JSON file path")
+
+    p_init = sub.add_parser("init-plugin", help="Scaffold a standalone custom Harness plugin, SDK bot, or custom IM adapter")
+    p_init.add_argument("--type", required=True, choices=["antigravity", "claude_code", "cursor", "custom_bot", "custom_adapter"])
+    p_init.add_argument("--out", required=True, help="Target directory to create")
+    p_init.add_argument("--name", default=None)
+
+    # 5. Generic Action Executor & Shorthands
+    p_exec = sub.add_parser("exec", help="Execute any generic action by ID with JSON params")
+    p_exec.add_argument("action_id")
+    p_exec.add_argument("params", nargs="?", default="{}")
+
     sub.add_parser("status", help="Show adapter status")
-    sub.add_parser("capabilities", help="Show all 38+ capability statuses")
+    sub.add_parser("capabilities", help="Show all capability statuses")
 
     p_sess = sub.add_parser("sessions", help="List chat sessions")
     p_sess.add_argument("--limit", type=int, default=20)
@@ -82,7 +127,7 @@ def main(argv: list[str] | None = None) -> int:
     p_send.add_argument("--msg", required=True)
     p_send.add_argument("--dry-run", action="store_true")
 
-    p_at = sub.add_parser("send-at", help="Send a group message mentioning (@) members")
+    p_at = sub.add_parser("send-at", help="Send a group @mention message")
     p_at.add_argument("--who", default=None)
     p_at.add_argument("--at", required=True, action="append", dest="at_members")
     p_at.add_argument("--msg", default="")
@@ -108,26 +153,66 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
 
+    # Commands that do not require instantiating a live IM adapter
     if args.cmd == "setup":
-        plan = setup_harness(args.client, dry_run=args.dry_run, install_skill=not args.no_skill)
-        print(json.dumps(plan, ensure_ascii=False, indent=2))
+        res = setup_harnesses(
+            args.client,
+            all_detected=args.all_detected,
+            dry_run=args.dry_run,
+            install_skill=not args.no_skill,
+            tool_families=_parse_families(args.tool_families),
+            adapter=args.adapter,
+            daemon_url=args.daemon_url,
+            standalone=args.standalone,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.cmd == "doctor":
+        res = run_doctor(client_filter=args.client or None, daemon_url=args.daemon_url)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("healthy") else 1
+
+    if args.cmd == "uninstall":
+        res = uninstall_harnesses(args.client, dry_run=args.dry_run, remove_skill=not args.keep_skill)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.cmd == "export-tools":
+        res = export_tools(fmt=args.format, tool_families=_parse_families(args.tool_families))
+        rendered = json.dumps(res, ensure_ascii=False, indent=2)
+        if args.out:
+            from pathlib import Path
+            Path(args.out).write_text(rendered + "\n", encoding="utf-8")
+            print(f"Exported {args.format} schema to {args.out}")
+        else:
+            print(rendered)
+        return 0
+
+    if args.cmd == "init-plugin":
+        res = init_plugin(plugin_type=args.type, out_dir=args.out, name=args.name)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
 
     if args.cmd == "mcp":
         srv = MCPStdioServer(
             adapter_name=args.adapter,
             daemon_url=None if args.standalone else args.daemon_url,
+            tool_families=_parse_families(args.tool_families),
         )
         srv.serve_stdio()
         return 0
 
+    # Live adapter commands
     adapter = create_adapter(args.adapter)
     policy = PolicyEngine(PolicyConfig(force_dry_run=getattr(args, "force_dry_run", False)))
     bus = CommandBus(adapter, policy=policy)
 
-    if args.cmd == "web":
-        server = create_http_server(bus, host=args.host, port=args.port)
-        print(f"wecom-agent ({adapter.adapter_id}) running at http://{args.host}:{args.port}", flush=True)
+    if args.cmd in ("daemon", "web"):
+        enable_ui = args.cmd == "web"
+        server = create_http_server(bus, host=args.host, port=args.port, enable_web_ui=enable_ui)
+        mode = "Web Console + Daemon" if enable_ui else "Headless Daemon (API/SSE only)"
+        print(f"wecom-agent ({adapter.adapter_id}) [{mode}] running at http://{args.host}:{args.port}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
@@ -136,8 +221,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "exec":
-        params = json.loads(args.params)
-        return _print_result(bus.execute(args.action_id, params, source="cli"), args.as_json)
+        return _print_result(bus.execute(args.action_id, json.loads(args.params), source="cli"), args.as_json)
     if args.cmd == "status":
         return _print_result(bus.execute("system.status", {}, source="cli"), args.as_json)
     if args.cmd == "capabilities":

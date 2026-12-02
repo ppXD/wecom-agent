@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wecom-agent"
-version = "0.1.0"
+version = "0.2.0"
 description = "Generic local IM automation core (WeCom macOS/Windows) for Web, Apps, CLI, SDK, and AI Agent Harnesses (MCP + Skills)."
 readme = "README.md"
 requires-python = ">=3.9"

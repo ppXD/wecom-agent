@@ -14,17 +14,18 @@ import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 from ..adapters import create_adapter
 from ..core.bus import CommandBus
+from ..harnesses.exporter import filter_actions
 
 SPEC_PATH = Path(__file__).resolve().parent.parent / "spec" / "actions.schema.json"
 
 
-def load_action_specs() -> List[Dict[str, Any]]:
+def load_action_specs(tool_families: Optional[Sequence[str]] = None) -> List[Dict[str, Any]]:
     data = json.loads(SPEC_PATH.read_text(encoding="utf-8"))
-    return list(data.get("actions", []))
+    return filter_actions(list(data.get("actions", [])), tool_families=tool_families)
 
 
 class MCPStdioServer:
@@ -33,11 +34,12 @@ class MCPStdioServer:
         adapter_name: str = "auto",
         daemon_url: Optional[str] = "http://127.0.0.1:8765",
         bus: Optional[CommandBus] = None,
+        tool_families: Optional[Sequence[str]] = None,
     ) -> None:
         self._adapter_name = adapter_name
         self._daemon_url = daemon_url.rstrip("/") if daemon_url else None
         self._bus = bus
-        self._specs = load_action_specs()
+        self._specs = load_action_specs(tool_families=tool_families)
         self._mcp_to_action = {s["mcp_name"]: s["id"] for s in self._specs}
 
     def _get_local_bus(self) -> CommandBus:

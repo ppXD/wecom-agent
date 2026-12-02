@@ -1,0 +1,184 @@
+"""High-level ergonomic Python SDK (completely decoupled from Web UI / HTTP).
+
+Designed for developers building custom bots, SaaS integrations, or custom Agent Harnesses:
+    from wecom_agent import WeComAgent
+
+    agent = WeComAgent(adapter="auto", allowed_write_targets={"文件传输助手"})
+
+    @agent.middleware
+    def audit_logger(action_id, params, next_fn):
+        res = next_fn(action_id, params)
+        print(action_id, res["ok"])
+        return res
+
+    @agent.on("message.received")
+    def handle_msg(event):
+        if "ping" in event["message"]["content"]:
+            agent.send("pong", target=event["chat"])
+"""
+
+from __future__ import annotations
+
+import threading
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Union
+
+from .adapters import create_adapter
+from .core.adapter import BaseIMAdapter
+from .core.bus import CommandBus
+from .core.policy import PolicyConfig, PolicyEngine
+
+MiddlewareFn = Callable[[str, Dict[str, Any], Callable[[str, Dict[str, Any]], Dict[str, Any]]], Dict[str, Any]]
+EventHandler = Callable[[Dict[str, Any]], None]
+
+
+class WeComAgent:
+    """Zero-web-dependency fluent SDK with middleware hooks and event subscriptions."""
+
+    def __init__(
+        self,
+        adapter: Union[str, BaseIMAdapter] = "auto",
+        *,
+        pid: Optional[int] = None,
+        policy: Optional[PolicyEngine] = None,
+        allowed_write_targets: Optional[Iterable[str]] = None,
+        force_dry_run: bool = False,
+        allow_external_write: bool = True,
+        allow_destructive: bool = False,
+        source: str = "sdk",
+    ) -> None:
+        self.adapter: BaseIMAdapter = (
+            adapter if isinstance(adapter, BaseIMAdapter) else create_adapter(adapter, pid=pid)
+        )
+        if policy is None:
+            targets: Optional[Set[str]] = set(allowed_write_targets) if allowed_write_targets is not None else None
+            policy = PolicyEngine(
+                PolicyConfig(
+                    allowed_write_targets=targets,
+                    force_dry_run=force_dry_run,
+                    allow_external_write=allow_external_write,
+                    allow_destructive=allow_destructive,
+                )
+            )
+        self.bus = CommandBus(self.adapter, policy=policy)
+        self.source = source
+        self._middlewares: List[MiddlewareFn] = []
+        self._event_handlers: Dict[str, List[EventHandler]] = {}
+        self._dispatch_thread: Optional[threading.Thread] = None
+        self._stop_dispatch = threading.Event()
+
+    # --- Extensibility: Middleware & Events ---
+
+    def use(self, fn: MiddlewareFn) -> "WeComAgent":
+        """Register a middleware `(action_id, params, next_fn) -> ActionResponse`."""
+        self._middlewares.append(fn)
+        return self
+
+    def middleware(self, fn: MiddlewareFn) -> MiddlewareFn:
+        """Decorator form of `use()`."""
+        self.use(fn)
+        return fn
+
+    def on(self, event_type: str = "*") -> Callable[[EventHandler], EventHandler]:
+        """Decorator to subscribe to EventBus events (e.g. 'message.received' or '*')."""
+        def _decorator(fn: EventHandler) -> EventHandler:
+            self._event_handlers.setdefault(event_type, []).append(fn)
+            self._ensure_event_dispatcher()
+            return fn
+        return _decorator
+
+    def _ensure_event_dispatcher(self) -> None:
+        if self._dispatch_thread and self._dispatch_thread.is_alive():
+            return
+        self._stop_dispatch.clear()
+        sub_q = self.bus.events.subscribe()
+
+        def _worker() -> None:
+            while not self._stop_dispatch.is_set():
+                try:
+                    ev = sub_q.get(timeout=0.5)
+                except Exception:
+                    continue
+                ev_type = ev.get("type", "")
+                handlers = list(self._event_handlers.get(ev_type, [])) + list(self._event_handlers.get("*", []))
+                for h in handlers:
+                    try:
+                        h(ev)
+                    except Exception:
+                        pass
+            self.bus.events.unsubscribe(sub_q)
+
+        self._dispatch_thread = threading.Thread(target=_worker, daemon=True, name="wecom-agent-sdk-events")
+        self._dispatch_thread.start()
+
+    # --- Generic Action Execution ---
+
+    def call(self, action_id: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Execute any of the 38 generic actions through the middleware chain & CommandBus."""
+        raw_params = dict(params or {})
+
+        def _invoke(index: int, act: str, p: Dict[str, Any]) -> Dict[str, Any]:
+            if index >= len(self._middlewares):
+                return self.bus.execute(act, p, source=self.source)
+            mw = self._middlewares[index]
+            return mw(act, p, lambda a2, p2: _invoke(index + 1, a2, p2))
+
+        return _invoke(0, action_id, raw_params)
+
+    # --- Ergonomic Fluent Shorthands ---
+
+    def status(self) -> Dict[str, Any]:
+        return self.call("system.status")
+
+    def capabilities(self) -> Dict[str, Any]:
+        return self.call("system.capabilities")
+
+    def sessions(self, limit: int = 30, offset: int = 0) -> Dict[str, Any]:
+        return self.call("session.list", {"limit": limit, "offset": offset})
+
+    def unread_sessions(self, limit: int = 50, include_muted: bool = True) -> Dict[str, Any]:
+        return self.call("session.unread.list", {"limit": limit, "include_muted": include_muted})
+
+    def switch(self, target: str, exact: bool = False, row_index: Optional[int] = None) -> Dict[str, Any]:
+        return self.call("session.switch", {"target": target, "exact": exact, "row_index": row_index})
+
+    def messages(self, target: Optional[str] = None, limit: int = 30) -> Dict[str, Any]:
+        return self.call("message.list", {"target": target, "limit": limit})
+
+    def load_more_history(self, pages: int = 1, limit: int = 60) -> Dict[str, Any]:
+        return self.call("message.history.load_more", {"pages": pages, "limit": limit})
+
+    def draft(self, content: Optional[str] = None, target: Optional[str] = None) -> Dict[str, Any]:
+        if content is None:
+            return self.call("message.draft.get", {"target": target})
+        return self.call("message.draft.set", {"content": content, "target": target})
+
+    def send(self, content: str, target: Optional[str] = None, dry_run: bool = False) -> Dict[str, Any]:
+        return self.call("message.send", {"content": content, "target": target, "dry_run": dry_run})
+
+    def send_at(self, content: str, at_members: Sequence[str], target: Optional[str] = None, dry_run: bool = False) -> Dict[str, Any]:
+        return self.call("message.send_at", {"content": content, "at_members": list(at_members), "target": target, "dry_run": dry_run})
+
+    def send_image(self, image_path: str, target: Optional[str] = None, dry_run: bool = False) -> Dict[str, Any]:
+        return self.call("message.send_image", {"image_path": image_path, "target": target, "dry_run": dry_run})
+
+    def send_files(self, filepaths: Sequence[str], target: Optional[str] = None, dry_run: bool = False) -> Dict[str, Any]:
+        return self.call("message.send_files", {"filepaths": list(filepaths), "target": target, "dry_run": dry_run})
+
+    def quote_reply(self, msg_index: int, content: str, dry_run: bool = False) -> Dict[str, Any]:
+        return self.call("message.quote_reply", {"msg_index": msg_index, "content": content, "dry_run": dry_run})
+
+    def forward(self, msg_index: int, targets: Sequence[str], dry_run: bool = False) -> Dict[str, Any]:
+        return self.call("message.forward", {"msg_index": msg_index, "targets": list(targets), "dry_run": dry_run})
+
+    def group_members(self, target: Optional[str] = None, limit: int = 100) -> Dict[str, Any]:
+        return self.call("group.members.list", {"target": target, "limit": limit})
+
+    def listen(self, targets: Sequence[str], interval: float = 1.5, mode: str = "whitelist", filter_mute: bool = True) -> Dict[str, Any]:
+        self.call("listener.mode.set", {"mode": mode, "filter_mute": filter_mute})
+        for t in targets:
+            self.call("listener.add", {"target": t})
+        return self.call("listener.start", {"interval": interval})
+
+    def stop(self) -> None:
+        self._stop_dispatch.set()
+        self.call("listener.stop")
