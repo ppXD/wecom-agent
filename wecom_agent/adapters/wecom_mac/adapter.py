@@ -1269,16 +1269,17 @@ class WeComMacAdapter(BaseIMAdapter):
                 return uncached_offscreen
 
             try:
+                initial_row_count = len(rows)
                 rem = _scan_visible()
                 if rem > 0 and sb is not None:
                     vp_h = max(200.0, sa_bot - sa_top)
                     tbl_h = float(table_size[1]) if (table_size and table_size[1] > vp_h) else vp_h
-                    # CRITICAL: never scroll to 0.0 (which triggers WeCom top pagination & shifts row indices!)
-                    min_frac = 0.05
+                    # CRITICAL: stay safely below WeCom's top auto-pagination trigger zone (~top 20% / 250px)
+                    min_frac = max(0.22, min(0.45, 280.0 / max(1.0, tbl_h - vp_h)))
                     step = max(0.08, min(0.25, (vp_h * 0.68) / max(1.0, tbl_h - vp_h)))
                     fracs: List[float] = []
                     f = 1.0
-                    while f >= min_frac and len(fracs) < 12:
+                    while f >= min_frac and len(fracs) < 10:
                         fracs.append(round(f, 3))
                         if f <= min_frac:
                             break
@@ -1288,6 +1289,8 @@ class WeComMacAdapter(BaseIMAdapter):
                             break
                         ax.set_float(sb, "AXValue", frac)
                         time.sleep(0.06)
+                        if len(ax.get_rows(table)) != initial_row_count:
+                            break
                         rem = _scan_visible()
             finally:
                 if sb is not None and orig_scroll is not None:
