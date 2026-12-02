@@ -276,8 +276,58 @@
       align-self: flex-start;
       margin-top: 2px;
       background: var(--bg-input);
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      font-weight: 600;
+      color: #fff;
+      user-select: none;
     }
-    .msg-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .msg-avatar img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .quote-block {
+      border-left: 2.5px solid rgba(128, 138, 152, 0.55);
+      padding: 1px 0 1px 9px;
+      margin-bottom: 8px;
+      font-size: 12.5px;
+      line-height: 1.42;
+      opacity: 0.78;
+    }
+    .msg-group.me .quote-block {
+      border-left-color: rgba(255, 255, 255, 0.55);
+      opacity: 0.88;
+    }
+    .quote-author {
+      font-weight: 500;
+      margin-bottom: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .quote-body {
+      display: -webkit-box;
+      -webkit-line-clamp: 3;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .history-loader-bar {
+      align-self: center;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      padding: 4px 12px 8px;
+      min-height: 22px;
+      user-select: none;
+    }
     .session-body { flex: 1; min-width: 0; }
     .session-row-top { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
     .session-title {
@@ -1700,11 +1750,46 @@
       if (target) await switchChat(target, null);
     }
 
+    let isLoadingHistory = false;
+    let hasMoreHistory = true;
+    const msgAvatarUrlCache = {}; // msgAvatarKey -> crop URL
+
+    async function syncMessageAvatars(limit = 40) {
+      if (!screenCaptureEnabled) return;
+      try {
+        const res = await api("/api/messages/sync_avatars", {
+          method: "POST",
+          body: JSON.stringify({ limit }),
+        });
+        const keys = res.keys || [];
+        if (!keys.length) return;
+        const ver = Date.now();
+        for (const k of keys) {
+          msgAvatarUrlCache[k] = `/api/media/crop?key=${encodeURIComponent("msg:" + k)}&v=${ver}`;
+        }
+        document.querySelectorAll("#messagesList .msg-avatar[data-msg-av-key]").forEach(el => {
+          const k = el.getAttribute("data-msg-av-key");
+          if (keys.includes(k)) {
+            let img = el.querySelector("img");
+            if (!img) {
+              img = document.createElement("img");
+              img.alt = "";
+              img.onerror = function() { this.remove(); };
+              el.appendChild(img);
+            }
+            img.src = msgAvatarUrlCache[k];
+          }
+        });
+      } catch (_) {}
+    }
+
     // --- Smooth Optimistic Chat Switch ---
     async function switchChat(name, rowIndex = null) {
       if (isSwitching) return;
       isSwitching = true;
       currentChat = name;
+      hasMoreHistory = true;
+      isLoadingHistory = false;
       renderSessions();
       updateChatHeader(name, "同步最新訊息中...");
 
@@ -1731,6 +1816,7 @@
         pickedMentions.clear();
         closeMentionPopup();
         prefetchGroupMembers(currentChat);
+        syncMessageAvatars(35);
       } catch (e) {
         toast("切換失敗：" + e.message);
       } finally {
@@ -1743,29 +1829,58 @@
         const res = await api("/api/messages?limit=35");
         currentChat = res.chat || currentChat;
         currentMessages = res.messages || [];
+        hasMoreHistory = true;
         if (currentChat) messagesByChat[currentChat] = currentMessages;
         updateChatHeader(currentChat, `${currentMessages.length} 則近期訊息`);
         renderMessages(currentMessages);
+        syncMessageAvatars(35);
       } catch (e) {
         toast("讀取訊息失敗：" + e.message);
       }
     }
 
     async function loadMoreHistory() {
+      if (isLoadingHistory || !hasMoreHistory || isSwitching) return;
+      isLoadingHistory = true;
+      const wrap = document.getElementById("messagesList");
+      const loaderEl = document.getElementById("historyLoaderBar");
+      if (loaderEl) loaderEl.textContent = "正在載入更早訊息...";
+      const prevCount = currentMessages.length;
+      const prevScrollHeight = wrap.scrollHeight;
+      const prevScrollTop = wrap.scrollTop;
+      const targetLimit = Math.min(300, Math.max(80, prevCount + 40));
       try {
-        toast("載入更早歷史記錄中...");
         const res = await api("/api/messages/load_more", {
           method: "POST",
-          body: JSON.stringify({ pages: 1, limit: 80 }),
+          body: JSON.stringify({ pages: 1, limit: targetLimit }),
         });
-        currentMessages = res.messages || [];
+        const nextMsgs = res.messages || [];
+        if (nextMsgs.length <= prevCount) {
+          hasMoreHistory = false;
+        }
+        currentMessages = nextMsgs;
         if (currentChat) messagesByChat[currentChat] = currentMessages;
+        updateChatHeader(currentChat, `${currentMessages.length} 則訊息`);
         renderMessages(currentMessages, false);
-        toast(`已載入 ${currentMessages.length} 則歷史訊息`);
+        // Preserve exact reading position without scroll jump
+        const addedHeight = wrap.scrollHeight - prevScrollHeight;
+        wrap.scrollTop = Math.max(0, prevScrollTop + addedHeight);
+        syncMessageAvatars(Math.min(80, currentMessages.length));
       } catch (e) {
         toast("載入歷史失敗：" + e.message);
+      } finally {
+        isLoadingHistory = false;
+        const bar = document.getElementById("historyLoaderBar");
+        if (bar) bar.textContent = hasMoreHistory ? "向上捲動自動載入更早訊息" : "已載入全部歷史訊息";
       }
     }
+
+    document.getElementById("messagesList").addEventListener("scroll", (e) => {
+      const el = e.currentTarget;
+      if (el.scrollTop <= 55 && hasMoreHistory && !isLoadingHistory && !isSwitching && currentMessages.length > 0) {
+        loadMoreHistory();
+      }
+    });
 
     // --- Rich Multimedia Message Rendering ---
     const WECOM_EMOJI_MAP = {
@@ -1832,16 +1947,31 @@
     function renderMessages(messages, scrollBottom = true) {
       const wrap = document.getElementById("messagesList");
       let lastTime = "";
-      let html = `<div class="load-more-bar"><button class="ghost-pill" onclick="loadMoreHistory()">載入更早的歷史訊息</button></div>`;
+      const loaderText = isLoadingHistory
+        ? "正在載入更早訊息..."
+        : (hasMoreHistory ? "向上捲動自動載入更早訊息" : "已載入全部歷史訊息");
+      let html = `<div id="historyLoaderBar" class="history-loader-bar">${loaderText}</div>`;
       const chatExtracted = extractedMediaByChat[currentChat] || {};
 
+      // Pass 1: collect any live visible avatar rects per speaker key so ALL messages from that speaker reuse it
+      const liveRectBySpeaker = {};
       for (const m of messages || []) {
+        if (m.msg_type === "system") continue;
+        const k = m.is_self ? "_self" : (m.sender || currentChat || "");
+        if (k && m.avatar_rect && m.avatar_rect.w > 0 && m.avatar_rect.h > 0) {
+          liveRectBySpeaker[k] = m.avatar_rect;
+          msgAvatarUrlCache[k] = `/api/media/crop?x=${m.avatar_rect.x}&y=${m.avatar_rect.y}&w=${m.avatar_rect.w}&h=${m.avatar_rect.h}&key=${encodeURIComponent("msg:" + k)}`;
+        }
+      }
+
+      for (const m of messages || []) {
+        // Skip pure orphan timestamp rows completely before emitting any divider
+        if (m.msg_type === "system" && m.time && (m.content || "").trim() === m.time.trim()) {
+          continue;
+        }
         if (m.time && m.time !== lastTime) {
           html += `<div class="time-divider">${esc(m.time)}</div>`;
           lastTime = m.time;
-        }
-        if (m.msg_type === "system" && m.time && (m.content || "").trim() === m.time.trim()) {
-          continue;
         }
         const side = m.msg_type === "system" ? "system" : (m.is_self === true ? "me" : "other");
         let inner = "";
@@ -1886,7 +2016,10 @@
             inner = `<div class="file-card" style="cursor:pointer;" onclick="extractMedia(${m.index}, 'media', false)"><div class="file-icon">🖼️</div><div><div style="font-weight:500;font-size:13px;">${esc(m.content)}</div><div style="font-size:11px;opacity:.78;">${isLoading ? "正在載入圖片／媒體..." : "點擊直接載入圖片與內容"}</div></div></div>`;
           }
         } else {
-          inner = `<div class="msg-text">${esc(m.content)}</div>`;
+          const quoteHtml = (m.quote && (m.quote.author || m.quote.text))
+            ? `<div class="quote-block">${m.quote.author ? `<div class="quote-author">${esc(m.quote.author)}</div>` : ""}${m.quote.text ? `<div class="quote-body">${esc(m.quote.text)}</div>` : ""}</div>`
+            : "";
+          inner = `${quoteHtml}<div class="msg-text">${esc(m.content)}</div>`;
         }
 
         const isMediaMsg = ["image", "video", "media", "attachment"].includes(m.msg_type);
@@ -1900,9 +2033,20 @@
         ` : "";
 
         const msgAvatarKey = m.is_self ? "_self" : (m.sender || currentChat || "");
-        const msgAvatar = (side !== "system" && screenCaptureEnabled && m.avatar_rect && m.avatar_rect.w > 0 && m.avatar_rect.h > 0)
-          ? `<div class="msg-avatar"><img src="/api/media/crop?x=${m.avatar_rect.x}&y=${m.avatar_rect.y}&w=${m.avatar_rect.w}&h=${m.avatar_rect.h}&key=${encodeURIComponent("msg:" + msgAvatarKey)}" alt="" onerror="this.parentElement.remove()" /></div>`
-          : "";
+        const avLabel = m.is_self ? "我" : (m.sender || currentChat || "?");
+        let msgAvatar = "";
+        if (side !== "system") {
+          const rect = (m.avatar_rect && m.avatar_rect.w > 0 && m.avatar_rect.h > 0) ? m.avatar_rect : liveRectBySpeaker[msgAvatarKey];
+          let imgUrl = "";
+          if (screenCaptureEnabled) {
+            if (rect) {
+              imgUrl = `/api/media/crop?x=${rect.x}&y=${rect.y}&w=${rect.w}&h=${rect.h}&key=${encodeURIComponent("msg:" + msgAvatarKey)}`;
+            } else {
+              imgUrl = msgAvatarUrlCache[msgAvatarKey] || `/api/media/crop?key=${encodeURIComponent("msg:" + msgAvatarKey)}`;
+            }
+          }
+          msgAvatar = `<div class="msg-avatar" data-msg-av-key="${esc(msgAvatarKey)}" style="background:${hashColor(avLabel)}"><span>${esc(initials(avLabel))}</span>${imgUrl ? `<img src="${imgUrl}" alt="" onerror="this.remove()" />` : ""}</div>`;
+        }
 
         html += `
           <div class="msg-group ${side}" data-msg-idx="${m.index}">

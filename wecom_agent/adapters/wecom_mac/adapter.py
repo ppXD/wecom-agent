@@ -732,6 +732,7 @@ class WeComMacAdapter(BaseIMAdapter):
                 content = ""
                 sender = ""
                 ts = ""
+                quote_obj: Optional[Dict[str, str]] = None
                 is_self: Optional[bool] = (
                     False
                     if sender_btn_title
@@ -818,9 +819,30 @@ class WeComMacAdapter(BaseIMAdapter):
                         msg_type = "text"
                         quote_labels = [t for t in non_ts_texts if t.endswith((":", "："))]
                         if quote_labels and len(text_areas) >= 2:
-                            q_body = text_areas[0].replace("\ufffc", "[表情]").strip()
-                            reply_body = "\n".join(t.replace("\ufffc", "[表情]").strip() for t in text_areas[1:])
-                            content = f"「{quote_labels[0]} {q_body}」\n{reply_body}"
+                            q_author_raw = quote_labels[0].strip()
+                            q_author_clean = q_author_raw.rstrip(":：").strip()
+                            reply_body = text_areas[-1].replace("\ufffc", "[表情]").strip()
+                            q_parts = [
+                                t.replace("\ufffc", "[表情]").strip()
+                                for t in text_areas[:-1]
+                                if t.strip() and t.strip().rstrip(":：").strip() != q_author_clean
+                            ]
+                            # Also check non_ts_texts after quote_labels[0] if text_areas[:-1] was empty
+                            if not q_parts:
+                                q_idx = non_ts_texts.index(quote_labels[0])
+                                extra_q = [t for t in non_ts_texts[q_idx + 1:] if t.strip() and t.strip() != q_author_raw]
+                                if extra_q:
+                                    q_parts = extra_q
+                            q_body = "\n".join(q_parts).strip() or text_areas[0].replace("\ufffc", "[表情]").strip()
+                            quote_obj = {"author": q_author_raw, "text": q_body}
+                            content = reply_body or q_body
+                        elif quote_labels and len(text_areas) == 1:
+                            q_author_raw = quote_labels[0].strip()
+                            q_idx = non_ts_texts.index(quote_labels[0])
+                            extra_q = [t for t in non_ts_texts[q_idx + 1:] if t.strip() and t.strip() != q_author_raw]
+                            if extra_q:
+                                quote_obj = {"author": q_author_raw, "text": "\n".join(extra_q).strip()}
+                            content = text_areas[0].replace("\ufffc", "[表情]").strip()
                         else:
                             content = joined_text.replace("\ufffc", "[表情]").strip()
                 elif avatar_x is not None:
@@ -844,10 +866,15 @@ class WeComMacAdapter(BaseIMAdapter):
                     sender = ""
                     content = " | ".join(non_ts_texts)
                 elif static_texts:
-                    msg_type = "system"
-                    is_self = None
-                    sender = ""
-                    content = " | ".join(static_texts)
+                    # Offscreen recycled rich-card/image rows sometimes expose only their timestamp;
+                    # distinguish tall media rows (>48px) from pure timestamp dividers (<=48px).
+                    row_sz = ax.get_size(row)
+                    if row_sz and row_sz[1] > 48:
+                        msg_type = "media"
+                        is_self = False
+                        content = "[圖片 / 媒體卡片]"
+                    else:
+                        continue
                 else:
                     continue
 
@@ -867,6 +894,7 @@ class WeComMacAdapter(BaseIMAdapter):
                         is_self=is_self,
                         media_rect=media_rect,
                         avatar_rect=avatar_rect,
+                        quote=quote_obj,
                     )
                 )
             return messages
@@ -1054,6 +1082,90 @@ class WeComMacAdapter(BaseIMAdapter):
                         time.sleep(0.07)
                         _, rem = _scan_visible_slice()
                         pos_idx += step
+            finally:
+                if sb is not None and orig_scroll is not None:
+                    try:
+                        ax.set_float(sb, "AXValue", orig_scroll)
+                    except Exception:
+                        pass
+        return captured
+
+    def capture_message_avatars(
+        self, limit: int = 40, skip_keys: Optional[Sequence[str]] = None
+    ) -> Dict[str, bytes]:
+        """Silently capture unique speaker 30x30 avatars in the current chat by scanning msg_table and restoring scroll."""
+        if not ax.has_screen_capture_permission():
+            return {}
+        skip = set(skip_keys or ())
+        captured: Dict[str, bytes] = {}
+        with self._ui_lock:
+            panes = self._locate_panes()
+            table = panes.get("msg_table")
+            sb = panes.get("msg_scrollbar")
+            if not table:
+                return {}
+            vp_y = self._table_viewport_y(table, panes.get("window"))
+            if not vp_y:
+                return {}
+            sa_top, sa_bot = vp_y
+            table_pos = ax.get_point(table)
+            table_size = ax.get_size(table)
+            mid_x = (table_pos[0] + table_size[0] / 2.0) if (table_pos and table_size) else None
+            chat_name = self.get_current_chat()
+            rows = ax.get_rows(table)
+            if not rows:
+                return {}
+            target_rows = rows[-limit:] if limit > 0 else rows
+            orig_scroll = ax.get_float(sb, "AXValue") if sb else None
+
+            def _scan_visible() -> int:
+                uncached_offscreen = 0
+                for row in target_rows:
+                    cells = ax.get_children(row)
+                    if not cells:
+                        continue
+                    av_x: Optional[float] = None
+                    av_y: Optional[float] = None
+                    sender_btn = ""
+                    for ch in ax.get_children(cells[0]):
+                        role = ax.get_str(ch, "AXRole")
+                        if role == "AXImage" and av_x is None:
+                            d = (ax.get_str(ch, "AXDescription") or "").strip()
+                            sz = ax.get_size(ch)
+                            if sz and 20 <= sz[0] <= 42 and 20 <= sz[1] <= 42 and not d:
+                                pt = ax.get_point(ch)
+                                if pt:
+                                    av_x, av_y = pt[0], pt[1]
+                        elif role == "AXButton" and not sender_btn:
+                            bt = (ax.get_str(ch, "AXTitle") or "").strip()
+                            if bt and bt not in ("按钮", "按鈕", "Button", "转发", "轉發", "下载", "下載", "更多", "播放", "暂停", "重新编辑"):
+                                bsz = ax.get_size(ch)
+                                if bsz and 12 <= bsz[1] <= 28:
+                                    sender_btn = bt
+                    if av_x is None or av_y is None:
+                        continue
+                    is_self = False if sender_btn else ((av_x > mid_x) if mid_x is not None else False)
+                    key = "_self" if is_self else (sender_btn or chat_name)
+                    if not key or key in skip or key in captured:
+                        continue
+                    if sa_top <= av_y and av_y + 30 <= sa_bot:
+                        png = ax.capture_window_rect_png(self.pid, av_x, av_y, 30, 30)
+                        if png:
+                            captured[key] = png
+                    else:
+                        uncached_offscreen += 1
+                return uncached_offscreen
+
+            try:
+                rem = _scan_visible()
+                if rem > 0 and sb is not None:
+                    # Step backwards through at most 4 viewport stops to pick up remaining speaker avatars
+                    for frac in (0.75, 0.5, 0.25, 0.0):
+                        if rem <= 0:
+                            break
+                        ax.set_float(sb, "AXValue", frac)
+                        time.sleep(0.07)
+                        rem = _scan_visible()
             finally:
                 if sb is not None and orig_scroll is not None:
                     try:

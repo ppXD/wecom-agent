@@ -328,6 +328,38 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
             parsed = urlparse(self.path)
             path = parsed.path
 
+            # Silently sync unique speaker avatars for current chat into _MEDIA_CACHE
+            if path == "/api/messages/sync_avatars":
+                try:
+                    payload = self._read_json()
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": {"code": "INVALID_JSON", "message": str(exc)}}, status=400)
+                    return
+                limit = min(80, max(10, int(payload.get("limit", 40))))
+                now = time.time()
+                with _MEDIA_CACHE_LOCK:
+                    cached_keys = [
+                        k[4:]
+                        for k, (ts, _) in _MEDIA_CACHE.items()
+                        if k.startswith("msg:") and (now - ts < _MEDIA_CACHE_TTL)
+                    ]
+                try:
+                    with bus._exec_lock:
+                        captured = bus.adapter.capture_message_avatars(limit=limit, skip_keys=cached_keys)
+                    ts_now = time.time()
+                    with _MEDIA_CACHE_LOCK:
+                        for key, png in captured.items():
+                            if len(_MEDIA_CACHE) >= _MEDIA_CACHE_MAX:
+                                oldest = min(_MEDIA_CACHE.items(), key=lambda kv: kv[1][0])[0]
+                                _MEDIA_CACHE.pop(oldest, None)
+                            _MEDIA_CACHE[f"msg:{key}"] = (ts_now, png)
+                    self._send_json(
+                        {"ok": True, "data": {"synced": len(captured), "keys": list(captured.keys())}}
+                    )
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": {"code": "AVATAR_SYNC_FAILED", "message": str(exc)}}, status=500)
+                return
+
             # Silently sync real WeCom avatars for a paginated slice of sessions into cache
             if path == "/api/sessions/sync_avatars":
                 try:

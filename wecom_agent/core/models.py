@@ -31,6 +31,7 @@ class ChatMessage:
     is_self: Optional[bool] = None
     media_rect: Optional[Dict[str, int]] = None
     avatar_rect: Optional[Dict[str, int]] = None
+    quote: Optional[Dict[str, str]] = None
 
 
 @dataclass
