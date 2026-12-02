@@ -732,7 +732,11 @@ class WeComMacAdapter(BaseIMAdapter):
                 content = ""
                 sender = ""
                 ts = ""
-                is_self: Optional[bool] = (avatar_x > mid_x) if (avatar_x is not None and mid_x is not None) else None
+                is_self: Optional[bool] = (
+                    False
+                    if sender_btn_title
+                    else ((avatar_x > mid_x) if (avatar_x is not None and mid_x is not None) else None)
+                )
                 media_rect: Optional[Dict[str, int]] = None
 
                 # Separate timestamps from quoted authors / durations
@@ -795,8 +799,8 @@ class WeComMacAdapter(BaseIMAdapter):
                 elif text_areas:
                     joined_text = "\n".join(text_areas)
                     cleaned_text = joined_text.replace("\ufffc", "").strip()
-                    if avatar_x is None:
-                        # Centered system / recall / group-event notices in WeCom have no 30x30 avatar
+                    if avatar_x is None and not sender_btn_title and not has_button and len(text_areas) == 1:
+                        # Centered system / recall / group-event notices in WeCom have no avatar & no buttons
                         msg_type = "system"
                         is_self = None
                         sender = ""
@@ -1065,99 +1069,109 @@ class WeComMacAdapter(BaseIMAdapter):
 
         with self._ui_lock:
             self.activate_window()
-            row, mid_x = self._ensure_msg_row_visible(msg_index)
-            panes = self._locate_panes()
-            msg_table = panes.get("msg_table")
-            msg_vp_y = self._table_viewport_y(msg_table, panes.get("window")) if msg_table else None
+            panes0 = self._locate_panes()
+            sb0 = panes0.get("msg_scrollbar")
+            orig_msg_scroll = ax.get_float(sb0, "AXValue") if sb0 else None
+            try:
+                row, mid_x = self._ensure_msg_row_visible(msg_index)
+                panes = self._locate_panes()
+                msg_table = panes.get("msg_table")
+                msg_vp_y = self._table_viewport_y(msg_table, panes.get("window")) if msg_table else None
 
-            # Inspect row geometry for an accurate live visual snapshot fallback
-            avatar_x: Optional[float] = None
-            avatar_y: Optional[float] = None
-            large_rect: Optional[Tuple[float, float, float, float]] = None
-            has_sender_btn = False
-            is_emoji_only = False
-            for cell in ax.get_children(row):
-                for ch in ax.get_children(cell):
-                    role = ax.get_str(ch, "AXRole")
-                    if role == "AXImage":
-                        sz = ax.get_size(ch)
-                        d = (ax.get_str(ch, "AXDescription") or "").strip()
-                        if not sz:
-                            continue
-                        w, h = sz
-                        pt = ax.get_point(ch)
-                        if not pt:
-                            continue
-                        if avatar_x is None and 20 <= w <= 42 and 20 <= h <= 42 and not d:
-                            avatar_x, avatar_y = pt[0], pt[1]
-                        elif (w > 45 or h > 45) and large_rect is None:
-                            large_rect = (pt[0], pt[1], w, h)
-                    elif role == "AXButton":
-                        bt = (ax.get_str(ch, "AXTitle") or "").strip()
-                        if bt and bt not in ("按钮", "按鈕", "Button", "转发", "轉發", "下载", "下載"):
-                            bsz = ax.get_size(ch)
-                            if bsz and 12 <= bsz[1] <= 28:
-                                has_sender_btn = True
-                    elif role == "AXTextArea":
-                        v = (ax.get_str(ch, "AXValue") or "").strip()
-                        if v and not v.replace("\ufffc", "").strip():
-                            is_emoji_only = True
+                # Inspect row geometry for an accurate live visual snapshot fallback
+                avatar_x: Optional[float] = None
+                avatar_y: Optional[float] = None
+                large_rect: Optional[Tuple[float, float, float, float]] = None
+                has_sender_btn = False
+                is_emoji_only = False
+                for cell in ax.get_children(row):
+                    for ch in ax.get_children(cell):
+                        role = ax.get_str(ch, "AXRole")
+                        if role == "AXImage":
+                            sz = ax.get_size(ch)
+                            d = (ax.get_str(ch, "AXDescription") or "").strip()
+                            if not sz:
+                                continue
+                            w, h = sz
+                            pt = ax.get_point(ch)
+                            if not pt:
+                                continue
+                            if avatar_x is None and 20 <= w <= 42 and 20 <= h <= 42 and not d:
+                                avatar_x, avatar_y = pt[0], pt[1]
+                            elif (w > 45 or h > 45) and large_rect is None:
+                                large_rect = (pt[0], pt[1], w, h)
+                        elif role == "AXButton":
+                            bt = (ax.get_str(ch, "AXTitle") or "").strip()
+                            if bt and bt not in ("按钮", "按鈕", "Button", "转发", "轉發", "下载", "下載"):
+                                bsz = ax.get_size(ch)
+                                if bsz and 12 <= bsz[1] <= 28:
+                                    has_sender_btn = True
+                        elif role == "AXTextArea":
+                            v = (ax.get_str(ch, "AXValue") or "").strip()
+                            if v and not v.replace("\ufffc", "").strip():
+                                is_emoji_only = True
 
-            snap_png: Optional[bytes] = None
-            if ax.has_screen_capture_permission():
-                if large_rect:
-                    snap_png = ax.capture_window_rect_png(self.pid, *large_rect)
-                elif avatar_x is not None:
-                    rpt = ax.get_point(row)
-                    rsz = ax.get_size(row)
-                    if rpt and rsz:
-                        is_self = (avatar_x > mid_x) if mid_x is not None else False
-                        y_pad = 22.0 if (has_sender_btn and not is_self) else 0.0
-                        y0 = (avatar_y + y_pad) if avatar_y is not None else rpt[1]
-                        if is_emoji_only:
-                            mx = (avatar_x - 54.0) if is_self else (avatar_x + 38.0)
-                            snap_png = ax.capture_window_rect_png(self.pid, mx, y0, 46.0, 44.0)
-                        else:
-                            h0 = min(max(70.0, (rpt[1] + rsz[1]) - y0 - 6.0), 340.0)
-                            if msg_vp_y:
-                                y0 = max(y0, msg_vp_y[0])
-                                h0 = max(50.0, min(h0, msg_vp_y[1] - y0))
-                            mx = (avatar_x - 280.0) if is_self else (avatar_x + 40.0)
-                            snap_png = ax.capture_window_rect_png(self.pid, mx, y0, 265.0, h0)
+                snap_png: Optional[bytes] = None
+                if ax.has_screen_capture_permission():
+                    if large_rect:
+                        snap_png = ax.capture_window_rect_png(self.pid, *large_rect)
+                    elif avatar_x is not None:
+                        rpt = ax.get_point(row)
+                        rsz = ax.get_size(row)
+                        if rpt and rsz:
+                            is_self = (avatar_x > mid_x) if (mid_x is not None and not has_sender_btn) else False
+                            y_pad = 22.0 if (has_sender_btn and not is_self) else 0.0
+                            y0 = (avatar_y + y_pad) if avatar_y is not None else rpt[1]
+                            if is_emoji_only:
+                                mx = (avatar_x - 54.0) if is_self else (avatar_x + 38.0)
+                                snap_png = ax.capture_window_rect_png(self.pid, mx, y0, 46.0, 44.0)
+                            else:
+                                h0 = min(max(70.0, (rpt[1] + rsz[1]) - y0 - 6.0), 340.0)
+                                if msg_vp_y:
+                                    y0 = max(y0, msg_vp_y[0])
+                                    h0 = max(50.0, min(h0, msg_vp_y[1] - y0))
+                                mx = (avatar_x - 280.0) if is_self else (avatar_x + 40.0)
+                                snap_png = ax.capture_window_rect_png(self.pid, mx, y0, 265.0, h0)
 
-            # Try native WeCom "复制" (Copy) to extract the real MP4 video / full-res image / file
-            pt = self._find_row_bubble_point(row, mid_x)
-            extracted: Dict[str, Any] = {"kind": "none"}
-            if pt:
-                ax.clear_clipboard()
-                chosen = ax.click_context_menu_at(self._app, pt[0], pt[1], ["复制", "複製", "Copy"], pid=self.pid)
-                if chosen:
-                    time.sleep(0.28)
-                    extracted = ax.read_clipboard_media(out_dir)
+                # Try native WeCom "复制" (Copy) to extract the real MP4 video / full-res image / file
+                pt = self._find_row_bubble_point(row, mid_x)
+                extracted: Dict[str, Any] = {"kind": "none"}
+                if pt:
+                    ax.clear_clipboard()
+                    chosen = ax.click_context_menu_at(self._app, pt[0], pt[1], ["复制", "複製", "Copy"], pid=self.pid)
+                    if chosen:
+                        time.sleep(0.28)
+                        extracted = ax.read_clipboard_media(out_dir)
 
-            if extracted.get("kind") in ("video", "image", "audio", "file"):
-                return extracted
+                if extracted.get("kind") in ("video", "image", "audio", "file"):
+                    return extracted
 
-            # If clipboard only returned text or nothing, save the live Retina snapshot if available
-            dest_dir = Path(out_dir)
-            dest_dir.mkdir(parents=True, exist_ok=True)
-            if snap_png:
-                snap_path = dest_dir / f"snap_{uuid.uuid4().hex[:10]}.png"
-                snap_path.write_bytes(snap_png)
-                return {
-                    "kind": "snapshot",
-                    "path": str(snap_path),
-                    "stored_name": snap_path.name,
-                    "name": snap_path.name,
-                    "mime": "image/png",
-                    "size": len(snap_png),
-                    "text": extracted.get("text", ""),
-                }
+                # If clipboard only returned text or nothing, save the live Retina snapshot if available
+                dest_dir = Path(out_dir)
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                if snap_png:
+                    snap_path = dest_dir / f"snap_{uuid.uuid4().hex[:10]}.png"
+                    snap_path.write_bytes(snap_png)
+                    return {
+                        "kind": "snapshot",
+                        "path": str(snap_path),
+                        "stored_name": snap_path.name,
+                        "name": snap_path.name,
+                        "mime": "image/png",
+                        "size": len(snap_png),
+                        "text": extracted.get("text", ""),
+                    }
 
-            if extracted.get("kind") == "text":
-                return extracted
+                if extracted.get("kind") == "text":
+                    return extracted
 
-            raise IMAdapterError(f"訊息列 {msg_index} 暫無法提取媒體內容，請嘗試在企業微信開啟。", code="ACTION_UNAVAILABLE")
+                raise IMAdapterError(f"訊息列 {msg_index} 暫無法提取媒體內容，請嘗試在企業微信開啟。", code="ACTION_UNAVAILABLE")
+            finally:
+                if sb0 is not None and orig_msg_scroll is not None:
+                    try:
+                        ax.set_float(sb0, "AXValue", orig_msg_scroll)
+                    except Exception:
+                        pass
 
     # --- 4. Messages: Draft, Send, Rich Media & Interactive ---
 
