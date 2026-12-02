@@ -54,10 +54,14 @@ class TestShadowStore(unittest.TestCase):
                 self.assertEqual([m["content"] for m in stored_msgs], ["old1", "old2", "[語音 5秒]", "brand new"])
                 self.assertEqual(stored_msgs[2].get("_transcript"), "你好這是語音轉文字")
 
-                # Search across both text and voice transcripts
+                # Search across both text and voice transcripts (FTS5 trigram >=3 chars + 2-char CJK fallback)
                 hits = store.search_messages("語音轉文字")
                 self.assertEqual(len(hits), 1)
                 self.assertEqual(hits[0]["chat"], "Alice")
+                hits_short = store.search_messages("你好")
+                self.assertEqual(len(hits_short), 1)
+                # Special punctuation must never trigger FTS5 syntax errors
+                self.assertEqual(store.search_messages("foo:bar-baz*\"test\""), [])
 
                 # Changed preview marks session dirty again
                 s2 = [
@@ -263,6 +267,30 @@ class TestHttpShadowEndpoints(unittest.TestCase):
                 with urllib.request.urlopen(f"{base}/api/media/crop?key=sess:persist_test") as r:
                     raw = r.read()
                 self.assertEqual(raw, b"\x89PNG\r\n\x1a\nFAKEPNG")
+
+                # /v1/health endpoint (<1ms, zero AX touch)
+                with urllib.request.urlopen(f"{base}/v1/health") as r:
+                    h = json.loads(r.read().decode("utf-8"))
+                self.assertTrue(h["ok"])
+                self.assertEqual(h["data"]["status"], "healthy")
+
+                # SSE Last-Event-ID replay: publish 2 events, reconnect with Last-Event-ID: 1 -> replays event #2!
+                ev1 = bus.events.publish({"type": "session.updated", "chat": "A", "timestamp": time.time()})
+                ev2 = bus.events.publish({"type": "message.created", "chat": "A", "message": {"content": "replayed!"}, "timestamp": time.time()})
+                self.assertEqual(ev2["seq"], ev1["seq"] + 1)
+                req_sse = urllib.request.Request(
+                    f"{base}/v1/events/stream",
+                    headers={"Last-Event-ID": str(ev1["seq"])},
+                )
+                with urllib.request.urlopen(req_sse, timeout=3.0) as r:
+                    lines = []
+                    for _ in range(6):
+                        line = r.readline().decode("utf-8", errors="ignore").strip()
+                        lines.append(line)
+                        if line.startswith("data: "):
+                            break
+                data_line = next((l for l in lines if l.startswith("data: ")), "")
+                self.assertIn("replayed!", data_line)
             finally:
                 srv.shutdown()
                 srv.server_close()

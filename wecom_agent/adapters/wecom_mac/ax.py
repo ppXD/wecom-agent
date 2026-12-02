@@ -41,6 +41,8 @@ _ax.AXUIElementCreateApplication.restype = c_void_p
 _ax.AXUIElementCreateApplication.argtypes = [c_int32]
 _ax.AXUIElementCopyAttributeValue.restype = c_int32
 _ax.AXUIElementCopyAttributeValue.argtypes = [c_void_p, c_void_p, POINTER(c_void_p)]
+_ax.AXUIElementCopyMultipleAttributeValues.restype = c_int32
+_ax.AXUIElementCopyMultipleAttributeValues.argtypes = [c_void_p, c_void_p, c_uint32, POINTER(c_void_p)]
 _ax.AXUIElementSetAttributeValue.restype = c_int32
 _ax.AXUIElementSetAttributeValue.argtypes = [c_void_p, c_void_p, c_void_p]
 _ax.AXUIElementIsAttributeSettable.restype = c_int32
@@ -63,6 +65,8 @@ _cf.CFArrayGetCount.restype = c_int64
 _cf.CFArrayGetCount.argtypes = [c_void_p]
 _cf.CFArrayGetValueAtIndex.restype = c_void_p
 _cf.CFArrayGetValueAtIndex.argtypes = [c_void_p, c_int64]
+_cf.CFArrayCreate.restype = c_void_p
+_cf.CFArrayCreate.argtypes = [c_void_p, POINTER(c_void_p), c_int64, c_void_p]
 _cf.CFGetTypeID.restype = c_int64
 _cf.CFGetTypeID.argtypes = [c_void_p]
 _cf.CFStringGetTypeID.restype = c_int64
@@ -182,14 +186,39 @@ def request_screen_capture_permission() -> bool:
     return bool(_cg.CGRequestScreenCaptureAccess())
 
 
+_CF_KEY_CACHE: dict[str, int] = {}
+_CF_ARRAY_CACHE: dict[Tuple[str, ...], int] = {}
+_CF_STRING_TYPE_ID: Optional[int] = None
+
+
+def _intern_cfstr(name: str) -> int:
+    ref = _CF_KEY_CACHE.get(name)
+    if ref is None:
+        ref = cfstr(name)
+        _CF_KEY_CACHE[name] = ref
+    return ref
+
+
+def _intern_key_array(attrs: Tuple[str, ...]) -> int:
+    arr = _CF_ARRAY_CACHE.get(attrs)
+    if arr is None:
+        ptrs = (c_void_p * len(attrs))(*(_intern_cfstr(a) for a in attrs))
+        arr = _cf.CFArrayCreate(None, ptrs, len(attrs), None)
+        _CF_ARRAY_CACHE[attrs] = arr
+    return arr
+
+
 def cfstr(text: str) -> int:
     return _cf.CFStringCreateWithCString(None, text.encode("utf-8"), kCFStringEncodingUTF8)
 
 
 def cf_to_str(val: Optional[int]) -> Optional[str]:
+    global _CF_STRING_TYPE_ID
     if not val:
         return None
-    if _cf.CFGetTypeID(val) != _cf.CFStringGetTypeID():
+    if _CF_STRING_TYPE_ID is None:
+        _CF_STRING_TYPE_ID = _cf.CFStringGetTypeID()
+    if _cf.CFGetTypeID(val) != _CF_STRING_TYPE_ID:
         return None
     length = _cf.CFStringGetLength(val)
     max_bytes = _cf.CFStringGetMaximumSizeForEncoding(length, kCFStringEncodingUTF8) + 1
@@ -204,14 +233,43 @@ def create_app_element(pid: int) -> AXRef:
 
 
 def get_attr_raw(el: int, name: str) -> Tuple[int, Optional[int]]:
-    key = cfstr(name)
+    key = _intern_cfstr(name)
     out = c_void_p()
+    err = _ax.AXUIElementCopyAttributeValue(el, key, byref(out))
+    return err, out.value
+
+
+def get_multi_attrs(el: int, attrs: Tuple[str, ...]) -> dict[str, object]:
+    """Fetch multiple AX attributes in a SINGLE Mach IPC round-trip (AXUIElementCopyMultipleAttributeValues)."""
+    cf_keys = _intern_key_array(attrs)
+    out = c_void_p()
+    res: dict[str, object] = {}
+    err = _ax.AXUIElementCopyMultipleAttributeValues(el, cf_keys, 0, byref(out))
+    if err != 0 or not out.value:
+        return res
     try:
-        err = _ax.AXUIElementCopyAttributeValue(el, key, byref(out))
-        return err, out.value
+        cnt = _cf.CFArrayGetCount(out.value)
+        n = min(cnt, len(attrs))
+        for i in range(n):
+            v = _cf.CFArrayGetValueAtIndex(out.value, i)
+            if not v:
+                continue
+            name = attrs[i]
+            if name == "AXPosition":
+                pt = CGPoint()
+                if _ax.AXValueGetValue(v, kAXValueCGPointType, byref(pt)):
+                    res[name] = (float(pt.x), float(pt.y))
+            elif name == "AXSize":
+                sz = CGSize()
+                if _ax.AXValueGetValue(v, kAXValueCGSizeType, byref(sz)):
+                    res[name] = (float(sz.width), float(sz.height))
+            else:
+                s = cf_to_str(v)
+                if s is not None:
+                    res[name] = s
     finally:
-        if key:
-            _cf.CFRelease(key)
+        _cf.CFRelease(out.value)
+    return res
 
 
 def get_str(el: int, name: str) -> Optional[str]:
@@ -803,3 +861,48 @@ def get_user_idle_seconds() -> float:
         return max(0.0, float(_cg.CGEventSourceSecondsSinceLastEventType(0, 0xFFFFFFFF)))
     except Exception:
         return 0.0
+
+
+_WECOM_STAT_CACHE_TS: float = 0.0
+_WECOM_STAT_PATHS: List[str] = []
+
+
+def probe_wecom_activity_mtime_ns() -> int:
+    """Zero-read filesystem mtime wakeup bell on macOS WeCom container metadata.
+
+    Strictly calls os.stat() only (never opens or reads any WeCom file).
+    Returns max mtime_ns across watched paths, or 0 if unavailable.
+    """
+    import glob
+    import os
+
+    global _WECOM_STAT_CACHE_TS, _WECOM_STAT_PATHS
+    now = time.time()
+    if not _WECOM_STAT_PATHS or (now - _WECOM_STAT_CACHE_TS) > 30.0:
+        base = os.path.expanduser("~/Library/Containers/com.tencent.WeWorkMac/Data/Documents")
+        if not os.path.isdir(base):
+            return 0
+        found: List[str] = [
+            os.path.join(base, "local_storage_index.db"),
+            os.path.join(base, "local_storage_index.db-wal"),
+        ]
+        for pat in (
+            os.path.join(base, "Profiles", "*", "Messages*", "Info.db-wal"),
+            os.path.join(base, "Profiles", "*", "Messages*", "Session.db-wal"),
+            os.path.join(base, "Profiles", "*", "Messages*", "SessionFTS.db-wal"),
+            os.path.join(base, "Profiles", "*", "Messages*", "Info.db"),
+            os.path.join(base, "Profiles", "*", "Messages*", "Session.db"),
+        ):
+            found.extend(glob.glob(pat)[:8])
+        _WECOM_STAT_PATHS = found
+        _WECOM_STAT_CACHE_TS = now
+
+    max_ns = 0
+    for path in _WECOM_STAT_PATHS:
+        try:
+            st = os.stat(path)
+            if st.st_mtime_ns > max_ns:
+                max_ns = st.st_mtime_ns
+        except OSError:
+            pass
+    return max_ns

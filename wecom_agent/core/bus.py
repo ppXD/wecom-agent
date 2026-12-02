@@ -19,14 +19,17 @@ from .timeparse import parse_wecom_timestamp
 
 
 class EventBus:
-    def __init__(self, max_history: int = 100) -> None:
+    def __init__(self, max_history: int = 250) -> None:
         self._history: Deque[Dict[str, Any]] = deque(maxlen=max_history)
         self._subscribers: List[queue.Queue] = []
         self._lock = threading.Lock()
+        self._seq: int = 0
 
     def publish(self, event: Any) -> Dict[str, Any]:
         payload = dict(event) if isinstance(event, dict) else asdict(event)
         with self._lock:
+            self._seq += 1
+            payload["seq"] = self._seq
             self._history.appendleft(payload)
             dead: List[queue.Queue] = []
             for q in self._subscribers:
@@ -37,6 +40,13 @@ class EventBus:
             for q in dead:
                 self._subscribers.remove(q)
         return payload
+
+    def since(self, last_seq: int, limit: int = 100) -> List[Dict[str, Any]]:
+        """Return missed events with seq > last_seq in chronological (oldest -> newest) order."""
+        with self._lock:
+            missed = [ev for ev in self._history if int(ev.get("seq", 0)) > last_seq]
+        missed.reverse()
+        return missed[-limit:]
 
     def recent(self, limit: int = 50) -> List[Dict[str, Any]]:
         with self._lock:

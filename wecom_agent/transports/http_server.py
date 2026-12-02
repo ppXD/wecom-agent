@@ -119,6 +119,8 @@ def _llm_chat_complete(
 
 def make_handler(bus: CommandBus, enable_web_ui: bool = True):
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
         def log_message(self, format: str, *args: Any) -> None:
             return
 
@@ -128,6 +130,7 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             self.wfile.write(body)
 
@@ -240,7 +243,23 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                 self._respond_action("message.list", {"target": target, "limit": limit, "freshness": freshness})
                 return
 
-            if path in ("/api/shadow/stats", "/v1/shadow/stats"):
+            if path in ("/v1/health", "/healthz", "/api/health"):
+                sh_stats = bus.shadow.stats() if bus.shadow else None
+                self._send_json(
+                    {
+                        "ok": True,
+                        "data": {
+                            "status": "healthy",
+                            "adapter": bus.adapter.adapter_id,
+                            "platform": bus.adapter.platform_name,
+                            "shadow_running": bool(bus.syncer and bus.syncer.running),
+                            "store": sh_stats,
+                        },
+                    }
+                )
+                return
+
+            if path in ("/api/shadow/stats", "/v1/shadow/stats", "/v1/shadow/status"):
                 if bus.syncer:
                     data = bus.syncer.status()
                 elif bus.shadow:
@@ -325,21 +344,40 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                 return
 
             if path in ("/api/events/stream", "/v1/events/stream"):
+                self.close_connection = True
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                 self.send_header("Cache-Control", "no-cache")
-                self.send_header("Connection", "keep-alive")
+                self.send_header("Connection", "close")
                 self.end_headers()
+                last_id_raw = (self.headers.get("Last-Event-ID") or qs.get("last_event_id", [""])[0] or "").strip()
+                last_seq = int(last_id_raw) if last_id_raw.isdigit() else 0
                 sub = bus.events.subscribe()
                 try:
                     self.wfile.write(b": connected\n\n")
                     self.wfile.flush()
+                    sent_seq = last_seq
+                    if last_seq > 0:
+                        for missed in bus.events.since(last_seq):
+                            ev_seq = int(missed.get("seq", 0))
+                            data = json.dumps(missed, ensure_ascii=False).encode("utf-8")
+                            frame = f"id: {ev_seq}\nevent: message\ndata: ".encode("utf-8") + data + b"\n\n"
+                            self.wfile.write(frame)
+                            if ev_seq > sent_seq:
+                                sent_seq = ev_seq
+                        self.wfile.flush()
                     while True:
                         try:
                             ev = sub.get(timeout=15.0)
+                            ev_seq = int(ev.get("seq", 0))
+                            if ev_seq and ev_seq <= sent_seq:
+                                continue
                             data = json.dumps(ev, ensure_ascii=False).encode("utf-8")
-                            self.wfile.write(b"event: message\ndata: " + data + b"\n\n")
+                            prefix = f"id: {ev_seq}\n" if ev_seq else ""
+                            self.wfile.write(f"{prefix}event: message\ndata: ".encode("utf-8") + data + b"\n\n")
                             self.wfile.flush()
+                            if ev_seq > sent_seq:
+                                sent_seq = ev_seq
                         except queue.Empty:
                             self.wfile.write(b": heartbeat\n\n")
                             self.wfile.flush()
@@ -681,27 +719,52 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
             route_map = {
                 "/api/chat/switch": "session.switch",
                 "/v1/sessions/switch": "session.switch",
+                "/api/sessions/pin": "session.pin",
+                "/v1/sessions/pin": "session.pin",
+                "/api/sessions/mute": "session.mute",
+                "/v1/sessions/mute": "session.mute",
+                "/api/sessions/mark_read": "session.mark_read",
+                "/v1/sessions/mark_read": "session.mark_read",
+                "/api/sessions/digest": "session.digest",
+                "/v1/sessions/digest": "session.digest",
                 "/api/messages/send": "message.send",
                 "/v1/messages/send": "message.send",
                 "/api/messages/send_at": "message.send_at",
+                "/v1/messages/send_at": "message.send_at",
                 "/api/messages/send_image": "message.send_image",
+                "/v1/messages/send_image": "message.send_image",
                 "/api/messages/send_files": "message.send_files",
+                "/v1/messages/send_files": "message.send_files",
                 "/api/messages/draft": "message.draft.set",
+                "/v1/messages/draft": "message.draft.set",
                 "/api/messages/quote": "message.quote_reply",
+                "/v1/messages/quote": "message.quote_reply",
                 "/api/messages/forward": "message.forward",
+                "/v1/messages/forward": "message.forward",
                 "/api/messages/recall": "message.recall",
+                "/v1/messages/recall": "message.recall",
                 "/api/messages/copy": "message.copy_text",
+                "/v1/messages/copy": "message.copy_text",
                 "/api/messages/transcribe": "message.voice.transcribe",
+                "/v1/messages/transcribe": "message.voice.transcribe",
                 "/api/messages/transcribe_batch": "message.voice.transcribe_batch",
+                "/v1/messages/transcribe_batch": "message.voice.transcribe_batch",
                 "/api/messages/load_more": "message.history.load_more",
+                "/v1/messages/load_more": "message.history.load_more",
                 "/api/messages/list_since": "message.list_since",
-                "/api/sessions/digest": "session.digest",
+                "/v1/messages/list_since": "message.list_since",
                 "/api/media/open": "message.media.open",
+                "/v1/media/open": "message.media.open",
                 "/api/listeners/add": "listener.add",
+                "/v1/listeners/add": "listener.add",
                 "/api/listeners/remove": "listener.remove",
+                "/v1/listeners/remove": "listener.remove",
                 "/api/listeners/mode": "listener.mode.set",
+                "/v1/listeners/mode": "listener.mode.set",
                 "/api/listeners/start": "listener.start",
+                "/v1/listeners/start": "listener.start",
                 "/api/listeners/stop": "listener.stop",
+                "/v1/listeners/stop": "listener.stop",
             }
             if path in route_map:
                 self._respond_action(route_map[path], payload)

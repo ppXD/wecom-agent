@@ -202,3 +202,16 @@ class BaseIMAdapter(ABC):
 
     @abstractmethod
     def stop_listening(self) -> None: ...
+
+    # --- 7. Generic CQRS Read-Model Sync Hooks (Optional, Platform-Agnostic) ---
+    def activity_fingerprint(self) -> int:
+        """Return a cheap monotonic activity token (e.g. OS stat mtime_ns or webhook seq) to wake the CQRS syncer."""
+        return 0
+
+    def session_total_count(self) -> int:
+        """Return total available sessions in the IM client for background lazy-sweep progress tracking."""
+        return 0
+
+    def user_idle_seconds(self) -> float:
+        """Return seconds since last local user HID activity for safe idle background hydration."""
+        return 0.0

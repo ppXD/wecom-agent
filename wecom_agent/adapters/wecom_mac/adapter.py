@@ -62,6 +62,8 @@ class WeComMacAdapter(BaseIMAdapter):
         self._stop_event = threading.Event()
         self._listen_thread: Optional[threading.Thread] = None
         self._listening = False
+        self._panes_cache: Optional[Dict[str, int]] = None
+        self._panes_cache_ts: float = 0.0
 
     @property
     def adapter_id(self) -> str:
@@ -112,7 +114,17 @@ class WeComMacAdapter(BaseIMAdapter):
                 return w
         return wins[0]
 
-    def _locate_panes(self) -> Dict[str, int]:
+    def _invalidate_panes_cache(self) -> None:
+        self._panes_cache = None
+        self._panes_cache_ts = 0.0
+
+    def _locate_panes(self, force_refresh: bool = False) -> Dict[str, int]:
+        now = time.monotonic()
+        if not force_refresh and self._panes_cache is not None and (now - self._panes_cache_ts) < 4.0:
+            st = self._panes_cache.get("session_table")
+            mt = self._panes_cache.get("msg_table")
+            if st and mt and ax.get_str(st, "AXRole") == "AXTable" and ax.get_str(mt, "AXRole") == "AXTable":
+                return self._panes_cache
         win = self._main_window()
         win_children = ax.get_children(win)
         panes: Dict[str, int] = {"window": win}
@@ -194,6 +206,8 @@ class WeComMacAdapter(BaseIMAdapter):
                 if text_areas:
                     panes["input_area"] = text_areas[0]
 
+        self._panes_cache = panes
+        self._panes_cache_ts = time.monotonic()
         return panes
 
     def _find_session_row(self, target: str, exact: bool = False, row_index: Optional[int] = None) -> Optional[int]:
@@ -528,17 +542,19 @@ class WeComMacAdapter(BaseIMAdapter):
                     unread = ""
                     avatar_rect: Optional[Dict[str, int]] = None
                     for ch in ax.get_children(cells[0]):
-                        role = ax.get_str(ch, "AXRole")
+                        attrs = ax.get_multi_attrs(ch, ("AXRole", "AXValue", "AXTitle"))
+                        role = attrs.get("AXRole")
                         if role == "AXStaticText":
-                            texts.append((ax.get_str(ch, "AXValue") or "").strip())
+                            texts.append(str(attrs.get("AXValue") or "").strip())
                         elif role == "AXButton":
-                            t = (ax.get_str(ch, "AXTitle") or "").strip()
+                            t = str(attrs.get("AXTitle") or "").strip()
                             if t:
                                 unread = t
-                        elif role == "AXImage" and avatar_rect is None:
-                            sz = ax.get_size(ch)
+                        elif role == "AXImage" and not _bg and avatar_rect is None:
+                            g = ax.get_multi_attrs(ch, ("AXSize", "AXPosition"))
+                            sz = g.get("AXSize")
                             if sz and 32 <= sz[0] <= 54 and 32 <= sz[1] <= 54:
-                                pt = ax.get_point(ch)
+                                pt = g.get("AXPosition")
                                 in_vp = (
                                     pt is not None
                                     and (
@@ -597,6 +613,15 @@ class WeComMacAdapter(BaseIMAdapter):
         if split_idx > 0:
             for i in range(split_idx):
                 sessions[i].pinned = True
+
+    def activity_fingerprint(self) -> int:
+        return ax.probe_wecom_activity_mtime_ns()
+
+    def session_total_count(self) -> int:
+        return self.get_session_total_count()
+
+    def user_idle_seconds(self) -> float:
+        return ax.get_user_idle_seconds()
 
     def get_session_total_count(self) -> int:
         """Fast count of total rows in WeCom's session_table without scrolling."""
@@ -674,13 +699,15 @@ class WeComMacAdapter(BaseIMAdapter):
             if target_row is not None:
                 err = ax.set_bool(target_row, "AXSelected", True)
                 if err == 0:
+                    self._invalidate_panes_cache()
                     for _ in range(12):
                         time.sleep(0.04)
+                        self._invalidate_panes_cache()
                         cur = self.get_current_chat()
                         if cur and (cur == target or target in cur):
                             break
                     # Anchor switched chat at bottom (latest messages) and allow brief layout settle
-                    panes_after = self._locate_panes()
+                    panes_after = self._locate_panes(force_refresh=True)
                     sb_after = panes_after.get("msg_scrollbar")
                     if sb_after:
                         ax.set_float(sb_after, "AXValue", 1.0)
@@ -792,28 +819,30 @@ class WeComMacAdapter(BaseIMAdapter):
                 quote_btn_bottom: Optional[float] = None
 
                 for ch in children:
-                    role = ax.get_str(ch, "AXRole")
+                    attrs = ax.get_multi_attrs(
+                        ch, ("AXRole", "AXValue", "AXTitle", "AXDescription", "AXPosition", "AXSize")
+                    )
+                    role = attrs.get("AXRole")
                     if role == "AXTextArea":
-                        v = (ax.get_str(ch, "AXValue") or "").strip()
+                        v = str(attrs.get("AXValue") or "").strip()
                         if v:
-                            raw_text_areas.append((v, ax.get_point(ch), ax.get_size(ch)))
+                            raw_text_areas.append((v, attrs.get("AXPosition"), attrs.get("AXSize")))
                     elif role == "AXStaticText":
-                        v = (ax.get_str(ch, "AXValue") or "").strip()
+                        v = str(attrs.get("AXValue") or "").strip()
                         if v:
                             static_texts.append(v)
                     elif role == "AXImage":
-                        d = (ax.get_str(ch, "AXDescription") or "").strip()
+                        d = str(attrs.get("AXDescription") or "").strip()
                         if d:
                             img_descs.append(d)
-                        sz = ax.get_size(ch)
+                        sz = attrs.get("AXSize")
                         if sz:
                             w, h = sz
+                            pt = attrs.get("AXPosition")
                             if avatar_x is None and 20 <= w <= 42 and 20 <= h <= 42 and not d:
-                                pt = ax.get_point(ch)
                                 if pt:
                                     avatar_x, avatar_y = pt[0], pt[1]
                             elif (w > 45 or h > 45) and large_img_rect is None:
-                                pt = ax.get_point(ch)
                                 if pt:
                                     large_img_rect = {
                                         "x": int(round(pt[0])),
@@ -823,14 +852,13 @@ class WeComMacAdapter(BaseIMAdapter):
                                     }
                     elif role == "AXButton":
                         has_button = True
-                        bt = (ax.get_str(ch, "AXTitle") or "").strip()
-                        bsz = ax.get_size(ch)
+                        bt = str(attrs.get("AXTitle") or "").strip()
+                        bsz = attrs.get("AXSize")
+                        bpt = attrs.get("AXPosition")
                         if not bt and bsz and 14 <= bsz[0] <= 26 and 14 <= bsz[1] <= 26:
-                            bpt = ax.get_point(ch)
                             if bpt:
                                 small_icon_btns.append((bpt, bsz))
                         elif bt in ("按钮", "按鈕", "Button") and bsz and quote_btn_bottom is None:
-                            bpt = ax.get_point(ch)
                             if bpt:
                                 quote_btn_bottom = bpt[1] + bsz[1]
                         elif (

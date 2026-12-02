@@ -51,11 +51,15 @@ class ShadowStore:
         self._init_schema()
 
     def _init_schema(self) -> None:
+        self._has_fts5 = False
         with self._lock:
             cur = self._conn.cursor()
             if str(self.db_path) != ":memory:":
                 cur.execute("PRAGMA journal_mode=WAL")
                 cur.execute("PRAGMA synchronous=NORMAL")
+                cur.execute("PRAGMA mmap_size=67108864")
+            cur.execute("PRAGMA temp_store=MEMORY")
+            cur.execute("PRAGMA cache_size=-16000")
             cur.execute("PRAGMA busy_timeout=5000")
             cur.executescript(
                 """
@@ -113,6 +117,41 @@ class ShadowStore:
             scols = {r[1] for r in cur.execute("PRAGMA table_info(sessions)").fetchall()}
             if "pinned" not in scols:
                 cur.execute("ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+
+            # Optional O(log N) FTS5 trigram index (external-content, zero duplicate storage, trigger-maintained)
+            try:
+                fts_exists = cur.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages_fts'"
+                ).fetchone()
+                cur.executescript(
+                    """
+                    CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+                        content, transcript, sender,
+                        content='messages', content_rowid='rowid',
+                        tokenize='trigram'
+                    );
+                    CREATE TRIGGER IF NOT EXISTS trg_messages_fts_ai AFTER INSERT ON messages BEGIN
+                        INSERT INTO messages_fts(rowid, content, transcript, sender)
+                        VALUES (new.rowid, new.content, new.transcript, new.sender);
+                    END;
+                    CREATE TRIGGER IF NOT EXISTS trg_messages_fts_ad AFTER DELETE ON messages BEGIN
+                        INSERT INTO messages_fts(messages_fts, rowid, content, transcript, sender)
+                        VALUES ('delete', old.rowid, old.content, old.transcript, old.sender);
+                    END;
+                    CREATE TRIGGER IF NOT EXISTS trg_messages_fts_au AFTER UPDATE OF content, transcript, sender ON messages BEGIN
+                        INSERT INTO messages_fts(messages_fts, rowid, content, transcript, sender)
+                        VALUES ('delete', old.rowid, old.content, old.transcript, old.sender);
+                        INSERT INTO messages_fts(rowid, content, transcript, sender)
+                        VALUES (new.rowid, new.content, new.transcript, new.sender);
+                    END;
+                    """
+                )
+                if not fts_exists:
+                    cur.execute("INSERT INTO messages_fts(messages_fts) VALUES('rebuild')")
+                self._has_fts5 = True
+            except sqlite3.OperationalError:
+                self._has_fts5 = False
+
             self._conn.commit()
 
     def close(self) -> None:
@@ -364,11 +403,21 @@ class ShadowStore:
                 prev_last_idx = int(prev_rows[-1]["msg_index"])
                 norm_last_idx = int(normalized[-1].get("index", -1))
 
-                # 1. Exact check for unchanged tail
+                # 1. Exact check for unchanged tail -> zero-write no-op fast path!
                 tail_len = len(norm_sigs)
                 prev_tail_sigs = prev_sigs[-tail_len:] if len(prev_sigs) >= tail_len else prev_sigs
                 if len(prev_tail_sigs) == tail_len and prev_tail_sigs == norm_sigs:
-                    new_tail = []
+                    if mark_clean:
+                        cur.execute(
+                            """
+                            INSERT INTO sessions (name, dirty, last_synced_at, updated_at)
+                            VALUES (?, 0, ?, ?)
+                            ON CONFLICT(name) DO UPDATE SET dirty = 0, last_synced_at = excluded.last_synced_at, updated_at = excluded.updated_at
+                            """,
+                            (chat, now, now),
+                        )
+                        self._conn.commit()
+                    return []
                 else:
                     # 2. Fast & exact path when WeCom's monotonic AXRow index advanced
                     if norm_last_idx > prev_last_idx:
@@ -529,8 +578,42 @@ class ShadowStore:
         q = (query or "").strip()
         if not q:
             return []
-        like = f"%{q}%"
+        max_lim = max(1, limit)
         with self._lock:
+            # Fast O(log N) FTS5 trigram path for queries >= 3 chars (safe phrase quoting handles special chars)
+            if self._has_fts5 and len(q) >= 3:
+                fts_q = '"' + q.replace('"', '""') + '"'
+                try:
+                    if chat:
+                        rows = self._conn.execute(
+                            """
+                            SELECT m.chat, m.msg_index, m.msg_type, m.content, m.sender, m.time_str, m.transcript
+                            FROM messages_fts f
+                            JOIN messages m ON m.rowid = f.rowid
+                            WHERE messages_fts MATCH ? AND m.chat = ?
+                            ORDER BY m.updated_at DESC, m.sort_pos DESC
+                            LIMIT ?
+                            """,
+                            (fts_q, chat, max_lim),
+                        ).fetchall()
+                    else:
+                        rows = self._conn.execute(
+                            """
+                            SELECT m.chat, m.msg_index, m.msg_type, m.content, m.sender, m.time_str, m.transcript
+                            FROM messages_fts f
+                            JOIN messages m ON m.rowid = f.rowid
+                            WHERE messages_fts MATCH ?
+                            ORDER BY m.updated_at DESC, m.sort_pos DESC
+                            LIMIT ?
+                            """,
+                            (fts_q, max_lim),
+                        ).fetchall()
+                    return [dict(r) for r in rows]
+                except sqlite3.OperationalError:
+                    pass
+
+            # Fallback for 1-2 char CJK/short queries or builds without FTS5
+            like = f"%{q}%"
             if chat:
                 rows = self._conn.execute(
                     """
@@ -540,7 +623,7 @@ class ShadowStore:
                     ORDER BY updated_at DESC, sort_pos DESC
                     LIMIT ?
                     """,
-                    (chat, like, like, like, max(1, limit)),
+                    (chat, like, like, like, max_lim),
                 ).fetchall()
             else:
                 rows = self._conn.execute(
@@ -551,7 +634,7 @@ class ShadowStore:
                     ORDER BY updated_at DESC, sort_pos DESC
                     LIMIT ?
                     """,
-                    (like, like, like, max(1, limit)),
+                    (like, like, like, max_lim),
                 ).fetchall()
         return [dict(r) for r in rows]
 
@@ -613,6 +696,7 @@ class ShadowStore:
             a_cnt = self._conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
         return {
             "db_path": str(self.db_path),
+            "fts5_enabled": bool(self._has_fts5),
             "sessions": int(s_cnt),
             "pinned_sessions": int(p_cnt),
             "dirty_sessions": int(d_cnt),
@@ -622,59 +706,26 @@ class ShadowStore:
         }
 
 
-_WECOM_STAT_CACHE_TS: float = 0.0
-_WECOM_STAT_PATHS: List[str] = []
-
-
 def probe_wecom_activity_mtime_ns() -> int:
-    """Zero-read filesystem mtime wakeup bell on macOS WeCom container metadata.
-
-    Strictly calls os.stat() only (never opens or reads any WeCom file).
-    Returns max mtime_ns across watched paths, or 0 on non-macOS / unavailable.
-    """
-    global _WECOM_STAT_CACHE_TS, _WECOM_STAT_PATHS
+    """Backwards-compatible alias delegating to macOS WeCom adapter's zero-read stat probe."""
     if sys.platform != "darwin":
         return 0
-    now = time.time()
-    if not _WECOM_STAT_PATHS or (now - _WECOM_STAT_CACHE_TS) > 30.0:
-        base = os.path.expanduser("~/Library/Containers/com.tencent.WeWorkMac/Data/Documents")
-        if not os.path.isdir(base):
-            return 0
-        found: List[str] = [
-            os.path.join(base, "local_storage_index.db"),
-            os.path.join(base, "local_storage_index.db-wal"),
-        ]
-        for pat in (
-            os.path.join(base, "Profiles", "*", "Messages*", "Info.db-wal"),
-            os.path.join(base, "Profiles", "*", "Messages*", "Session.db-wal"),
-            os.path.join(base, "Profiles", "*", "Messages*", "SessionFTS.db-wal"),
-            os.path.join(base, "Profiles", "*", "Messages*", "Info.db"),
-            os.path.join(base, "Profiles", "*", "Messages*", "Session.db"),
-        ):
-            found.extend(glob.glob(pat)[:8])
-        _WECOM_STAT_PATHS = found
-        _WECOM_STAT_CACHE_TS = now
-
-    max_ns = 0
-    for path in _WECOM_STAT_PATHS:
-        try:
-            st = os.stat(path)
-            if st.st_mtime_ns > max_ns:
-                max_ns = st.st_mtime_ns
-        except OSError:
-            pass
-    return max_ns
+    try:
+        from ..adapters.wecom_mac.ax import probe_wecom_activity_mtime_ns as _mac_probe
+        return _mac_probe()
+    except Exception:
+        return 0
 
 
 class RealtimeShadowSyncer:
-    """CQRS Read-Model Syncer: fast mtime wakeup + full lazy session sweep + idle dirty-chat hydration."""
+    """Platform-agnostic CQRS Read-Model Syncer: activity wakeup + lazy full sweep + idle dirty hydration."""
 
     def __init__(
         self,
         adapter: Any,
         store: ShadowStore,
         on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
-        mtime_probe: Callable[[], int] = probe_wecom_activity_mtime_ns,
+        mtime_probe: Optional[Callable[[], int]] = None,
         top_sessions: int = 25,
         wakeup_poll_s: float = 0.18,
         heartbeat_s: float = 2.0,
@@ -686,7 +737,12 @@ class RealtimeShadowSyncer:
         self.adapter = adapter
         self.store = store
         self.on_event = on_event
-        self.mtime_probe = mtime_probe
+        if mtime_probe is not None:
+            self.mtime_probe = mtime_probe
+        elif hasattr(adapter, "activity_fingerprint"):
+            self.mtime_probe = adapter.activity_fingerprint
+        else:
+            self.mtime_probe = lambda: 0
         self.top_sessions = top_sessions
         self.wakeup_poll_s = wakeup_poll_s
         self.heartbeat_s = heartbeat_s
@@ -830,7 +886,9 @@ class RealtimeShadowSyncer:
         try:
             if self._sweep_offset <= self.top_sessions:
                 self._sweep_started_at = time.time() - 5.0
-                if hasattr(self.adapter, "get_session_total_count"):
+                if hasattr(self.adapter, "session_total_count"):
+                    self._sweep_total_rows = int(self.adapter.session_total_count() or 0)
+                elif hasattr(self.adapter, "get_session_total_count"):
                     self._sweep_total_rows = int(self.adapter.get_session_total_count() or 0)
             try:
                 batch = self.adapter.list_sessions(limit=self.sweep_chunk_size, offset=self._sweep_offset, _bg=True)
@@ -872,7 +930,12 @@ class RealtimeShadowSyncer:
             return None
         fg_idle = now - self._last_fg_at
         os_idle = fg_idle
-        if hasattr(self.adapter, "get_user_idle_seconds"):
+        if hasattr(self.adapter, "user_idle_seconds"):
+            try:
+                os_idle = float(self.adapter.user_idle_seconds())
+            except Exception:
+                os_idle = fg_idle
+        elif hasattr(self.adapter, "get_user_idle_seconds"):
             try:
                 os_idle = float(self.adapter.get_user_idle_seconds())
             except Exception:

@@ -63,7 +63,8 @@ class MCPStdioServer:
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=15.0) as resp:
+                req_timeout = max(30.0, float(arguments.get("timeout_seconds", 0) or 0) + 10.0)
+                with urllib.request.urlopen(req, timeout=req_timeout) as resp:
                     return json.loads(resp.read().decode("utf-8"))
             except (urllib.error.URLError, TimeoutError, ConnectionError):
                 pass
