@@ -156,6 +156,53 @@ class TestPattern4DaemonWebAndSSE(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_logo_media_upload_range_stream_and_local_ai_copilot(self) -> None:
+        _, srv, port = self._start_server(enable_web_ui=True)
+        base = f"http://127.0.0.1:{port}"
+        try:
+            # 1. Logo SVG served cleanly
+            with urllib.request.urlopen(f"{base}/assets/logo.svg", timeout=5) as r_logo:
+                self.assertIn("image/svg+xml", r_logo.headers["Content-Type"])
+                self.assertIn(b"<svg", r_logo.read())
+
+            # 2. Binary media upload & Range streaming playback
+            sample_bytes = b"0123456789ABCDEF" * 4
+            up_req = urllib.request.Request(
+                f"{base}/api/upload",
+                data=sample_bytes,
+                headers={"X-Filename": "clip.mp4"},
+                method="POST",
+            )
+            with urllib.request.urlopen(up_req, timeout=5) as r_up:
+                up_body = json.loads(r_up.read().decode("utf-8"))
+            self.assertTrue(up_body["ok"])
+            self.assertEqual(up_body["data"]["kind"], "video")
+
+            range_req = urllib.request.Request(f"{base}{up_body['data']['url']}", headers={"Range": "bytes=0-9"})
+            with urllib.request.urlopen(range_req, timeout=5) as r_rng:
+                self.assertEqual(r_rng.status, 206)
+                self.assertEqual(r_rng.read(), b"0123456789")
+
+            # 3. Local zero-key AI summarize & draft modes
+            for mode in ("summarize", "draft"):
+                ai_req = urllib.request.Request(
+                    f"{base}/api/ai/run",
+                    data=json.dumps({
+                        "mode": mode,
+                        "chat": "研發測試群",
+                        "messages": [{"msg_type": "text", "content": "明天下午發版", "is_self": False, "time": "今天 10:00"}],
+                    }).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(ai_req, timeout=5) as r_ai:
+                    ai_body = json.loads(r_ai.read().decode("utf-8"))
+                self.assertTrue(ai_body["ok"])
+                self.assertTrue(ai_body["data"]["text"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,19 +1,88 @@
-"""HTTP/REST + SSE + Generic /v1/execute + /v1/schema Daemon & Web Console server."""
+"""HTTP/REST + SSE + Media Upload/Streaming + AI Copilot + Web Console server."""
 
 from __future__ import annotations
 
 import json
+import mimetypes
 import queue
+import tempfile
+import urllib.error
+import urllib.request
+import uuid
+from collections import Counter
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from ..core.bus import CommandBus
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 SPEC_PATH = Path(__file__).resolve().parent.parent / "spec" / "actions.schema.json"
+ASSETS_DIR = Path(__file__).resolve().parent.parent.parent / "assets"
+UPLOAD_DIR = Path(tempfile.gettempdir()) / "wecom_agent_uploads"
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _local_summarize(chat: str, messages: list[dict[str, Any]], prompt: str = "") -> str:
+    """Zero-API-key structured local digest fallback."""
+    if not messages:
+        return f"「{chat}」在所選範圍內沒有可總結的訊息。"
+    counts = Counter(m.get("msg_type", "unknown") for m in messages)
+    times = [m["time"] for m in messages if m.get("time")]
+    span = f"{times[0]} ～ {times[-1]}" if len(times) >= 2 else (times[0] if times else "近期")
+    text_msgs = [m for m in messages if m.get("msg_type") == "text" and m.get("content", "").strip()]
+    lines = [
+        f"### {chat} · 對話速覽",
+        f"- **時間範圍**：{span}",
+        f"- **訊息統計**：共 {len(messages)} 則（"
+        + "、".join(f"{k}: {v}" for k, v in counts.items())
+        + "）",
+    ]
+    if text_msgs:
+        lines.append("- **關鍵文字摘錄**：")
+        for m in text_msgs[-8:]:
+            who = m.get("sender") or ("我" if m.get("is_self") else "對方")
+            snippet = m["content"].replace("\n", " ").strip()[:120]
+            lines.append(f"  - [{who}] {snippet}")
+    if counts.get("voice", 0) > 0:
+        lines.append(f"- **提示**：包含 {counts['voice']} 則語音訊息，可點擊「語音轉文字」後重新總結以獲得完整內容。")
+    if prompt:
+        lines.append(f"\n> 註：目前使用本機快速摘要模式（未設定外部 LLM API Key）；在右上角「AI 設定」填入 OpenAI 相容端點即可啟用大模型深度回答「{prompt[:40]}」。")
+    return "\n".join(lines)
+
+
+def _llm_chat_complete(
+    base_url: str,
+    api_key: str,
+    model: str,
+    system_prompt: str,
+    user_prompt: str,
+) -> str:
+    url = base_url.rstrip("/")
+    if not url.endswith("/chat/completions"):
+        url = url + "/chat/completions"
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        "temperature": 0.3,
+    }
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=45.0) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    return data["choices"][0]["message"]["content"].strip()
 
 
 def make_handler(bus: CommandBus, enable_web_ui: bool = True):
@@ -30,13 +99,39 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
             self.end_headers()
             self.wfile.write(body)
 
-        def _send_file(self, path: Path, content_type: str) -> None:
+        def _send_file(self, path: Path, content_type: str | None = None) -> None:
             if not path.is_file():
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
+            ctype = content_type or mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+            size = path.stat().st_size
+            range_hdr = self.headers.get("Range")
+            if range_hdr and range_hdr.startswith("bytes="):
+                try:
+                    spec = range_hdr.replace("bytes=", "").split(",")[0].strip()
+                    start_s, end_s = spec.split("-")
+                    start = int(start_s) if start_s else 0
+                    end = int(end_s) if end_s else size - 1
+                    end = min(end, size - 1)
+                    if start <= end < size:
+                        length = end - start + 1
+                        with path.open("rb") as fh:
+                            fh.seek(start)
+                            chunk = fh.read(length)
+                        self.send_response(HTTPStatus.PARTIAL_CONTENT)
+                        self.send_header("Content-Type", ctype)
+                        self.send_header("Accept-Ranges", "bytes")
+                        self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                        self.send_header("Content-Length", str(length))
+                        self.end_headers()
+                        self.wfile.write(chunk)
+                        return
+                except Exception:
+                    pass
             data = path.read_bytes()
             self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Accept-Ranges", "bytes")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -70,6 +165,15 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                             "endpoints": ["/v1/execute", "/v1/schema", "/v1/events/stream", "/api/status"],
                         }
                     )
+                return
+
+            if path == "/assets/logo.svg":
+                self._send_file(ASSETS_DIR / "logo.svg", "image/svg+xml")
+                return
+
+            if path.startswith("/api/uploads/"):
+                safe_name = Path(unquote(path[len("/api/uploads/"):])).name
+                self._send_file(UPLOAD_DIR / safe_name)
                 return
 
             if path in ("/api/schema", "/v1/schema"):
@@ -176,10 +280,82 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
         def do_POST(self) -> None:
             parsed = urlparse(self.path)
             path = parsed.path
+
+            # Raw binary upload for drag-and-drop / file picker media preview & send
+            if path == "/api/upload":
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                if length <= 0 or length > 50 * 1024 * 1024:
+                    self._send_json({"ok": False, "error": {"code": "INVALID_PARAMS", "message": "File size must be 1B..50MB"}}, status=400)
+                    return
+                orig_name = unquote(self.headers.get("X-Filename", "upload.bin"))
+                safe_base = Path(orig_name).name or "upload.bin"
+                stored_name = f"{uuid.uuid4().hex[:8]}_{safe_base}"
+                dest = UPLOAD_DIR / stored_name
+                dest.write_bytes(self.rfile.read(length))
+                mime = mimetypes.guess_type(safe_base)[0] or "application/octet-stream"
+                kind = "image" if mime.startswith("image/") else ("video" if mime.startswith("video/") else ("audio" if mime.startswith("audio/") else "file"))
+                self._send_json(
+                    {
+                        "ok": True,
+                        "data": {
+                            "name": safe_base,
+                            "path": str(dest),
+                            "url": f"/api/uploads/{stored_name}",
+                            "mime": mime,
+                            "kind": kind,
+                            "size": length,
+                        },
+                    }
+                )
+                return
+
             try:
                 payload = self._read_json()
             except Exception as exc:
                 self._send_json({"ok": False, "error": {"code": "INVALID_JSON", "message": str(exc)}}, status=400)
+                return
+
+            # AI Copilot endpoint (works locally out-of-the-box, upgrades seamlessly with any OpenAI-compatible LLM)
+            if path == "/api/ai/run":
+                mode = str(payload.get("mode", "summarize"))  # summarize | draft | ask
+                chat = str(payload.get("chat", "") or "")
+                messages = list(payload.get("messages") or [])
+                prompt = str(payload.get("prompt", "") or "")
+                llm = payload.get("llm") or {}
+                base_url = str(llm.get("base_url", "")).strip()
+                api_key = str(llm.get("api_key", "")).strip()
+                model = str(llm.get("model", "gpt-4o-mini")).strip() or "gpt-4o-mini"
+
+                if base_url:
+                    transcript = "\n".join(
+                        f"[{m.get('time', '')}] {m.get('sender') or ('我' if m.get('is_self') else '對方')} ({m.get('msg_type')}): {m.get('content', '')}"
+                        for m in messages[-80:]
+                    )
+                    if mode == "draft":
+                        sys_p = "你是專業簡潔的企業微信助理。根據對話脈絡草擬一則自然、禮貌、可直接發送的回覆，只輸出回覆正文，不要加多餘解釋。"
+                        usr_p = f"聊天對象：{chat}\n\n最近對話：\n{transcript}\n\n回覆方向：{prompt or '自然得體地跟進回應'}"
+                    elif mode == "ask":
+                        sys_p = "你是企業微信聊天記錄分析助手，請僅根據提供的對話內容以繁體中文簡潔回答。"
+                        usr_p = f"聊天對象：{chat}\n\n對話紀錄：\n{transcript}\n\n問題：{prompt}"
+                    else:
+                        sys_p = "你是高效的職場助理，請用繁體中文條列總結以下企業微信對話的核心重點、決議與待辦事項。"
+                        usr_p = f"聊天對象：{chat}\n\n對話紀錄：\n{transcript}\n\n補充指示：{prompt or '請整理重點與待辦'}"
+                    try:
+                        text = _llm_chat_complete(base_url, api_key, model, sys_p, usr_p)
+                        self._send_json({"ok": True, "data": {"provider": model, "text": text, "mode": mode}})
+                        return
+                    except Exception as exc:
+                        self._send_json({"ok": False, "error": {"code": "LLM_ERROR", "message": str(exc)}}, status=502)
+                        return
+
+                # Local zero-key fallback
+                if mode == "draft":
+                    last_other = next((m.get("content", "") for m in reversed(messages) if m.get("is_self") is False and m.get("msg_type") == "text"), "")
+                    draft_text = f"收到！關於「{last_other[:30]}」我這邊馬上確認，稍後同步你進度。" if last_other else "收到，我這邊確認一下馬上回覆你。"
+                    self._send_json({"ok": True, "data": {"provider": "local-heuristic", "text": draft_text, "mode": mode}})
+                    return
+                summary = _local_summarize(chat or "目前會話", messages, prompt=prompt)
+                self._send_json({"ok": True, "data": {"provider": "local-digest", "text": summary, "mode": mode}})
                 return
 
             if path == "/v1/execute":
@@ -206,7 +382,11 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                 "/api/messages/recall": "message.recall",
                 "/api/messages/copy": "message.copy_text",
                 "/api/messages/transcribe": "message.voice.transcribe",
+                "/api/messages/transcribe_batch": "message.voice.transcribe_batch",
                 "/api/messages/load_more": "message.history.load_more",
+                "/api/messages/list_since": "message.list_since",
+                "/api/sessions/digest": "session.digest",
+                "/api/media/open": "message.media.open",
                 "/api/listeners/add": "listener.add",
                 "/api/listeners/remove": "listener.remove",
                 "/api/listeners/mode": "listener.mode.set",

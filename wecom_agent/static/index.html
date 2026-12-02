@@ -1,343 +1,1306 @@
 <!DOCTYPE html>
-<html lang="zh-Hant">
+<html lang="zh-Hant" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>wecom-agent — Generic IM Console</title>
+  <title>wecom-agent</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/logo.svg" />
   <style>
     :root {
-      --bg: #0f1117;
-      --panel: #161a23;
-      --panel-2: #1d2230;
-      --border: #2a3142;
-      --text: #e6eaf2;
-      --muted: #8b95a7;
-      --accent: #4f8cff;
-      --accent-hover: #3b78eb;
-      --green: #22c55e;
-      --red: #ef4444;
-      --amber: #f59e0b;
-      --bubble-me: #1f4d3a;
-      --bubble-other: #232a3b;
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+      --radius-sm: 8px;
+      --radius-md: 14px;
+      --radius-lg: 18px;
+      --radius-pill: 999px;
+      --transition-theme: background-color 0.24s var(--ease), color 0.24s var(--ease), border-color 0.24s var(--ease), box-shadow 0.24s var(--ease);
     }
+
+    /* Light Theme — Apple / Google Alabaster Minimalism */
+    [data-theme="light"] {
+      --bg-app: #ffffff;
+      --bg-sidebar: #f7f8fa;
+      --bg-surface: #ffffff;
+      --bg-surface-hover: #eef1f6;
+      --bg-surface-active: #e8f0fe;
+      --bg-glass: rgba(255, 255, 255, 0.82);
+      --bg-input: #f3f4f7;
+      --bg-bubble-other: #f1f3f6;
+      --bg-bubble-me: #1a73e8;
+      --text-bubble-me: #ffffff;
+      --text-primary: #111827;
+      --text-secondary: #5f6368;
+      --text-muted: #8a92a1;
+      --border: rgba(15, 23, 42, 0.08);
+      --border-strong: rgba(15, 23, 42, 0.14);
+      --accent: #1a73e8;
+      --accent-soft: rgba(26, 115, 232, 0.10);
+      --accent-hover: #1557b0;
+      --green: #188038;
+      --green-soft: rgba(24, 128, 56, 0.12);
+      --red: #d93025;
+      --amber: #e37400;
+      --ai-grad: linear-gradient(135deg, #1a73e8 0%, #6366f1 55%, #06b6d4 100%);
+      --ai-soft: linear-gradient(135deg, rgba(26,115,232,0.08), rgba(99,102,241,0.08));
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 10px 30px rgba(15, 23, 42, 0.08);
+      --shadow-lg: 0 24px 60px rgba(15, 23, 42, 0.18);
+      --shimmer-a: #eef0f4;
+      --shimmer-b: #f7f8fb;
+    }
+
+    /* Dark Theme — Obsidian Minimalist Luxury */
+    [data-theme="dark"] {
+      --bg-app: #0b0d12;
+      --bg-sidebar: #10131b;
+      --bg-surface: #151923;
+      --bg-surface-hover: #1d2230;
+      --bg-surface-active: rgba(59, 130, 246, 0.16);
+      --bg-glass: rgba(11, 13, 18, 0.80);
+      --bg-input: #171c27;
+      --bg-bubble-other: #1b202d;
+      --bg-bubble-me: #2563eb;
+      --text-bubble-me: #ffffff;
+      --text-primary: #f3f4f6;
+      --text-secondary: #9aa4b5;
+      --text-muted: #687387;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --accent: #4f8cff;
+      --accent-soft: rgba(79, 140, 255, 0.15);
+      --accent-hover: #3b78eb;
+      --green: #34d399;
+      --green-soft: rgba(52, 211, 153, 0.15);
+      --red: #f87171;
+      --amber: #fbbf24;
+      --ai-grad: linear-gradient(135deg, #4f8cff 0%, #818cf8 55%, #22d3ee 100%);
+      --ai-soft: linear-gradient(135deg, rgba(79,140,255,0.14), rgba(129,140,248,0.14));
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+      --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.45);
+      --shadow-lg: 0 28px 70px rgba(0, 0, 0, 0.65);
+      --shimmer-a: #161a24;
+      --shimmer-b: #1e2433;
+    }
+
     * { box-sizing: border-box; }
-    body {
+    html, body {
       margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "Helvetica Neue", sans-serif;
-      background: var(--bg);
-      color: var(--text);
+      padding: 0;
+      height: 100%;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang TC", "Helvetica Neue", sans-serif;
+      background: var(--bg-app);
+      color: var(--text-primary);
+      -webkit-font-smoothing: antialiased;
+      transition: var(--transition-theme);
+    }
+
+    /* Subtle custom scrollbars */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
+    ::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
+
+    .app-shell {
+      display: grid;
+      grid-template-columns: 300px 1fr 356px;
       height: 100vh;
+      transition: grid-template-columns 0.28s var(--ease);
+    }
+    .app-shell.drawer-collapsed {
+      grid-template-columns: 300px 1fr 0px;
+    }
+
+    /* --- Left Sidebar --- */
+    .sidebar {
+      background: var(--bg-sidebar);
+      border-right: 1px solid var(--border);
       display: flex;
       flex-direction: column;
-      overflow: hidden;
+      min-height: 0;
+      transition: var(--transition-theme);
     }
-    header {
-      height: 54px;
-      padding: 0 18px;
-      background: var(--panel);
+    .sidebar-top {
+      height: 60px;
+      padding: 0 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
       border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 600;
+      font-size: 15px;
+      letter-spacing: -0.01em;
+    }
+    .brand img {
+      width: 28px;
+      height: 28px;
+      display: block;
+      transition: transform 0.25s var(--ease);
+    }
+    .brand:hover img { transform: scale(1.06) rotate(-3deg); }
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--text-muted);
+      transition: background 0.2s, box-shadow 0.2s;
+    }
+    .status-dot.ok { background: var(--green); box-shadow: 0 0 0 3px var(--green-soft); }
+    .status-dot.err { background: var(--red); }
+
+    .icon-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: var(--radius-sm);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background 0.16s var(--ease), color 0.16s var(--ease), transform 0.16s var(--ease), border-color 0.16s;
+    }
+    .icon-btn:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
+    .icon-btn:active { transform: scale(0.93); }
+    .icon-btn.active { background: var(--accent-soft); color: var(--accent); }
+    .icon-btn svg { width: 17px; height: 17px; stroke-width: 1.8; }
+
+    .search-wrap {
+      padding: 12px 14px 8px;
+      flex-shrink: 0;
+    }
+    .search-box {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    .search-box svg {
+      position: absolute;
+      left: 11px;
+      width: 15px;
+      height: 15px;
+      color: var(--text-muted);
+      pointer-events: none;
+    }
+    .search-box input {
+      width: 100%;
+      height: 36px;
+      padding: 0 34px 0 34px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-size: 13px;
+      outline: none;
+      transition: border-color 0.18s var(--ease), box-shadow 0.18s var(--ease), background 0.2s;
+    }
+    .search-box input:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+
+    .filter-pills {
+      padding: 4px 14px 10px;
+      display: flex;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .pill-tab {
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 4px 11px;
+      border-radius: var(--radius-pill);
+      cursor: pointer;
+      transition: all 0.16s var(--ease);
+    }
+    .pill-tab:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
+    .pill-tab.active { background: var(--text-primary); color: var(--bg-app); border-color: var(--text-primary); }
+
+    .session-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 4px 8px 14px;
+    }
+    .session-card {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      padding: 10px 10px;
+      border-radius: 12px;
+      cursor: pointer;
+      position: relative;
+      transition: background 0.16s var(--ease), transform 0.14s var(--ease);
+      margin-bottom: 2px;
+    }
+    .session-card:hover { background: var(--bg-surface-hover); }
+    .session-card:active { transform: scale(0.988); }
+    .session-card.active { background: var(--bg-surface-active); }
+    .avatar {
+      width: 40px;
+      height: 40px;
+      border-radius: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 600;
+      font-size: 14px;
+      color: #fff;
+      flex-shrink: 0;
+      user-select: none;
+    }
+    .session-body { flex: 1; min-width: 0; }
+    .session-row-top { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
+    .session-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .session-time { font-size: 11px; color: var(--text-muted); flex-shrink: 0; }
+    .session-row-bot { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: 3px; }
+    .session-preview {
+      font-size: 12px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .unread-badge {
+      min-width: 18px;
+      height: 18px;
+      padding: 0 5px;
+      border-radius: var(--radius-pill);
+      background: var(--accent);
+      color: #fff;
+      font-size: 10.5px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    /* --- Center Chat Pane --- */
+    .chat-pane {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      background: var(--bg-app);
+      position: relative;
+      transition: var(--transition-theme);
+    }
+    .chat-header {
+      height: 60px;
+      padding: 0 20px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-glass);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
       flex-shrink: 0;
+      z-index: 5;
     }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 15px; }
-    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
-    .dot.ok { background: var(--green); box-shadow: 0 0 8px var(--green); }
-    .dot.err { background: var(--red); }
-    .pill {
+    .chat-header-left { display: flex; align-items: center; gap: 11px; min-width: 0; }
+    .chat-header-title { font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .chat-header-sub { font-size: 11.5px; color: var(--text-muted); margin-top: 1px; }
+    .chat-header-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+
+    /* Theme Toggle Pill */
+    .theme-toggle {
+      height: 32px;
+      padding: 0 10px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-secondary);
       font-size: 12px;
-      padding: 3px 9px;
-      border-radius: 999px;
-      background: var(--panel-2);
-      border: 1px solid var(--border);
-      color: var(--muted);
-    }
-    .header-actions { display: flex; align-items: center; gap: 8px; }
-    button {
-      background: var(--panel-2);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 7px;
-      padding: 6px 12px;
-      font-size: 13px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
       cursor: pointer;
-      transition: background 0.15s, border-color 0.15s;
+      transition: all 0.2s var(--ease);
     }
-    button:hover { background: #262d3f; border-color: #3d4760; }
-    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 500; }
-    button.primary:hover { background: var(--accent-hover); }
-    button.danger { background: rgba(239,68,68,.15); border-color: rgba(239,68,68,.4); color: #fca5a5; }
-    button.small { padding: 3px 8px; font-size: 11px; }
-    main {
+    .theme-toggle:hover { border-color: var(--border-strong); color: var(--text-primary); }
+    .theme-toggle svg { width: 14px; height: 14px; }
+
+    /* Messages Stream */
+    .messages-wrap {
       flex: 1;
-      display: grid;
-      grid-template-columns: 300px 1fr 360px;
-      min-height: 0;
-    }
-    section {
+      overflow-y: auto;
+      padding: 18px 24px 20px;
       display: flex;
       flex-direction: column;
-      min-height: 0;
-      border-right: 1px solid var(--border);
+      gap: 10px;
+      scroll-behavior: smooth;
     }
-    section:last-child { border-right: none; }
-    .sec-head {
-      padding: 12px 14px;
-      border-bottom: 1px solid var(--border);
-      background: var(--panel);
+    .load-more-bar {
+      align-self: center;
+      margin-bottom: 6px;
+    }
+    .ghost-pill {
+      font-size: 12px;
+      color: var(--text-secondary);
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-pill);
+      padding: 5px 14px;
+      cursor: pointer;
+      transition: all 0.16s var(--ease);
+    }
+    .ghost-pill:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
+
+    @keyframes msgIn {
+      from { opacity: 0; transform: translateY(8px) scale(0.985); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .msg-group {
+      display: flex;
+      flex-direction: column;
+      max-width: 72%;
+      animation: msgIn 0.24s var(--ease) both;
+      position: relative;
+    }
+    .msg-group.me { align-self: flex-end; align-items: flex-end; }
+    .msg-group.other { align-self: flex-start; align-items: flex-start; }
+    .msg-group.system { align-self: center; align-items: center; max-width: 90%; }
+
+    .time-divider {
+      align-self: center;
+      font-size: 11px;
+      color: var(--text-muted);
+      padding: 6px 12px;
+      margin: 4px 0;
+    }
+    .msg-sender {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      margin: 0 4px 4px;
+      font-weight: 500;
+    }
+    .bubble-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      position: relative;
+    }
+    .msg-group.me .bubble-row { flex-direction: row-reverse; }
+
+    .bubble {
+      padding: 10px 14px;
+      border-radius: 18px;
+      font-size: 14px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
+      box-shadow: var(--shadow-sm);
+      transition: transform 0.15s var(--ease), box-shadow 0.15s var(--ease);
+    }
+    .msg-group.other .bubble {
+      background: var(--bg-bubble-other);
+      color: var(--text-primary);
+      border-bottom-left-radius: 5px;
+    }
+    .msg-group.me .bubble {
+      background: var(--bg-bubble-me);
+      color: var(--text-bubble-me);
+      border-bottom-right-radius: 5px;
+    }
+    .msg-group.system .bubble {
+      background: transparent;
+      box-shadow: none;
+      color: var(--text-muted);
+      font-size: 12px;
+      padding: 2px 10px;
+    }
+
+    /* Hover micro-actions next to bubble */
+    .msg-actions {
+      opacity: 0;
+      transform: translateY(2px);
+      display: flex;
+      gap: 3px;
+      transition: opacity 0.15s var(--ease), transform 0.15s var(--ease);
+      flex-shrink: 0;
+    }
+    .msg-group:hover .msg-actions { opacity: 1; transform: translateY(0); }
+    .mini-act {
+      height: 26px;
+      padding: 0 8px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-secondary);
+      font-size: 11px;
+      cursor: pointer;
+      transition: all 0.14s var(--ease);
+    }
+    .mini-act:hover { background: var(--bg-surface-hover); color: var(--text-primary); border-color: var(--border-strong); }
+
+    /* Rich Media Cards inside Bubbles */
+    .media-img-wrap {
+      position: relative;
+      border-radius: 12px;
+      overflow: hidden;
+      cursor: zoom-in;
+      background: rgba(0,0,0,0.06);
+      max-width: 280px;
+    }
+    .media-img-wrap img {
+      display: block;
+      max-width: 280px;
+      max-height: 280px;
+      object-fit: cover;
+      transition: transform 0.25s var(--ease);
+    }
+    .media-img-wrap:hover img { transform: scale(1.02); }
+
+    .media-video-card {
+      position: relative;
+      border-radius: 12px;
+      overflow: hidden;
+      min-width: 210px;
+      max-width: 280px;
+      background: #0f172a;
+      color: #fff;
+      cursor: pointer;
+    }
+    .media-video-card video {
+      display: block;
+      width: 100%;
+      max-height: 240px;
+      background: #000;
+    }
+    .video-placeholder {
+      height: 132px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      background: linear-gradient(145deg, #1e293b, #0f172a);
+    }
+    .play-circle {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      background: rgba(255,255,255,0.2);
+      backdrop-filter: blur(8px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: transform 0.2s var(--ease), background 0.2s;
+    }
+    .media-video-card:hover .play-circle { transform: scale(1.1); background: rgba(255,255,255,0.32); }
+    .video-badge {
+      position: absolute;
+      bottom: 8px;
+      right: 8px;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: rgba(0,0,0,0.65);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 500;
+    }
+
+    /* Voice Waveform Bubble */
+    .voice-card {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 175px;
+    }
+    .voice-bars {
+      display: flex;
+      align-items: center;
+      gap: 2.5px;
+      height: 22px;
+      flex: 1;
+    }
+    .voice-bar {
+      width: 3px;
+      border-radius: 3px;
+      background: currentColor;
+      opacity: 0.72;
+    }
+    .voice-dur { font-size: 12px; font-weight: 600; opacity: 0.9; }
+    .voice-transcript {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid rgba(128,128,128,0.25);
+      font-size: 12.5px;
+      line-height: 1.45;
+      opacity: 0.95;
+    }
+
+    .file-card {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 185px;
+    }
+    .file-icon {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      background: rgba(128,128,128,0.16);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    /* Composer Area */
+    .composer-shell {
+      padding: 10px 20px 16px;
+      border-top: 1px solid var(--border);
+      background: var(--bg-glass);
+      backdrop-filter: blur(14px);
+      flex-shrink: 0;
+    }
+    .ai-chips {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 9px;
+    }
+    .ai-chip {
+      font-size: 12px;
+      font-weight: 500;
+      padding: 5px 11px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border);
+      background: var(--ai-soft);
+      color: var(--text-primary);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: transform 0.15s var(--ease), border-color 0.15s, box-shadow 0.15s;
+    }
+    .ai-chip:hover { border-color: var(--accent); transform: translateY(-1px); box-shadow: var(--shadow-sm); }
+    .ai-chip:active { transform: scale(0.96); }
+
+    .staged-media {
+      display: none;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 9px;
+      padding: 8px;
+      border-radius: 12px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+    }
+    .staged-media.show { display: flex; }
+    .staged-item {
+      position: relative;
+      border-radius: 10px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 8px;
+      max-width: 240px;
+    }
+    .staged-item img, .staged-item video {
+      width: 52px;
+      height: 52px;
+      object-fit: cover;
+      border-radius: 6px;
+    }
+    .staged-rm {
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      border: none;
+      background: rgba(0,0,0,0.55);
+      color: #fff;
+      font-size: 12px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .composer-box {
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 10px 12px 8px;
+      transition: border-color 0.18s var(--ease), box-shadow 0.18s var(--ease);
+    }
+    .composer-box:focus-within {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+      background: var(--bg-surface);
+    }
+    .composer-box textarea {
+      width: 100%;
+      border: none;
+      background: transparent;
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 14px;
+      line-height: 1.45;
+      resize: none;
+      outline: none;
+      min-height: 40px;
+      max-height: 140px;
+    }
+    .composer-footer {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      font-size: 13px;
-      font-weight: 600;
+      margin-top: 6px;
+      padding-top: 6px;
+      border-top: 1px solid var(--border);
     }
-    .search-bar {
-      padding: 8px 12px;
-      border-bottom: 1px solid var(--border);
-      background: var(--panel);
-      display: flex;
-      gap: 6px;
-    }
-    input[type="text"], textarea {
-      width: 100%;
-      background: var(--bg);
-      color: var(--text);
+    .composer-tools { display: flex; align-items: center; gap: 4px; }
+    .at-inline {
+      width: 130px;
+      height: 28px;
+      border-radius: var(--radius-pill);
       border: 1px solid var(--border);
-      border-radius: 7px;
-      padding: 7px 10px;
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-size: 12px;
+      padding: 0 10px;
+      outline: none;
+    }
+    .at-inline:focus { border-color: var(--accent); }
+    .composer-right { display: flex; align-items: center; gap: 8px; }
+    .dry-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      color: var(--text-secondary);
+      cursor: pointer;
+      user-select: none;
+    }
+    .btn {
+      height: 32px;
+      padding: 0 14px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: all 0.16s var(--ease);
+    }
+    .btn:hover { background: var(--bg-surface-hover); }
+    .btn:active { transform: scale(0.96); }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .btn-ai {
+      background: var(--ai-grad);
+      border: none;
+      color: #fff;
+    }
+    .btn-ai:hover { opacity: 0.92; }
+
+    /* Drag & Drop Overlay */
+    .drop-overlay {
+      position: absolute;
+      inset: 12px;
+      border-radius: 18px;
+      border: 2px dashed var(--accent);
+      background: var(--bg-glass);
+      backdrop-filter: blur(10px);
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      z-index: 30;
+      pointer-events: none;
+    }
+    .drop-overlay.show { display: flex; animation: msgIn 0.18s var(--ease); }
+
+    /* --- Right Copilot / Info / Dev Drawer --- */
+    .right-drawer {
+      background: var(--bg-sidebar);
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+      transition: var(--transition-theme);
+    }
+    .drawer-tabs {
+      height: 60px;
+      padding: 0 12px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .dtab {
+      flex: 1;
+      height: 34px;
+      border-radius: 10px;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.16s var(--ease);
+    }
+    .dtab:hover { color: var(--text-primary); background: var(--bg-surface-hover); }
+    .dtab.active { background: var(--bg-surface); color: var(--text-primary); box-shadow: var(--shadow-sm); }
+
+    .drawer-pane { display: none; flex: 1; flex-direction: column; min-height: 0; overflow-y: auto; padding: 14px; gap: 12px; }
+    .drawer-pane.active { display: flex; }
+
+    .ai-hero-card {
+      padding: 14px;
+      border-radius: 14px;
+      background: var(--ai-soft);
+      border: 1px solid var(--border);
+    }
+    .ai-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .ai-action-tile {
+      padding: 10px;
+      border-radius: 11px;
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      text-align: left;
+      cursor: pointer;
+      transition: transform 0.15s var(--ease), border-color 0.15s, box-shadow 0.15s;
+    }
+    .ai-action-tile:hover { border-color: var(--accent); transform: translateY(-1px); box-shadow: var(--shadow-sm); }
+    .ai-tile-title { font-size: 12.5px; font-weight: 600; }
+    .ai-tile-sub { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+
+    .ai-output {
+      padding: 13px;
+      border-radius: 14px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      font-size: 13px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      word-break: break-word;
+      min-height: 110px;
+    }
+    .ai-ask-row { display: flex; gap: 6px; }
+    .ai-ask-row input {
+      flex: 1;
+      height: 36px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      padding: 0 12px;
+      font-size: 12.5px;
+      outline: none;
+    }
+    .ai-ask-row input:focus { border-color: var(--accent); }
+
+    .card {
+      padding: 12px;
+      border-radius: 12px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+    }
+    .card-title { font-size: 12px; font-weight: 600; color: var(--text-secondary); margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; }
+
+    .member-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 4px;
+      font-size: 13px;
+      border-bottom: 1px solid var(--border);
+    }
+    .member-row:last-child { border-bottom: none; }
+    .online-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); display: inline-block; margin-right: 6px; }
+    .online-dot.online { background: var(--green); }
+
+    .log-row {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      padding: 8px 10px;
+      border-radius: 9px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      margin-bottom: 6px;
+    }
+
+    /* Skeleton Shimmer */
+    @keyframes shimmer {
+      0% { background-position: -200% 0; }
+      100% { background-position: 200% 0; }
+    }
+    .skeleton {
+      height: 44px;
+      border-radius: 14px;
+      background: linear-gradient(90deg, var(--shimmer-a) 25%, var(--shimmer-b) 50%, var(--shimmer-a) 75%);
+      background-size: 200% 100%;
+      animation: shimmer 1.25s infinite linear;
+      margin-bottom: 8px;
+    }
+
+    /* Lightbox & Modals */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.58);
+      backdrop-filter: blur(8px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 80;
+    }
+    .modal-backdrop.show { display: flex; animation: msgIn 0.2s var(--ease); }
+    .modal-card {
+      width: 420px;
+      max-width: 92vw;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 18px;
+      padding: 20px;
+      box-shadow: var(--shadow-lg);
+    }
+    .field { margin-bottom: 12px; }
+    .field label { display: block; font-size: 12px; font-weight: 500; color: var(--text-secondary); margin-bottom: 5px; }
+    .field input {
+      width: 100%;
+      height: 36px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg-input);
+      color: var(--text-primary);
+      padding: 0 11px;
       font-size: 13px;
       outline: none;
     }
-    input[type="text"]:focus, textarea:focus { border-color: var(--accent); }
-    .scroll { flex: 1; overflow-y: auto; padding: 10px; }
-    .session-item {
-      padding: 10px;
-      border-radius: 8px;
-      margin-bottom: 6px;
-      background: var(--panel);
-      border: 1px solid transparent;
-      cursor: pointer;
-      transition: background 0.12s, border-color 0.12s;
+    .field input:focus { border-color: var(--accent); }
+
+    .lightbox-img {
+      max-width: 88vw;
+      max-height: 86vh;
+      border-radius: 14px;
+      box-shadow: var(--shadow-lg);
     }
-    .session-item:hover { background: var(--panel-2); border-color: var(--border); }
-    .session-item.active { background: #1e2942; border-color: var(--accent); }
-    .session-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
-    .session-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .session-time { font-size: 11px; color: var(--muted); flex-shrink: 0; }
-    .session-preview { font-size: 12px; color: var(--muted); margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .session-actions { margin-top: 6px; display: flex; justify-content: flex-end; gap: 6px; }
-    .badge {
-      font-size: 10px;
-      padding: 1px 6px;
-      border-radius: 999px;
-      background: var(--red);
-      color: #fff;
-      font-weight: 600;
-    }
-    .msg-row { display: flex; flex-direction: column; margin-bottom: 10px; }
-    .msg-row.me { align-items: flex-end; }
-    .msg-row.other { align-items: flex-start; }
-    .msg-row.system { align-items: center; }
-    .msg-meta { font-size: 11px; color: var(--muted); margin-bottom: 3px; }
-    .bubble {
-      max-width: 82%;
-      padding: 8px 12px;
-      border-radius: 10px;
-      font-size: 13px;
-      line-height: 1.45;
-      white-space: pre-wrap;
-      word-break: break-word;
-    }
-    .msg-row.me .bubble { background: var(--bubble-me); border: 1px solid #2c6e52; }
-    .msg-row.other .bubble { background: var(--bubble-other); border: 1px solid var(--border); }
-    .msg-row.system .bubble { background: transparent; color: var(--muted); font-size: 11px; padding: 2px 8px; }
-    .type-tag {
-      display: inline-block;
-      font-size: 10px;
-      padding: 1px 5px;
-      border-radius: 4px;
-      background: rgba(79,140,255,.18);
-      color: #93c5fd;
-      margin-right: 5px;
-    }
-    .composer {
-      padding: 12px;
-      border-top: 1px solid var(--border);
-      background: var(--panel);
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-    .composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--muted); }
-    .checkbox-label { display: flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; }
-    .sub-panel {
-      border-bottom: 1px solid var(--border);
-      padding: 10px 12px;
-      background: var(--panel);
-    }
-    .listener-chip {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 3px 8px;
-      border-radius: 6px;
-      background: var(--panel-2);
-      border: 1px solid var(--border);
-      font-size: 12px;
-      margin: 3px 4px 3px 0;
-    }
-    .log-item {
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 11px;
-      padding: 7px 9px;
-      border-radius: 6px;
-      background: var(--panel);
-      border: 1px solid var(--border);
-      margin-bottom: 6px;
-    }
-    .log-head { display: flex; justify-content: space-between; color: var(--muted); margin-bottom: 3px; }
-    .log-fn { color: #93c5fd; font-weight: 600; }
-    .log-ok { color: var(--green); }
-    .log-err { color: var(--red); }
-    .event-item {
-      padding: 7px 9px;
-      border-radius: 6px;
-      background: rgba(34,197,94,.08);
-      border: 1px solid rgba(34,197,94,.25);
-      margin-bottom: 6px;
-      font-size: 12px;
-    }
+
+    /* Toast */
     .toast {
       position: fixed;
-      bottom: 18px;
-      right: 18px;
-      padding: 10px 14px;
-      border-radius: 8px;
-      background: #1f2937;
-      border: 1px solid var(--accent);
-      color: var(--text);
+      bottom: 22px;
+      left: 50%;
+      transform: translateX(-50%) translateY(14px);
+      padding: 9px 16px;
+      border-radius: var(--radius-pill);
+      background: var(--text-primary);
+      color: var(--bg-app);
       font-size: 13px;
-      display: none;
-      z-index: 99;
+      font-weight: 500;
+      box-shadow: var(--shadow-md);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s var(--ease), transform 0.2s var(--ease);
+      z-index: 100;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    @media (max-width: 1040px) {
+      .app-shell { grid-template-columns: 260px 1fr 0px; }
+      .app-shell.drawer-open-mobile { grid-template-columns: 260px 1fr 320px; }
     }
   </style>
 </head>
 <body>
-  <header>
-    <div class="brand">
-      <span id="statusDot" class="dot"></span>
-      <span>wecom-agent Console</span>
-      <span id="adapterName" class="pill">Loading...</span>
-      <span id="pidBadge" class="pill">PID: -</span>
-    </div>
-    <div class="header-actions">
-      <span id="activeChatPill" class="pill">目前視窗：-</span>
-      <button onclick="refreshAll()">重新整理</button>
-    </div>
-  </header>
-
-  <main>
+  <div id="appShell" class="app-shell">
     <!-- Left: Sessions -->
-    <section>
-      <div class="sec-head">
-        <span>會話列表 (list_sessions)</span>
-        <button class="small" onclick="loadSessions()">刷新</button>
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <div class="brand">
+          <img src="/assets/logo.svg" alt="wecom-agent" />
+          <span>wecom-agent</span>
+          <span id="statusDot" class="status-dot" title="Adapter connection"></span>
+        </div>
+        <div style="display:flex;gap:2px;">
+          <button class="icon-btn" title="AI 設定" onclick="openAiSettings()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/></svg>
+          </button>
+          <button class="icon-btn" title="刷新會話" onclick="refreshAll()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+          </button>
+        </div>
       </div>
-      <div class="search-bar">
-        <input id="sessionFilter" type="text" placeholder="篩選或輸入對象直接切換..." oninput="renderSessions()" />
-        <button class="small" onclick="switchByInput()">切換</button>
-      </div>
-      <div id="sessionsList" class="scroll"></div>
-    </section>
 
-    <!-- Center: Messages & Composer -->
-    <section>
-      <div class="sec-head">
-        <span id="chatHeader">聊天記錄 (get_messages)</span>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          <button class="small" onclick="loadMoreHistory()">載入更早歷史</button>
-          <button class="small" onclick="loadMembers()">群成員</button>
-          <button class="small" onclick="loadAnnouncement()">群公告</button>
-          <button class="small" onclick="loadMessages()">重新讀取</button>
+      <div class="search-wrap">
+        <div class="search-box">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+          <input id="sessionFilter" type="text" placeholder="搜尋會話或輸入對象切換..." oninput="renderSessions()" onkeydown="if(event.key==='Enter') switchByInput()" />
         </div>
       </div>
-      <div id="messagesList" class="scroll"></div>
-      <div class="composer">
-        <div style="display:flex;gap:6px;">
-          <input id="atInput" type="text" placeholder="@成員（逗號分隔，如 Alice,Bob 或 all）" style="max-width:240px;" />
-          <input id="mediaPathInput" type="text" placeholder="本機圖片或檔案路徑（如 /Users/mars/Desktop/a.png）" />
-          <button class="small" onclick="sendImage()">發圖</button>
-          <button class="small" onclick="sendFiles()">發檔</button>
+
+      <div class="filter-pills">
+        <button id="filterAllBtn" class="pill-tab active" onclick="setSessionFilterMode('all')">全部</button>
+        <button id="filterUnreadBtn" class="pill-tab" onclick="setSessionFilterMode('unread')">未讀</button>
+      </div>
+
+      <div id="sessionList" class="session-list">
+        <div class="skeleton"></div>
+        <div class="skeleton"></div>
+        <div class="skeleton"></div>
+      </div>
+    </aside>
+
+    <!-- Center: Main Chat -->
+    <main class="chat-pane" id="chatDropZone">
+      <div id="dropOverlay" class="drop-overlay">
+        <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="1.6"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        <div style="font-weight:600;font-size:15px;">放開滑鼠即可附加圖片、影片或檔案</div>
+        <div style="font-size:12px;color:var(--text-secondary);">支援即時預覽與直接發送至企業微信</div>
+      </div>
+
+      <header class="chat-header">
+        <div class="chat-header-left">
+          <div id="chatAvatar" class="avatar" style="width:36px;height:36px;background:var(--accent);">W</div>
+          <div style="min-width:0;">
+            <div id="chatTitle" class="chat-header-title">載入中...</div>
+            <div id="chatSub" class="chat-header-sub">連接本機企業微信</div>
+          </div>
         </div>
-        <textarea id="msgInput" rows="3" placeholder="輸入要發送的訊息... (Command+Enter 送出)"></textarea>
-        <div class="composer-bar">
-          <label class="checkbox-label">
-            <input id="dryRunToggle" type="checkbox" />
-            <span>Dry-Run 安全測試模式（僅驗證定位，不實際送出）</span>
-          </label>
-          <div style="display:flex;gap:6px;">
-            <button onclick="saveDraft()">寫入草稿</button>
-            <button class="primary" onclick="sendMessage()">發送 (message.send)</button>
+        <div class="chat-header-actions">
+          <button class="theme-toggle" id="themeToggle" onclick="toggleTheme()" title="切換淺色 / 深色模式">
+            <span id="themeIcon"></span>
+            <span id="themeLabel">淺色</span>
+          </button>
+          <button class="icon-btn" title="重新讀取訊息" onclick="loadMessages()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+          </button>
+          <button class="icon-btn active" id="drawerToggleBtn" title="收合 / 展開 AI 側欄" onclick="toggleDrawer()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div id="messagesList" class="messages-wrap">
+        <div class="skeleton" style="width:55%;"></div>
+        <div class="skeleton" style="width:45%;align-self:flex-end;"></div>
+        <div class="skeleton" style="width:65%;"></div>
+      </div>
+
+      <div class="composer-shell">
+        <div class="ai-chips">
+          <button class="ai-chip" onclick="aiSummarizeWeek()">✨ 總結近 7 天</button>
+          <button class="ai-chip" onclick="aiUnreadDigest()">☀️ 未讀早報</button>
+          <button class="ai-chip" onclick="aiBatchTranscribe()">🎙️ 語音轉文字</button>
+          <button class="ai-chip" onclick="aiDraftReply()">✍️ AI 擬回覆</button>
+        </div>
+
+        <div id="stagedMedia" class="staged-media"></div>
+
+        <div class="composer-box">
+          <textarea id="msgInput" rows="2" placeholder="輸入訊息…（支援拖曳圖片 / 影片 / 檔案，Cmd + Enter 發送）"></textarea>
+          <div class="composer-footer">
+            <div class="composer-tools">
+              <input id="filePicker" type="file" multiple hidden onchange="handleFileSelect(event)" />
+              <input id="imagePicker" type="file" accept="image/*,video/*,audio/*" hidden onchange="handleFileSelect(event)" />
+              <button class="icon-btn" title="傳送圖片 / 影片 / 音訊" onclick="document.getElementById('imagePicker').click()">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+              </button>
+              <button class="icon-btn" title="傳送檔案" onclick="document.getElementById('filePicker').click()">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+              </button>
+              <input id="atInput" class="at-inline" type="text" placeholder="@成員 (選填)" />
+            </div>
+            <div class="composer-right">
+              <label class="dry-toggle">
+                <input id="dryRunToggle" type="checkbox" />
+                <span>Dry-Run</span>
+              </label>
+              <button class="btn" onclick="saveDraft()">存草稿</button>
+              <button class="btn btn-primary" onclick="sendComposite()">發送</button>
+            </div>
           </div>
         </div>
       </div>
-    </section>
+    </main>
 
-    <!-- Right: Listeners & API Call Inspector -->
-    <section>
-      <div class="sec-head">
-        <span>監聽器 &amp; 介面呼叫紀錄</span>
-        <div style="display:flex;gap:6px;">
-          <button id="listenBtn" class="small primary" onclick="toggleListening()">啟動監聽</button>
+    <!-- Right: AI Copilot / Group / Dev Drawer -->
+    <aside class="right-drawer">
+      <div class="drawer-tabs">
+        <button class="dtab active" data-tab="ai" onclick="switchDrawerTab('ai')">✨ AI 助手</button>
+        <button class="dtab" data-tab="group" onclick="switchDrawerTab('group')">群組</button>
+        <button class="dtab" data-tab="dev" onclick="switchDrawerTab('dev')">開發者</button>
+      </div>
+
+      <!-- Tab 1: AI Copilot -->
+      <div id="tab-ai" class="drawer-pane active">
+        <div class="ai-hero-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span style="font-size:13px;font-weight:600;">WeCom AI Copilot</span>
+            <button class="ghost-pill" style="padding:2px 9px;font-size:11px;" onclick="openAiSettings()" id="llmBadge">本機摘要模式</button>
+          </div>
+          <div class="ai-grid">
+            <button class="ai-action-tile" onclick="aiSummarizeWeek()">
+              <div class="ai-tile-title">✨ 近 7 天週報</div>
+              <div class="ai-tile-sub">自動翻頁並總結重點</div>
+            </button>
+            <button class="ai-action-tile" onclick="aiUnreadDigest()">
+              <div class="ai-tile-title">☀️ 未讀早報</div>
+              <div class="ai-tile-sub">巡檢未讀並還原視窗</div>
+            </button>
+            <button class="ai-action-tile" onclick="aiBatchTranscribe()">
+              <div class="ai-tile-title">🎙️ 語音轉文字</div>
+              <div class="ai-tile-sub">批次解析語音內容</div>
+            </button>
+            <button class="ai-action-tile" onclick="aiDraftReply()">
+              <div class="ai-tile-title">✍️ 智能擬草稿</div>
+              <div class="ai-tile-sub">一鍵寫入輸入框待審</div>
+            </button>
+          </div>
+        </div>
+
+        <div class="ai-ask-row">
+          <input id="aiAskInput" type="text" placeholder="針對目前聊天內容提問 AI..." onkeydown="if(event.key==='Enter') aiAskQuestion()" />
+          <button class="btn btn-ai" onclick="aiAskQuestion()">問 AI</button>
+        </div>
+
+        <div class="card" style="flex:1;display:flex;flex-direction:column;min-height:0;">
+          <div class="card-title">
+            <span id="aiOutputTitle">AI 輸出結果</span>
+            <div style="display:flex;gap:4px;">
+              <button class="mini-act" onclick="copyAiOutput()">複製</button>
+              <button class="mini-act" onclick="applyAiToComposer()">填入輸入框</button>
+            </div>
+          </div>
+          <div id="aiOutput" class="ai-output" style="flex:1;overflow-y:auto;">點擊上方任一 AI 快捷指令，或在輸入框提問即可開始。</div>
         </div>
       </div>
-      <div class="sub-panel">
-        <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">Generic 介面測試器 (38 Actions · /v1/execute)：</div>
-        <div style="display:flex;gap:6px;margin-bottom:6px;">
-          <select id="actionSelect" style="flex:1;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:5px 7px;font-size:12px;"></select>
-          <button class="small primary" onclick="runGenericAction()">執行</button>
+
+      <!-- Tab 2: Group & Listeners -->
+      <div id="tab-group" class="drawer-pane">
+        <div class="card">
+          <div class="card-title">
+            <span>即時監聽（SSE）</span>
+            <button id="listenToggleBtn" class="btn btn-primary" style="height:26px;padding:0 10px;font-size:11.5px;" onclick="toggleListening()">啟動</button>
+          </div>
+          <div style="display:flex;gap:6px;margin-bottom:8px;">
+            <button class="ghost-pill" style="flex:1;" onclick="addCurrentToListener()">+ 監聽目前會話</button>
+          </div>
+          <div id="listenersList" style="display:flex;flex-wrap:wrap;gap:6px;"></div>
         </div>
-        <input id="actionParams" type="text" value="{}" placeholder='JSON 參數，例如 {"limit": 10}' style="font-family:ui-monospace,monospace;font-size:11px;" />
+
+        <div class="card">
+          <div class="card-title">
+            <span>群公告</span>
+            <button class="mini-act" onclick="loadGroupInfo()">刷新</button>
+          </div>
+          <div id="groupAnnouncement" style="font-size:12.5px;color:var(--text-secondary);line-height:1.5;">切換到群聊後可查看群公告</div>
+        </div>
+
+        <div class="card" style="flex:1;display:flex;flex-direction:column;min-height:0;">
+          <div class="card-title">
+            <span>群成員</span>
+            <span id="memberCount" style="font-size:11px;color:var(--text-muted);">0</span>
+          </div>
+          <div id="groupMembers" style="flex:1;overflow-y:auto;"></div>
+        </div>
       </div>
-      <div class="sub-panel">
-        <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">已註冊監聽對象 (add_listener)：</div>
-        <div id="listenersWrap"></div>
+
+      <!-- Tab 3: Developer Playground & Audit -->
+      <div id="tab-dev" class="drawer-pane">
+        <div class="card">
+          <div class="card-title"><span>Generic Action 測試器 (/v1/execute)</span></div>
+          <div style="display:flex;gap:6px;margin-bottom:8px;">
+            <select id="actionSelect" style="flex:1;height:32px;border-radius:8px;border:1px solid var(--border);background:var(--bg-input);color:var(--text-primary);font-size:12px;padding:0 8px;"></select>
+            <button class="btn btn-primary" onclick="runGenericAction()">執行</button>
+          </div>
+          <input id="actionParams" type="text" value="{}" style="width:100%;height:32px;border-radius:8px;border:1px solid var(--border);background:var(--bg-input);color:var(--text-primary);font-family:ui-monospace,monospace;font-size:11.5px;padding:0 10px;" />
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>即時 SSE 事件</span></div>
+          <div id="sseEventsList" style="font-size:12px;color:var(--text-secondary);">等待新訊息事件...</div>
+        </div>
+
+        <div class="card" style="flex:1;display:flex;flex-direction:column;min-height:0;">
+          <div class="card-title"><span>API 審計日誌</span><button class="mini-act" onclick="loadAudit()">刷新</button></div>
+          <div id="auditLogList" style="flex:1;overflow-y:auto;"></div>
+        </div>
       </div>
-      <div class="scroll">
-        <div style="font-size:12px;font-weight:600;color:var(--muted);margin-bottom:6px;">新訊息事件 (ListenerEvent)</div>
-        <div id="eventsList"></div>
-        <div style="font-size:12px;font-weight:600;color:var(--muted);margin:12px 0 6px;">Generic 介面即時呼叫日誌</div>
-        <div id="callsList"></div>
+    </aside>
+  </div>
+
+  <!-- Lightbox Modal -->
+  <div id="lightbox" class="modal-backdrop" onclick="closeLightbox()">
+    <img id="lightboxImg" class="lightbox-img" src="" alt="preview" onclick="event.stopPropagation()" />
+  </div>
+
+  <!-- AI Settings Modal -->
+  <div id="aiSettingsModal" class="modal-backdrop" onclick="closeAiSettings()">
+    <div class="modal-card" onclick="event.stopPropagation()">
+      <div style="font-size:16px;font-weight:600;margin-bottom:4px;">AI 模型設定（選填）</div>
+      <div style="font-size:12px;color:var(--text-secondary);margin-bottom:16px;">留空則使用零延遲的本機摘要模式；填入任意 OpenAI 相容端點（OpenAI / DeepSeek / Gemini / Ollama）即可啟用完整大模型能力。</div>
+      <div class="field">
+        <label>API Base URL</label>
+        <input id="llmBaseUrl" type="text" placeholder="https://api.openai.com/v1 或 http://127.0.0.1:11434/v1" />
       </div>
-    </section>
-  </main>
+      <div class="field">
+        <label>API Key</label>
+        <input id="llmApiKey" type="password" placeholder="sk-...（僅儲存在本機瀏覽器 localStorage）" />
+      </div>
+      <div class="field">
+        <label>Model</label>
+        <input id="llmModel" type="text" placeholder="gpt-4o-mini / deepseek-chat / qwen2.5" />
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
+        <button class="btn" onclick="clearAiSettings()">恢復本機模式</button>
+        <button class="btn btn-primary" onclick="saveAiSettings()">儲存設定</button>
+      </div>
+    </div>
+  </div>
 
   <div id="toast" class="toast"></div>
 
   <script>
+    // --- State ---
     let sessionsCache = [];
+    let messagesByChat = {};
+    let currentMessages = [];
     let currentChat = "";
+    let sessionFilterMode = "all";
     let isListening = false;
+    let isSwitching = false;
     let screenCaptureEnabled = false;
+    let stagedFiles = []; // [{name, path, url, mime, kind, size}]
+    let localSentMedia = {}; // chat -> [{...local media preview}]
 
+    const AVATAR_COLORS = ["#1a73e8", "#0f9d58", "#6366f1", "#ea4335", "#00897b", "#f59e0b", "#8b5cf6", "#0284c7"];
+    function hashColor(name) {
+      let h = 0;
+      for (const ch of String(name || "W")) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+      return AVATAR_COLORS[h % AVATAR_COLORS.length];
+    }
+    function initials(name) {
+      const clean = String(name || "W").replace(/^[\p{Emoji}\s]+/u, "").trim() || String(name || "W");
+      return clean.slice(0, 2).toUpperCase();
+    }
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, ch => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[ch]));
+    }
     function toast(msg) {
       const el = document.getElementById("toast");
       el.textContent = msg;
-      el.style.display = "block";
+      el.classList.add("show");
       clearTimeout(el._t);
-      el._t = setTimeout(() => { el.style.display = "none"; }, 2600);
+      el._t = setTimeout(() => el.classList.remove("show"), 2600);
     }
 
+    // --- Theme (Light / Dark) ---
+    function applyTheme(theme) {
+      document.documentElement.setAttribute("data-theme", theme);
+      localStorage.setItem("wecom_theme", theme);
+      const isDark = theme === "dark";
+      document.getElementById("themeLabel").textContent = isDark ? "深色" : "淺色";
+      document.getElementById("themeIcon").innerHTML = isDark
+        ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>'
+        : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
+    }
+    function toggleTheme() {
+      const cur = document.documentElement.getAttribute("data-theme") || "light";
+      applyTheme(cur === "dark" ? "light" : "dark");
+    }
+    (function initTheme() {
+      const saved = localStorage.getItem("wecom_theme");
+      const preferDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+      applyTheme(saved || (preferDark ? "dark" : "light"));
+    })();
+
+    // --- Drawer & Tabs ---
+    function toggleDrawer() {
+      const shell = document.getElementById("appShell");
+      const btn = document.getElementById("drawerToggleBtn");
+      const collapsed = shell.classList.toggle("drawer-collapsed");
+      btn.classList.toggle("active", !collapsed);
+    }
+    function switchDrawerTab(tab) {
+      document.querySelectorAll(".dtab").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+      document.querySelectorAll(".drawer-pane").forEach(p => p.classList.toggle("active", p.id === `tab-${tab}`));
+      if (tab === "group") loadGroupInfo();
+      if (tab === "dev") loadAudit();
+    }
+
+    // --- LLM Settings ---
+    function getLlmConfig() {
+      try { return JSON.parse(localStorage.getItem("wecom_llm") || "{}"); } catch { return {}; }
+    }
+    function updateLlmBadge() {
+      const cfg = getLlmConfig();
+      document.getElementById("llmBadge").textContent = cfg.base_url ? `LLM: ${cfg.model || "custom"}` : "本機摘要模式";
+    }
+    function openAiSettings() {
+      const cfg = getLlmConfig();
+      document.getElementById("llmBaseUrl").value = cfg.base_url || "";
+      document.getElementById("llmApiKey").value = cfg.api_key || "";
+      document.getElementById("llmModel").value = cfg.model || "gpt-4o-mini";
+      document.getElementById("aiSettingsModal").classList.add("show");
+    }
+    function closeAiSettings() { document.getElementById("aiSettingsModal").classList.remove("show"); }
+    function saveAiSettings() {
+      const cfg = {
+        base_url: document.getElementById("llmBaseUrl").value.trim(),
+        api_key: document.getElementById("llmApiKey").value.trim(),
+        model: document.getElementById("llmModel").value.trim() || "gpt-4o-mini",
+      };
+      localStorage.setItem("wecom_llm", JSON.stringify(cfg));
+      updateLlmBadge();
+      closeAiSettings();
+      toast(cfg.base_url ? `已切換至大模型：${cfg.model}` : "已切換為本機摘要模式");
+    }
+    function clearAiSettings() {
+      localStorage.removeItem("wecom_llm");
+      updateLlmBadge();
+      closeAiSettings();
+      toast("已恢復本機摘要模式");
+    }
+    updateLlmBadge();
+
+    // --- API Wrapper ---
     async function api(url, opts = {}) {
-      const res = await fetch(url, {
-        headers: { "Content-Type": "application/json" },
-        ...opts,
-      });
+      const res = await fetch(url, { headers: { "Content-Type": "application/json" }, ...opts });
       const json = await res.json();
-      loadEvents();
       if (!res.ok || !json.ok) {
         const msg = (json.error && (json.error.message || json.error)) || `HTTP ${res.status}`;
         throw new Error(msg);
@@ -345,30 +1308,42 @@
       return json.data;
     }
 
+    // --- Status & Sessions ---
     async function loadStatus() {
       try {
         const st = await api("/api/status");
-        document.getElementById("statusDot").className = "dot " + (st.connected ? "ok" : "err");
-        document.getElementById("adapterName").textContent = st.adapter;
-        document.getElementById("pidBadge").textContent = `PID: ${st.pid ?? "-"}`;
-        currentChat = st.current_chat || "";
+        document.getElementById("statusDot").className = "status-dot " + (st.connected ? "ok" : "err");
         screenCaptureEnabled = !!(st.extra && st.extra.screen_capture_enabled);
-        document.getElementById("activeChatPill").textContent = `目前視窗：${currentChat || "(無)"}`;
-        document.getElementById("chatHeader").textContent = `聊天記錄：${currentChat || "(未選取)"}`;
+        currentChat = st.current_chat || currentChat;
+        updateChatHeader(currentChat, st.connected ? `PID ${st.pid} · ${st.adapter.split(" ")[0]}` : "未連接");
         isListening = !!st.listening;
-        const btn = document.getElementById("listenBtn");
-        btn.textContent = isListening ? "停止監聽" : "啟動監聽";
-        btn.className = isListening ? "small danger" : "small primary";
+        const btn = document.getElementById("listenToggleBtn");
+        btn.textContent = isListening ? "停止" : "啟動";
         renderListeners(st.listeners || []);
       } catch (e) {
-        document.getElementById("statusDot").className = "dot err";
-        toast("狀態取得失敗：" + e.message);
+        document.getElementById("statusDot").className = "status-dot err";
       }
+    }
+
+    function updateChatHeader(name, sub) {
+      const title = name || "尚未選取會話";
+      document.getElementById("chatTitle").textContent = title;
+      if (sub) document.getElementById("chatSub").textContent = sub;
+      const av = document.getElementById("chatAvatar");
+      av.textContent = initials(title);
+      av.style.background = hashColor(title);
+    }
+
+    function setSessionFilterMode(mode) {
+      sessionFilterMode = mode;
+      document.getElementById("filterAllBtn").classList.toggle("active", mode === "all");
+      document.getElementById("filterUnreadBtn").classList.toggle("active", mode === "unread");
+      renderSessions();
     }
 
     async function loadSessions() {
       try {
-        sessionsCache = await api("/api/sessions?limit=30");
+        sessionsCache = await api("/api/sessions?limit=40");
         renderSessions();
       } catch (e) {
         toast("讀取會話失敗：" + e.message);
@@ -377,90 +1352,70 @@
 
     function renderSessions() {
       const q = document.getElementById("sessionFilter").value.trim().toLowerCase();
-      const wrap = document.getElementById("sessionsList");
-      const filtered = sessionsCache.filter(s => !q || s.name.toLowerCase().includes(q) || s.preview.toLowerCase().includes(q));
+      const wrap = document.getElementById("sessionList");
+      const filtered = sessionsCache.filter(s => {
+        if (sessionFilterMode === "unread" && !s.unread) return false;
+        if (q && !s.name.toLowerCase().includes(q) && !(s.preview || "").toLowerCase().includes(q)) return false;
+        return true;
+      });
+      wrap._filtered = filtered;
       wrap.innerHTML = filtered.map((s, i) => `
-        <div class="session-item ${s.name === currentChat ? "active" : ""}" data-session-idx="${i}">
-          <div class="session-top">
-            <span class="session-name">${esc(s.name)}</span>
-            <span class="session-time">${s.unread ? `<span class="badge">${esc(s.unread)}</span> ` : ""}${esc(s.time)}</span>
-          </div>
-          <div class="session-preview">${esc(s.preview || "(無預覽)")}</div>
-          <div class="session-actions">
-            <button class="small listen-add-btn" data-session-idx="${i}">+ 監聽</button>
+        <div class="session-card ${s.name === currentChat ? "active" : ""}" data-idx="${i}">
+          <div class="avatar" style="background:${hashColor(s.name)}">${esc(initials(s.name))}</div>
+          <div class="session-body">
+            <div class="session-row-top">
+              <span class="session-title">${esc(s.name)}</span>
+              <span class="session-time">${esc(s.time)}</span>
+            </div>
+            <div class="session-row-bot">
+              <span class="session-preview">${esc(s.preview || "暫無預覽")}</span>
+              ${s.unread ? `<span class="unread-badge">${esc(s.unread)}</span>` : ""}
+            </div>
           </div>
         </div>
-      `).join("") || `<div style="color:var(--muted);font-size:12px;padding:12px;">沒有符合的會話</div>`;
-      wrap._filtered = filtered;
+      `).join("") || `<div style="text-align:center;color:var(--text-muted);font-size:12.5px;padding:24px;">沒有符合的會話</div>`;
     }
 
-    document.getElementById("sessionsList").addEventListener("click", (e) => {
-      const wrap = document.getElementById("sessionsList");
-      const filtered = wrap._filtered || [];
-      const addBtn = e.target.closest(".listen-add-btn");
-      if (addBtn) {
-        e.stopPropagation();
-        const item = filtered[Number(addBtn.dataset.sessionIdx)];
-        if (item) addListener(item.name);
-        return;
-      }
-      const row = e.target.closest(".session-item");
-      if (row) {
-        const item = filtered[Number(row.dataset.sessionIdx)];
-        if (item) switchChat(item.name, item.index);
-      }
+    document.getElementById("sessionList").addEventListener("click", (e) => {
+      const card = e.target.closest(".session-card");
+      if (!card) return;
+      const item = (document.getElementById("sessionList")._filtered || [])[Number(card.dataset.idx)];
+      if (item) switchChat(item.name, item.index);
     });
 
     async function switchByInput() {
       const target = document.getElementById("sessionFilter").value.trim();
-      if (!target) return;
-      await switchChat(target, null);
+      if (target) await switchChat(target, null);
     }
 
-    function renderMessages(messages) {
-      const wrap = document.getElementById("messagesList");
-      wrap.innerHTML = (messages || []).map(m => {
-        const cls = m.msg_type === "system" ? "system" : (m.is_self === true ? "me" : "other");
-        const meta = [m.sender, m.time].filter(Boolean).join(" · ");
-        const tag = m.msg_type !== "text" && m.msg_type !== "system" ? `<span class="type-tag">${esc(m.msg_type)}</span>` : "";
-        let mediaHtml = "";
-        if (m.media_rect && screenCaptureEnabled) {
-          const r = m.media_rect;
-          const src = `/api/media/crop?x=${r.x}&y=${r.y}&w=${r.w}&h=${r.h}&t=${Date.now()}`;
-          mediaHtml = `<div style="margin-top:6px;"><img src="${src}" style="max-width:260px;max-height:260px;border-radius:6px;display:block;border:1px solid var(--border);" onerror="this.style.display='none'" /></div>`;
-        } else if (m.media_rect && !screenCaptureEnabled && ["image", "video", "media"].includes(m.msg_type)) {
-          mediaHtml = `<div style="margin-top:4px;font-size:11px;color:var(--muted);">（開啟 macOS「螢幕錄製」權限即可直接顯示縮圖）</div>`;
-        }
-        return `
-          <div class="msg-row ${cls}">
-            ${meta ? `<div class="msg-meta">${esc(meta)}</div>` : ""}
-            <div class="bubble">${tag}${esc(m.content)}${mediaHtml}</div>
-          </div>
-        `;
-      }).join("") || `<div style="color:var(--muted);font-size:12px;padding:12px;">尚無訊息</div>`;
-      wrap.scrollTop = wrap.scrollHeight;
-    }
-
-    let isSwitching = false;
+    // --- Smooth Optimistic Chat Switch ---
     async function switchChat(name, rowIndex = null) {
       if (isSwitching) return;
       isSwitching = true;
       currentChat = name;
       renderSessions();
-      document.getElementById("activeChatPill").textContent = `切換中：${name}...`;
-      document.getElementById("chatHeader").textContent = `載入中：${name}...`;
-      document.getElementById("messagesList").innerHTML = `<div style="color:var(--muted);font-size:13px;padding:18px;">正在切換至「${esc(name)}」並讀取聊天記錄...</div>`;
+      updateChatHeader(name, "同步最新訊息中...");
+
+      // Instant render from local cache if available, otherwise crisp shimmer skeleton
+      if (messagesByChat[name]) {
+        currentMessages = messagesByChat[name];
+        renderMessages(currentMessages);
+      } else {
+        document.getElementById("messagesList").innerHTML =
+          '<div class="skeleton" style="width:52%;"></div><div class="skeleton" style="width:40%;align-self:flex-end;"></div><div class="skeleton" style="width:62%;"></div>';
+      }
+
       try {
         const res = await api("/api/chat/switch", {
           method: "POST",
-          body: JSON.stringify({ target: name, exact: false, row_index: rowIndex, include_messages: true, limit: 30 }),
+          body: JSON.stringify({ target: name, exact: false, row_index: rowIndex, include_messages: true, limit: 35 }),
         });
         currentChat = res.current_chat || name;
-        document.getElementById("activeChatPill").textContent = `目前視窗：${currentChat}`;
-        document.getElementById("chatHeader").textContent = `聊天記錄：${currentChat}`;
+        currentMessages = res.messages || [];
+        messagesByChat[currentChat] = currentMessages;
+        updateChatHeader(currentChat, `${currentMessages.length} 則近期訊息`);
         renderSessions();
-        renderMessages(res.messages || []);
-        toast(`已切換至：${currentChat}（${(res.messages || []).length} 則訊息）`);
+        renderMessages(currentMessages);
       } catch (e) {
         toast("切換失敗：" + e.message);
       } finally {
@@ -470,266 +1425,569 @@
 
     async function loadMessages() {
       try {
-        const res = await api("/api/messages?limit=30");
+        const res = await api("/api/messages?limit=35");
         currentChat = res.chat || currentChat;
-        document.getElementById("chatHeader").textContent = `聊天記錄：${currentChat || "(未選取)"}`;
-        renderMessages(res.messages || []);
+        currentMessages = res.messages || [];
+        if (currentChat) messagesByChat[currentChat] = currentMessages;
+        updateChatHeader(currentChat, `${currentMessages.length} 則近期訊息`);
+        renderMessages(currentMessages);
       } catch (e) {
         toast("讀取訊息失敗：" + e.message);
       }
     }
 
-    async function saveDraft() {
-      const content = document.getElementById("msgInput").value;
-      if (!content.trim()) return;
-      try {
-        await api("/api/messages/draft", {
-          method: "POST",
-          body: JSON.stringify({ content }),
-        });
-        toast("已寫入企業微信輸入框草稿（未送出）");
-      } catch (e) {
-        toast("寫入草稿失敗：" + e.message);
-      }
-    }
-
-    async function loadMembers() {
-      try {
-        const res = await api("/api/group/members?limit=100");
-        const list = res.members || [];
-        toast(list.length ? `群成員 (${list.length})：` + list.slice(0, 8).map(m => m.name).join("、") : "目前視窗無群成員列表（可能為單聊或未展開側欄）");
-      } catch (e) {
-        toast("讀取群成員失敗：" + e.message);
-      }
-    }
-
     async function loadMoreHistory() {
       try {
-        toast("正在往上捲動載入更早歷史記錄...");
+        toast("載入更早歷史記錄中...");
         const res = await api("/api/messages/load_more", {
           method: "POST",
-          body: JSON.stringify({ pages: 1, limit: 60 }),
+          body: JSON.stringify({ pages: 1, limit: 80 }),
         });
-        renderMessages(res.messages || []);
-        toast(`已載入 ${(res.messages || []).length} 則訊息`);
+        currentMessages = res.messages || [];
+        if (currentChat) messagesByChat[currentChat] = currentMessages;
+        renderMessages(currentMessages, false);
+        toast(`已載入 ${currentMessages.length} 則歷史訊息`);
       } catch (e) {
         toast("載入歷史失敗：" + e.message);
       }
     }
 
-    async function loadAnnouncement() {
+    // --- Rich Multimedia Message Rendering ---
+    function renderVoiceWaveform(durText, idx, transcript) {
+      const heights = [6, 12, 18, 10, 16, 20, 12, 8, 15, 19, 11, 14, 7, 13, 9];
+      const bars = heights.map(h => `<span class="voice-bar" style="height:${h}px;"></span>`).join("");
+      return `
+        <div class="voice-card">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+          <div class="voice-bars">${bars}</div>
+          <span class="voice-dur">${esc(durText.replace("[語音", "").replace("]", "").trim() || "語音")}</span>
+        </div>
+        ${transcript ? `<div class="voice-transcript">${esc(transcript)}</div>` : ""}
+      `;
+    }
+
+    function renderMessages(messages, scrollBottom = true) {
+      const wrap = document.getElementById("messagesList");
+      let lastTime = "";
+      let html = `<div class="load-more-bar"><button class="ghost-pill" onclick="loadMoreHistory()">載入更早的歷史訊息</button></div>`;
+
+      for (const m of messages || []) {
+        if (m.time && m.time !== lastTime) {
+          html += `<div class="time-divider">${esc(m.time)}</div>`;
+          lastTime = m.time;
+        }
+        const side = m.msg_type === "system" ? "system" : (m.is_self === true ? "me" : "other");
+        let inner = "";
+
+        if (m.msg_type === "voice") {
+          inner = renderVoiceWaveform(m.content, m.index, m._transcript);
+        } else if (m.msg_type === "image") {
+          if (m.media_rect && screenCaptureEnabled) {
+            const r = m.media_rect;
+            const src = `/api/media/crop?x=${r.x}&y=${r.y}&w=${r.w}&h=${r.h}&t=${Date.now()}`;
+            inner = `<div class="media-img-wrap" onclick="openLightbox('${src}')"><img src="${src}" alt="image" /></div>`;
+          } else {
+            inner = `<div class="file-card" style="cursor:pointer;" onclick="openWeComMedia(${m.index})"><div class="file-icon">🖼️</div><div><div style="font-weight:600;font-size:13px;">${esc(m.content)}</div><div style="font-size:11px;opacity:.75;">點擊在企業微信檢視原圖</div></div></div>`;
+          }
+        } else if (m.msg_type === "video") {
+          const thumb = (m.media_rect && screenCaptureEnabled)
+            ? `<img src="/api/media/crop?x=${m.media_rect.x}&y=${m.media_rect.y}&w=${m.media_rect.w}&h=${m.media_rect.h}&t=${Date.now()}" style="width:100%;display:block;" />`
+            : `<div class="video-placeholder"><div class="play-circle"><svg width="18" height="18" viewBox="0 0 24 24" fill="#fff"><polygon points="6 4 20 12 6 20 6 4"/></svg></div><span style="font-size:12px;opacity:.85;">點擊播放影片</span></div>`;
+          inner = `<div class="media-video-card" onclick="openWeComMedia(${m.index})">${thumb}<span class="video-badge">${esc(m.content)}</span></div>`;
+        } else if (m.msg_type === "attachment" || m.msg_type === "media") {
+          if (m.media_rect && screenCaptureEnabled) {
+            const r = m.media_rect;
+            const src = `/api/media/crop?x=${r.x}&y=${r.y}&w=${r.w}&h=${r.h}&t=${Date.now()}`;
+            inner = `<div class="media-img-wrap" onclick="openLightbox('${src}')"><img src="${src}" alt="media" /></div>`;
+          } else {
+            inner = `<div class="file-card"><div class="file-icon">📎</div><div><div style="font-weight:500;font-size:13px;">${esc(m.content)}</div><div style="font-size:11px;opacity:.72;">可點擊右側「複製」讀取內容</div></div></div>`;
+          }
+        } else {
+          inner = esc(m.content);
+        }
+
+        const actions = side !== "system" ? `
+          <div class="msg-actions">
+            <button class="mini-act" onclick="quotePrompt(${m.index})">引用</button>
+            <button class="mini-act" onclick="copyMsg(${m.index})">複製</button>
+            ${m.msg_type === "voice" ? `<button class="mini-act" onclick="transcribeOne(${m.index})">轉文字</button>` : ""}
+          </div>
+        ` : "";
+
+        html += `
+          <div class="msg-group ${side}" data-msg-idx="${m.index}">
+            ${m.sender && side === "other" ? `<div class="msg-sender">${esc(m.sender)}</div>` : ""}
+            <div class="bubble-row">
+              <div class="bubble">${inner}</div>
+              ${actions}
+            </div>
+          </div>
+        `;
+      }
+
+      // Render locally sent media uploaded in this web session (with native HTML5 video/audio/image playback!)
+      for (const lm of localSentMedia[currentChat] || []) {
+        let mHtml = "";
+        if (lm.kind === "image") {
+          mHtml = `<div class="media-img-wrap" onclick="openLightbox('${lm.url}')"><img src="${lm.url}" alt="${esc(lm.name)}" /></div>`;
+        } else if (lm.kind === "video") {
+          mHtml = `<div class="media-video-card"><video src="${lm.url}" controls preload="metadata"></video></div>`;
+        } else if (lm.kind === "audio") {
+          mHtml = `<audio src="${lm.url}" controls style="max-width:240px;height:36px;"></audio>`;
+        } else {
+          mHtml = `<div class="file-card"><div class="file-icon">📄</div><div><div style="font-weight:600;font-size:13px;">${esc(lm.name)}</div><div style="font-size:11px;opacity:.8;">${(lm.size/1024).toFixed(1)} KB</div></div></div>`;
+        }
+        html += `<div class="msg-group me"><div class="bubble-row"><div class="bubble">${mHtml}</div></div></div>`;
+      }
+
+      wrap.innerHTML = html;
+      if (scrollBottom) wrap.scrollTop = wrap.scrollHeight;
+    }
+
+    // --- Lightbox & Per-Message Actions ---
+    function openLightbox(src) {
+      document.getElementById("lightboxImg").src = src;
+      document.getElementById("lightbox").classList.add("show");
+    }
+    function closeLightbox() { document.getElementById("lightbox").classList.remove("show"); }
+
+    async function openWeComMedia(idx) {
       try {
-        const res = await api("/api/group/announcement");
-        toast(res.announcement ? res.announcement : "目前群聊無公告或未展開右側欄");
+        await api("/api/media/open", { method: "POST", body: JSON.stringify({ msg_index: idx }) });
       } catch (e) {
-        toast("讀取群公告失敗：" + e.message);
+        toast("無法開啟媒體：" + e.message);
       }
     }
 
-    async function sendImage() {
-      const p = document.getElementById("mediaPathInput").value.trim();
-      if (!p) return toast("請先輸入本機圖片路徑");
-      const dry_run = document.getElementById("dryRunToggle").checked;
+    async function copyMsg(idx) {
       try {
-        const res = await api("/api/messages/send_image", {
-          method: "POST",
-          body: JSON.stringify({ image_path: p, dry_run }),
-        });
-        toast(dry_run ? `Dry-Run 發圖成功：${res.content}` : `已發送圖片至 ${res.target}`);
-        if (!dry_run) setTimeout(loadMessages, 500);
+        const res = await api("/api/messages/copy", { method: "POST", body: JSON.stringify({ msg_index: idx }) });
+        if (navigator.clipboard && res.text) navigator.clipboard.writeText(res.text).catch(() => {});
+        toast(`已複製：${(res.text || "").slice(0, 36)}`);
       } catch (e) {
-        toast("發圖失敗：" + e.message);
+        toast("複製失敗：" + e.message);
       }
     }
 
-    async function sendFiles() {
-      const raw = document.getElementById("mediaPathInput").value.trim();
-      if (!raw) return toast("請先輸入本機檔案路徑（多個以逗號分隔）");
-      const filepaths = raw.split(",").map(s => s.trim()).filter(Boolean);
+    async function transcribeOne(idx) {
+      try {
+        toast("正在呼叫企業微信語音轉文字...");
+        const res = await api("/api/messages/transcribe", { method: "POST", body: JSON.stringify({ msg_index: idx }) });
+        const target = currentMessages.find(m => m.index === idx);
+        if (target) target._transcript = res.text || "(無文字)";
+        renderMessages(currentMessages, false);
+        toast("語音轉文字完成");
+      } catch (e) {
+        toast("轉文字失敗：" + e.message);
+      }
+    }
+
+    async function quotePrompt(idx) {
+      const content = window.prompt(`引用訊息 #${idx} 回覆內容：`);
+      if (!content || !content.trim()) return;
       const dry_run = document.getElementById("dryRunToggle").checked;
       try {
-        const res = await api("/api/messages/send_files", {
-          method: "POST",
-          body: JSON.stringify({ filepaths, dry_run }),
-        });
-        toast(dry_run ? `Dry-Run 發檔成功：${res.content}` : `已發送檔案至 ${res.target}`);
-        if (!dry_run) setTimeout(loadMessages, 500);
+        await api("/api/messages/quote", { method: "POST", body: JSON.stringify({ msg_index: idx, content, dry_run }) });
+        toast(dry_run ? "Dry-Run 引用驗證成功" : "已引用回覆");
+        if (!dry_run) setTimeout(loadMessages, 400);
       } catch (e) {
-        toast("發檔失敗：" + e.message);
+        toast("引用回覆失敗：" + e.message);
       }
+    }
+
+    // --- Multimedia Upload & Drag-and-Drop ---
+    async function uploadFiles(fileList) {
+      for (const file of fileList) {
+        try {
+          const res = await fetch("/api/upload", {
+            method: "POST",
+            headers: { "X-Filename": encodeURIComponent(file.name) },
+            body: file,
+          });
+          const json = await res.json();
+          if (json.ok) {
+            stagedFiles.push(json.data);
+          } else {
+            toast("上傳失敗：" + (json.error?.message || file.name));
+          }
+        } catch (e) {
+          toast("上傳失敗：" + e.message);
+        }
+      }
+      renderStagedMedia();
+    }
+
+    function handleFileSelect(e) {
+      if (e.target.files && e.target.files.length) uploadFiles(e.target.files);
+      e.target.value = "";
+    }
+
+    function renderStagedMedia() {
+      const wrap = document.getElementById("stagedMedia");
+      if (!stagedFiles.length) {
+        wrap.classList.remove("show");
+        wrap.innerHTML = "";
+        return;
+      }
+      wrap.classList.add("show");
+      wrap.innerHTML = stagedFiles.map((f, i) => {
+        let thumb = "📄";
+        if (f.kind === "image") thumb = `<img src="${f.url}" alt="" />`;
+        else if (f.kind === "video") thumb = `<video src="${f.url}" muted></video>`;
+        return `
+          <div class="staged-item">
+            ${thumb}
+            <div style="min-width:0;flex:1;">
+              <div style="font-size:12px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(f.name)}</div>
+              <div style="font-size:10.5px;color:var(--text-muted);">${(f.size / 1024).toFixed(1)} KB</div>
+            </div>
+            <button class="staged-rm" onclick="removeStaged(${i})">×</button>
+          </div>
+        `;
+      }).join("");
+    }
+    function removeStaged(i) { stagedFiles.splice(i, 1); renderStagedMedia(); }
+
+    // Drag & Drop handlers on chat pane
+    const dropZone = document.getElementById("chatDropZone");
+    const dropOverlay = document.getElementById("dropOverlay");
+    let dragCounter = 0;
+    dropZone.addEventListener("dragenter", e => { e.preventDefault(); dragCounter++; dropOverlay.classList.add("show"); });
+    dropZone.addEventListener("dragleave", e => { e.preventDefault(); dragCounter = Math.max(0, dragCounter - 1); if (!dragCounter) dropOverlay.classList.remove("show"); });
+    dropZone.addEventListener("dragover", e => e.preventDefault());
+    dropZone.addEventListener("drop", e => {
+      e.preventDefault();
+      dragCounter = 0;
+      dropOverlay.classList.remove("show");
+      if (e.dataTransfer.files && e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files);
+    });
+
+    // --- Sending & Draft ---
+    async function saveDraft() {
+      const content = document.getElementById("msgInput").value;
+      if (!content.trim()) return;
+      try {
+        await api("/api/messages/draft", { method: "POST", body: JSON.stringify({ content }) });
+        toast("已寫入企業微信輸入框草稿");
+      } catch (e) {
+        toast("寫入草稿失敗：" + e.message);
+      }
+    }
+
+    async function sendComposite() {
+      const input = document.getElementById("msgInput");
+      const content = input.value;
+      const atRaw = document.getElementById("atInput").value.trim();
+      const dry_run = document.getElementById("dryRunToggle").checked;
+
+      if (!content.trim() && !atRaw && !stagedFiles.length) return;
+
+      try {
+        // 1. Send staged multimedia first
+        if (stagedFiles.length) {
+          const images = stagedFiles.filter(f => f.kind === "image");
+          const others = stagedFiles.filter(f => f.kind !== "image");
+          for (const img of images) {
+            await api("/api/messages/send_image", { method: "POST", body: JSON.stringify({ image_path: img.path, dry_run }) });
+          }
+          if (others.length) {
+            await api("/api/messages/send_files", { method: "POST", body: JSON.stringify({ filepaths: others.map(o => o.path), dry_run }) });
+          }
+          if (!dry_run) {
+            localSentMedia[currentChat] = (localSentMedia[currentChat] || []).concat(stagedFiles);
+            stagedFiles = [];
+            renderStagedMedia();
+          }
+        }
+
+        // 2. Send text or @mention
+        if (content.trim() || atRaw) {
+          if (atRaw) {
+            const at_members = atRaw.split(",").map(s => s.trim()).filter(Boolean);
+            await api("/api/messages/send_at", { method: "POST", body: JSON.stringify({ content, at_members, dry_run }) });
+          } else {
+            await api("/api/messages/send", { method: "POST", body: JSON.stringify({ content, dry_run }) });
+          }
+          if (!dry_run) {
+            input.value = "";
+            document.getElementById("atInput").value = "";
+          }
+        }
+
+        toast(dry_run ? "Dry-Run 驗證通過" : "發送成功");
+        if (!dry_run) setTimeout(loadMessages, 400);
+      } catch (e) {
+        toast("發送失敗：" + e.message);
+      }
+    }
+
+    document.getElementById("msgInput").addEventListener("keydown", e => {
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+        e.preventDefault();
+        sendComposite();
+      }
+    });
+
+    // --- AI Copilot Workflows ---
+    function setAiOutput(title, text) {
+      document.getElementById("aiOutputTitle").textContent = title;
+      document.getElementById("aiOutput").textContent = text;
+      const shell = document.getElementById("appShell");
+      if (shell.classList.contains("drawer-collapsed")) toggleDrawer();
+      switchDrawerTab("ai");
+    }
+
+    async function aiSummarizeWeek() {
+      setAiOutput("✨ 近 7 天總結", "正在自動翻頁拉取近 7 天聊天記錄並分析...");
+      try {
+        const hist = await api("/api/messages/list_since", {
+          method: "POST",
+          body: JSON.stringify({ days: 7, max_pages: 5, limit: 150 }),
+        });
+        const ai = await api("/api/ai/run", {
+          method: "POST",
+          body: JSON.stringify({
+            mode: "summarize",
+            chat: hist.chat || currentChat,
+            messages: hist.messages || [],
+            llm: getLlmConfig(),
+          }),
+        });
+        setAiOutput(`✨ 近 7 天總結（${ai.provider}）`, ai.text);
+      } catch (e) {
+        setAiOutput("總結失敗", e.message);
+      }
+    }
+
+    async function aiUnreadDigest() {
+      setAiOutput("☀️ 未讀早報", "正在巡檢未讀會話並整理摘要（完成後將自動還原原視窗）...");
+      try {
+        const dig = await api("/api/sessions/digest", {
+          method: "POST",
+          body: JSON.stringify({ max_chats: 8, messages_per_chat: 8, include_muted: false, restore_chat: true }),
+        });
+        if (!dig.chats || !dig.chats.length) {
+          setAiOutput("☀️ 未讀早報", "目前沒有未讀訊息，一切清淨！");
+          return;
+        }
+        const combined = dig.chats.map(c =>
+          `【${c.chat}】(${c.unread} 未讀)\n` + c.messages.slice(-5).map(m => `  - ${m.content}`).join("\n")
+        ).join("\n\n");
+        setAiOutput(`☀️ 未讀早報（${dig.unread_count} 個會話）`, combined);
+      } catch (e) {
+        setAiOutput("早報失敗", e.message);
+      }
+    }
+
+    async function aiBatchTranscribe() {
+      setAiOutput("🎙️ 批次語音轉文字", "正在逐則觸發企業微信語音轉文字...");
+      try {
+        const res = await api("/api/messages/transcribe_batch", {
+          method: "POST",
+          body: JSON.stringify({ max_count: 8 }),
+        });
+        if (!res.results || !res.results.length) {
+          setAiOutput("🎙️ 批次語音轉文字", "目前視窗中沒有語音訊息。");
+          return;
+        }
+        const text = res.results.map(r => r.ok ? `#${r.msg_index}: ${r.text}` : `#${r.msg_index}: (失敗) ${r.error}`).join("\n\n");
+        setAiOutput(`🎙️ 已轉譯 ${res.count} 則語音`, text);
+      } catch (e) {
+        setAiOutput("語音轉文字失敗", e.message);
+      }
+    }
+
+    async function aiDraftReply() {
+      setAiOutput("✍️ AI 智能擬回覆", "正在根據近期對話生成建議回覆...");
+      try {
+        const ai = await api("/api/ai/run", {
+          method: "POST",
+          body: JSON.stringify({
+            mode: "draft",
+            chat: currentChat,
+            messages: currentMessages,
+            llm: getLlmConfig(),
+          }),
+        });
+        setAiOutput(`✍️ 建議回覆（${ai.provider}）`, ai.text);
+      } catch (e) {
+        setAiOutput("擬稿失敗", e.message);
+      }
+    }
+
+    async function aiAskQuestion() {
+      const inp = document.getElementById("aiAskInput");
+      const q = inp.value.trim();
+      if (!q) return;
+      setAiOutput(`✨ 提問：${q}`, "AI 思考中...");
+      try {
+        const ai = await api("/api/ai/run", {
+          method: "POST",
+          body: JSON.stringify({
+            mode: "ask",
+            chat: currentChat,
+            messages: currentMessages,
+            prompt: q,
+            llm: getLlmConfig(),
+          }),
+        });
+        setAiOutput(`✨ 回答（${ai.provider}）`, ai.text);
+        inp.value = "";
+      } catch (e) {
+        setAiOutput("提問失敗", e.message);
+      }
+    }
+
+    function copyAiOutput() {
+      const txt = document.getElementById("aiOutput").textContent;
+      if (navigator.clipboard) navigator.clipboard.writeText(txt).catch(() => {});
+      toast("已複製 AI 輸出");
+    }
+    function applyAiToComposer() {
+      const txt = document.getElementById("aiOutput").textContent;
+      document.getElementById("msgInput").value = txt;
+      document.getElementById("msgInput").focus();
+      toast("已填入發送輸入框");
+    }
+
+    // --- Group, Listeners & Dev ---
+    async function loadGroupInfo() {
+      try {
+        const [mem, ann] = await Promise.all([
+          api("/api/group/members?limit=100"),
+          api("/api/group/announcement"),
+        ]);
+        document.getElementById("groupAnnouncement").textContent = ann.announcement || "目前會話無群公告";
+        const list = mem.members || [];
+        document.getElementById("memberCount").textContent = `${list.length}`;
+        const wrap = document.getElementById("groupMembers");
+        wrap._members = list;
+        wrap.innerHTML = list.map((m, i) => `
+          <div class="member-row">
+            <span><span class="online-dot ${m.status === "online" ? "online" : ""}"></span>${esc(m.name)}</span>
+            <button class="mini-act member-at-btn" data-idx="${i}">@TA</button>
+          </div>
+        `).join("") || `<div style="font-size:12px;color:var(--text-muted);padding:8px 0;">單聊或未展開右側群成員欄</div>`;
+      } catch (_) {}
+    }
+
+    document.getElementById("groupMembers").addEventListener("click", (e) => {
+      const btn = e.target.closest(".member-at-btn");
+      if (!btn) return;
+      const m = (document.getElementById("groupMembers")._members || [])[Number(btn.dataset.idx)];
+      if (m) {
+        document.getElementById("atInput").value = m.name;
+        toast("已填入 @" + m.name);
+      }
+    });
+
+    function renderListeners(list) {
+      const wrap = document.getElementById("listenersList");
+      wrap._list = list;
+      wrap.innerHTML = list.map((name, i) => `
+        <span class="ghost-pill" style="display:inline-flex;align-items:center;gap:6px;">
+          ${esc(name)}
+          <span class="listener-rm" data-idx="${i}" style="cursor:pointer;font-weight:700;">×</span>
+        </span>
+      `).join("") || `<span style="font-size:12px;color:var(--text-muted);">尚未加入監聽對象</span>`;
+    }
+
+    document.getElementById("listenersList").addEventListener("click", (e) => {
+      const btn = e.target.closest(".listener-rm");
+      if (!btn) return;
+      const name = (document.getElementById("listenersList")._list || [])[Number(btn.dataset.idx)];
+      if (name) removeListener(name);
+    });
+
+    async function addCurrentToListener() {
+      if (!currentChat) return;
+      try {
+        const res = await api("/api/listeners/add", { method: "POST", body: JSON.stringify({ target: currentChat }) });
+        renderListeners(res.listeners || []);
+        toast(`已加入監聽：${currentChat}`);
+      } catch (e) { toast(e.message); }
+    }
+    async function removeListener(name) {
+      try {
+        const res = await api("/api/listeners/remove", { method: "POST", body: JSON.stringify({ target: name }) });
+        renderListeners(res.listeners || []);
+      } catch (e) { toast(e.message); }
+    }
+    async function toggleListening() {
+      try {
+        if (isListening) await api("/api/listeners/stop", { method: "POST", body: "{}" });
+        else await api("/api/listeners/start", { method: "POST", body: JSON.stringify({ interval: 1.5 }) });
+        await loadStatus();
+        toast(isListening ? "已啟動即時監聽" : "已停止監聽");
+      } catch (e) { toast(e.message); }
     }
 
     async function loadSchema() {
       try {
         const res = await fetch("/api/schema");
         const data = await res.json();
-        const sel = document.getElementById("actionSelect");
-        sel.innerHTML = (data.actions || []).map(a => `<option value="${esc(a.id)}">${esc(a.id)} [${esc(a.risk)}]</option>`).join("");
+        document.getElementById("actionSelect").innerHTML = (data.actions || [])
+          .map(a => `<option value="${esc(a.id)}">${esc(a.id)} [${esc(a.risk)}]</option>`).join("");
       } catch (_) {}
     }
-
     async function runGenericAction() {
       const action = document.getElementById("actionSelect").value;
       let params = {};
+      try { params = JSON.parse(document.getElementById("actionParams").value || "{}"); }
+      catch (e) { return toast("JSON 格式錯誤：" + e.message); }
       try {
-        params = JSON.parse(document.getElementById("actionParams").value || "{}");
-      } catch (e) {
-        return toast("JSON 參數格式錯誤：" + e.message);
-      }
-      try {
-        const res = await api("/v1/execute", {
-          method: "POST",
-          body: JSON.stringify({ action, params, source: "playground" }),
-        });
-        toast(`${action} 成功！結果見右側日誌`);
-        console.log("[wecom-agent playground]", action, res);
-      } catch (e) {
-        toast(`${action} 失敗：` + e.message);
-      }
+        const res = await api("/v1/execute", { method: "POST", body: JSON.stringify({ action, params, source: "playground" }) });
+        toast(`${action} 執行成功`);
+        loadAudit();
+        console.log("[wecom-agent]", action, res);
+      } catch (e) { toast(`${action} 失敗：${e.message}`); }
     }
-
-    async function sendMessage() {
-      const input = document.getElementById("msgInput");
-      const content = input.value;
-      const atRaw = document.getElementById("atInput").value.trim();
-      if (!content.trim() && !atRaw) return;
-      const dry_run = document.getElementById("dryRunToggle").checked;
+    async function loadAudit() {
       try {
-        let res;
-        if (atRaw) {
-          const at_members = atRaw.split(",").map(s => s.trim()).filter(Boolean);
-          res = await api("/api/messages/send_at", {
-            method: "POST",
-            body: JSON.stringify({ content, at_members, dry_run }),
-          });
-        } else {
-          res = await api("/api/messages/send", {
-            method: "POST",
-            body: JSON.stringify({ content, dry_run }),
-          });
-        }
-        toast(dry_run ? `Dry-Run 成功（目標：${res.target}）` : `已發送至 ${res.target}`);
-        if (!dry_run) {
-          input.value = "";
-          document.getElementById("atInput").value = "";
-          setTimeout(loadMessages, 350);
-        }
-      } catch (e) {
-        toast("發送失敗：" + e.message);
-      }
-    }
-
-    async function addListener(name) {
-      try {
-        const res = await api("/api/listeners/add", {
-          method: "POST",
-          body: JSON.stringify({ target: name }),
-        });
-        renderListeners(res.listeners || []);
-        toast(`已加入監聽：${name}`);
-      } catch (e) {
-        toast("加入監聽失敗：" + e.message);
-      }
-    }
-
-    async function removeListener(name) {
-      try {
-        const res = await api("/api/listeners/remove", {
-          method: "POST",
-          body: JSON.stringify({ target: name }),
-        });
-        renderListeners(res.listeners || []);
-        toast(`已移除監聽：${name}`);
-      } catch (e) {
-        toast("移除監聽失敗：" + e.message);
-      }
-    }
-
-    function renderListeners(list) {
-      const wrap = document.getElementById("listenersWrap");
-      wrap._list = list;
-      if (!list.length) {
-        wrap.innerHTML = `<span style="font-size:12px;color:var(--muted);">尚未加入監聽對象，點擊左側「+ 監聽」加入</span>`;
-        return;
-      }
-      wrap.innerHTML = list.map((name, i) => `
-        <span class="listener-chip">
-          ${esc(name)}
-          <button class="small listener-rm-btn" data-idx="${i}" style="padding:0 5px;">×</button>
-        </span>
-      `).join("");
-    }
-
-    document.getElementById("listenersWrap").addEventListener("click", (e) => {
-      const btn = e.target.closest(".listener-rm-btn");
-      if (!btn) return;
-      const list = document.getElementById("listenersWrap")._list || [];
-      const name = list[Number(btn.dataset.idx)];
-      if (name) removeListener(name);
-    });
-
-    async function toggleListening() {
-      try {
-        if (isListening) {
-          await api("/api/listeners/stop", { method: "POST", body: "{}" });
-          toast("已停止監聽");
-        } else {
-          await api("/api/listeners/start", { method: "POST", body: JSON.stringify({ interval: 1.5 }) });
-          toast("已啟動背景監聽");
-        }
-        await loadStatus();
-      } catch (e) {
-        toast("切換監聽失敗：" + e.message);
-      }
-    }
-
-    async function loadEvents() {
-      try {
-        const res = await fetch("/api/events");
-        const json = await res.json();
-        if (!json.ok) return;
-        const { events, calls } = json.data;
-        document.getElementById("eventsList").innerHTML = (events || []).map(ev => `
-          <div class="event-item">
-            <div style="font-weight:600;">${esc(ev.chat)} <span style="color:var(--muted);font-weight:400;font-size:11px;">${esc(ev.received_at)}</span></div>
-            <div style="margin-top:3px;">${esc(ev.message?.content || "")}</div>
-          </div>
-        `).join("") || `<div style="font-size:12px;color:var(--muted);margin-bottom:8px;">尚未收到監聽事件</div>`;
-
-        document.getElementById("callsList").innerHTML = (calls || []).map(c => `
-          <div class="log-item">
-            <div class="log-head">
-              <span class="log-fn">${esc(c.action || c.interface)}</span>
-              <span class="${c.ok ? "log-ok" : "log-err"}">${c.ok ? "OK" : "ERR"} · ${c.elapsed_ms}ms</span>
+        const data = await api("/api/events");
+        document.getElementById("auditLogList").innerHTML = (data.calls || []).map(c => `
+          <div class="log-row">
+            <div style="display:flex;justify-content:space-between;">
+              <strong style="color:var(--accent);">${esc(c.action)}</strong>
+              <span style="color:${c.ok ? "var(--green)" : "var(--red)"};">${c.ok ? "OK" : "ERR"} · ${c.elapsed_ms}ms</span>
             </div>
-            <div style="color:var(--muted);">${esc(c.time)} · source=${esc(c.source || "http")}</div>
-            <div style="margin-top:3px;">${esc(c.summary)}</div>
+            <div style="color:var(--text-muted);margin-top:2px;">${esc(c.time)} · ${esc(c.source)}</div>
+            <div style="margin-top:2px;">${esc(c.summary)}</div>
           </div>
         `).join("");
       } catch (_) {}
     }
 
-    function esc(s) {
-      return String(s ?? "").replace(/[&<>"']/g, ch => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[ch]));
+    // --- Real-Time SSE Subscription ---
+    function connectSSE() {
+      const es = new EventSource("/v1/events/stream");
+      const eventsBox = document.getElementById("sseEventsList");
+      const received = [];
+      es.addEventListener("message", (e) => {
+        try {
+          const ev = JSON.parse(e.data);
+          received.unshift(ev);
+          eventsBox.innerHTML = received.slice(0, 12).map(x => `
+            <div class="log-row">
+              <strong>${esc(x.chat)}</strong> <span style="color:var(--text-muted);">${esc(x.timestamp)}</span>
+              <div style="margin-top:3px;">${esc(x.message?.content || "")}</div>
+            </div>
+          `).join("");
+          toast(`新訊息 · ${ev.chat}`);
+          if (ev.chat === currentChat) loadMessages();
+        } catch (_) {}
+      });
     }
-
-    document.getElementById("msgInput").addEventListener("keydown", e => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-        e.preventDefault();
-        sendMessage();
-      }
-    });
 
     async function refreshAll() {
       await loadStatus();
       await loadSessions();
       await loadMessages();
-      await loadEvents();
     }
 
     loadSchema();
     refreshAll();
-    setInterval(loadEvents, 3000);
+    connectSSE();
   </script>
 </body>
 </html>
