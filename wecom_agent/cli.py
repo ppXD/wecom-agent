@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Unified CLI entrypoint for `wecom-agent` (web | mcp | setup | actions)."""
+"""Unified CLI entrypoint for `wecom-agent` (web | mcp | setup | exec | actions)."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import sys
-import time
 from typing import Any
 
 from .adapters import create_adapter
@@ -34,12 +33,7 @@ def main(argv: list[str] | None = None) -> int:
         prog="wecom-agent",
         description="Generic local IM automation core (WeCom macOS/Windows) for Web, CLI, SDK, and AI Harnesses.",
     )
-    parser.add_argument(
-        "--adapter",
-        default="auto",
-        choices=["auto", "wecom_mac", "wecom_win", "mock"],
-        help="IM adapter driver (default: auto)",
-    )
+    parser.add_argument("--adapter", default="auto", choices=["auto", "wecom_mac", "wecom_win", "mock"])
     parser.add_argument("--json", action="store_true", dest="as_json", help="Output raw JSON ActionResponse")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -47,12 +41,12 @@ def main(argv: list[str] | None = None) -> int:
     p_web = sub.add_parser("web", help="Start local daemon + Web Console (REST + SSE)")
     p_web.add_argument("--host", default="127.0.0.1")
     p_web.add_argument("--port", type=int, default=8765)
-    p_web.add_argument("--force-dry-run", action="store_true", help="Force all external writes to dry-run mode")
+    p_web.add_argument("--force-dry-run", action="store_true")
 
     # 2. MCP Server
     p_mcp = sub.add_parser("mcp", help="Run stdio MCP Server for AI Agent Harnesses")
-    p_mcp.add_argument("--daemon-url", default="http://127.0.0.1:8765", help="Daemon URL to proxy to if running")
-    p_mcp.add_argument("--standalone", action="store_true", help="Do not proxy to daemon; bind adapter directly")
+    p_mcp.add_argument("--daemon-url", default="http://127.0.0.1:8765")
+    p_mcp.add_argument("--standalone", action="store_true")
 
     # 3. Harness Setup
     p_setup = sub.add_parser("setup", help="Register MCP & SKILL.md into an AI Agent Harness")
@@ -60,13 +54,20 @@ def main(argv: list[str] | None = None) -> int:
     p_setup.add_argument("--dry-run", action="store_true")
     p_setup.add_argument("--no-skill", action="store_true")
 
-    # 4. Direct Generic Actions
+    # 4. Generic Action Executor (supports all 38 actions!)
+    p_exec = sub.add_parser("exec", help="Execute any generic action by ID with JSON params")
+    p_exec.add_argument("action_id", help="e.g. message.send_image, session.unread.list, group.announcement.get")
+    p_exec.add_argument("params", nargs="?", default="{}", help="JSON object of parameters")
+
+    # 5. Convenient Shorthand Subcommands
     sub.add_parser("status", help="Show adapter status")
-    sub.add_parser("capabilities", help="Show capability manifest")
+    sub.add_parser("capabilities", help="Show all 38+ capability statuses")
 
     p_sess = sub.add_parser("sessions", help="List chat sessions")
     p_sess.add_argument("--limit", type=int, default=20)
     p_sess.add_argument("--offset", type=int, default=0)
+
+    sub.add_parser("unread", help="List unread chat sessions")
 
     p_sw = sub.add_parser("switch", help="Switch active chat")
     p_sw.add_argument("target")
@@ -80,6 +81,22 @@ def main(argv: list[str] | None = None) -> int:
     p_send.add_argument("--who", default=None)
     p_send.add_argument("--msg", required=True)
     p_send.add_argument("--dry-run", action="store_true")
+
+    p_at = sub.add_parser("send-at", help="Send a group message mentioning (@) members")
+    p_at.add_argument("--who", default=None)
+    p_at.add_argument("--at", required=True, action="append", dest="at_members")
+    p_at.add_argument("--msg", default="")
+    p_at.add_argument("--dry-run", action="store_true")
+
+    p_img = sub.add_parser("send-image", help="Send a local image file")
+    p_img.add_argument("--who", default=None)
+    p_img.add_argument("--path", required=True)
+    p_img.add_argument("--dry-run", action="store_true")
+
+    p_files = sub.add_parser("send-files", help="Send one or more local files")
+    p_files.add_argument("--who", default=None)
+    p_files.add_argument("--path", required=True, action="append", dest="filepaths")
+    p_files.add_argument("--dry-run", action="store_true")
 
     p_grp = sub.add_parser("members", help="List group chat members")
     p_grp.add_argument("--who", default=None)
@@ -118,18 +135,29 @@ def main(argv: list[str] | None = None) -> int:
             server.server_close()
         return 0
 
+    if args.cmd == "exec":
+        params = json.loads(args.params)
+        return _print_result(bus.execute(args.action_id, params, source="cli"), args.as_json)
     if args.cmd == "status":
         return _print_result(bus.execute("system.status", {}, source="cli"), args.as_json)
     if args.cmd == "capabilities":
         return _print_result(bus.execute("system.capabilities", {}, source="cli"), args.as_json)
     if args.cmd == "sessions":
         return _print_result(bus.execute("session.list", {"limit": args.limit, "offset": args.offset}, source="cli"), args.as_json)
+    if args.cmd == "unread":
+        return _print_result(bus.execute("session.unread.list", {}, source="cli"), args.as_json)
     if args.cmd == "switch":
         return _print_result(bus.execute("session.switch", {"target": args.target, "exact": args.exact}, source="cli"), args.as_json)
     if args.cmd == "messages":
         return _print_result(bus.execute("message.list", {"target": args.who, "limit": args.limit}, source="cli"), args.as_json)
     if args.cmd == "send":
         return _print_result(bus.execute("message.send", {"content": args.msg, "target": args.who, "dry_run": args.dry_run}, source="cli"), args.as_json)
+    if args.cmd == "send-at":
+        return _print_result(bus.execute("message.send_at", {"content": args.msg, "at_members": args.at_members, "target": args.who, "dry_run": args.dry_run}, source="cli"), args.as_json)
+    if args.cmd == "send-image":
+        return _print_result(bus.execute("message.send_image", {"image_path": args.path, "target": args.who, "dry_run": args.dry_run}, source="cli"), args.as_json)
+    if args.cmd == "send-files":
+        return _print_result(bus.execute("message.send_files", {"filepaths": args.filepaths, "target": args.who, "dry_run": args.dry_run}, source="cli"), args.as_json)
     if args.cmd == "members":
         return _print_result(bus.execute("group.members.list", {"target": args.who, "limit": args.limit}, source="cli"), args.as_json)
     if args.cmd == "listen":

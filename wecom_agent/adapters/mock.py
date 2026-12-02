@@ -1,9 +1,11 @@
-"""In-memory MockAdapter for CI, unit tests, and offline Web/Agent development."""
+"""Full in-memory MockAdapter supporting all 38 generic IM actions for CI & offline dev."""
 
 from __future__ import annotations
 
+import json
 import uuid
-from typing import Callable, Dict, List, Optional
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Sequence, Union
 
 from ..core.adapter import BaseIMAdapter
 from ..core.models import (
@@ -17,6 +19,8 @@ from ..core.models import (
     MemberInfo,
     SendResult,
 )
+
+_SPEC_PATH = Path(__file__).resolve().parent.parent / "spec" / "actions.schema.json"
 
 
 class MockAdapter(BaseIMAdapter):
@@ -32,6 +36,7 @@ class MockAdapter(BaseIMAdapter):
             "研發測試群": [
                 ChatMessage(index=0, msg_type="text", content="部署完成", sender="Alice", time="09:10", is_self=False),
                 ChatMessage(index=1, msg_type="image", content="[圖片 320×240]", sender="Bob", time="09:11", is_self=False),
+                ChatMessage(index=2, msg_type="voice", content="[語音 5\"]", sender="Alice", time="09:12", is_self=False),
             ],
         }
         self._members: Dict[str, List[MemberInfo]] = {
@@ -41,9 +46,12 @@ class MockAdapter(BaseIMAdapter):
                 MemberInfo(index=2, name="Charlie", status="offline"),
             ]
         }
+        self._announcements: Dict[str, str] = {"研發測試群": "群公告：週五下午 5 點發版"}
         self._drafts: Dict[str, str] = {}
         self._current = "文件传输助手"
         self._listeners: Dict[str, Callable[[ListenerEvent], None]] = {}
+        self._listen_mode = "whitelist"
+        self._filter_mute = True
         self._listening = False
 
     @property
@@ -52,13 +60,14 @@ class MockAdapter(BaseIMAdapter):
 
     @property
     def adapter_name(self) -> str:
-        return "MockAdapter (In-Memory Test Driver)"
+        return "MockAdapter (In-Memory Full Driver)"
 
     @property
     def platform_name(self) -> str:
         return "mock"
 
     def status(self) -> AdapterStatus:
+        caps = [c.action for c in self.capabilities().capabilities]
         return AdapterStatus(
             adapter=self.adapter_name,
             platform=self.platform_name,
@@ -67,51 +76,35 @@ class MockAdapter(BaseIMAdapter):
             current_chat=self._current,
             listening=self._listening,
             listeners=list(self._listeners.keys()),
-            capabilities=[
-                "system.status",
-                "system.capabilities",
-                "session.list",
-                "session.switch",
-                "message.list",
-                "message.draft.get",
-                "message.draft.set",
-                "message.send",
-                "group.members.list",
-                "listener.add",
-                "listener.remove",
-                "listener.start",
-                "listener.stop",
-            ],
-            extra={"mock": True, "screen_capture_enabled": False},
+            capabilities=caps,
+            extra={"mock": True, "screen_capture_enabled": False, "listen_mode": self._listen_mode},
         )
 
     def capabilities(self) -> CapabilityManifest:
-        actions = [
-            ("system.status", "read"),
-            ("system.capabilities", "read"),
-            ("session.list", "read"),
-            ("session.switch", "mutate_local"),
-            ("message.list", "read"),
-            ("message.draft.get", "read"),
-            ("message.draft.set", "mutate_local"),
-            ("message.send", "external_write"),
-            ("group.members.list", "read"),
-            ("listener.add", "mutate_local"),
-            ("listener.remove", "mutate_local"),
-            ("listener.start", "mutate_local"),
-            ("listener.stop", "mutate_local"),
-        ]
+        specs = json.loads(_SPEC_PATH.read_text(encoding="utf-8")).get("actions", [])
         return CapabilityManifest(
             adapter=self.adapter_id,
             platform=self.platform_name,
-            capabilities=[CapabilityEntry(a, "available", r) for a, r in actions],
+            capabilities=[CapabilityEntry(s["id"], "available", s.get("risk", "read")) for s in specs],
         )
+
+    def activate_window(self) -> bool:
+        return True
+
+    def minimize_window(self) -> bool:
+        return True
+
+    def switch_nav_tab(self, tab: Union[str, int]) -> bool:
+        return True
 
     def get_current_chat(self) -> str:
         return self._current
 
     def list_sessions(self, limit: int = 30, offset: int = 0) -> List[ChatSession]:
         return self._sessions[offset : offset + limit]
+
+    def scroll_sessions(self, direction: str = "down", steps: int = 5) -> bool:
+        return True
 
     def switch_chat(
         self, target: str, exact: bool = False, row_index: Optional[int] = None
@@ -125,54 +118,129 @@ class MockAdapter(BaseIMAdapter):
                 return True
         return False
 
-    def get_messages(
-        self, target: Optional[str] = None, limit: int = 30
-    ) -> List[ChatMessage]:
+    def search_sessions(self, keyword: str, auto_open: bool = False) -> List[str]:
+        matches = [s.name for s in self._sessions if keyword.lower() in s.name.lower()]
+        if auto_open and matches:
+            self._current = matches[0]
+        return matches
+
+    def clear_search(self) -> bool:
+        return True
+
+    def pin_session(self, target: str, pinned: bool = True) -> bool:
+        return True
+
+    def mute_session(self, target: str, muted: bool = True) -> bool:
+        return True
+
+    def mark_session_read(self, target: str, read: bool = True) -> bool:
+        for s in self._sessions:
+            if target in s.name:
+                s.unread = "" if read else "1"
+                return True
+        return False
+
+    def get_messages(self, target: Optional[str] = None, limit: int = 30) -> List[ChatMessage]:
         if target and not self.switch_chat(target):
             raise IMAdapterError(f"Chat not found: {target}", code="TARGET_NOT_FOUND")
         return self._messages.get(self._current, [])[-limit:]
 
-    def get_draft(self, target: Optional[str] = None) -> str:
-        chat = target or self._current
-        return self._drafts.get(chat, "")
+    def load_more_history(self, pages: int = 1, limit: int = 60) -> List[ChatMessage]:
+        return self.get_messages(limit=limit)
 
-    def set_draft(self, content: str, target: Optional[str] = None) -> bool:
-        chat = target or self._current
-        self._drafts[chat] = content
+    def scroll_messages_bottom(self) -> bool:
         return True
 
-    def send_message(
-        self, content: str, target: Optional[str] = None, dry_run: bool = False
-    ) -> SendResult:
+    def copy_message_text(self, msg_index: int) -> str:
+        msgs = self._messages.get(self._current, [])
+        if not (0 <= msg_index < len(msgs)):
+            raise IMAdapterError("Invalid msg_index", code="INVALID_PARAMS")
+        return msgs[msg_index].content
+
+    def transcribe_voice_message(self, msg_index: int) -> str:
+        return f"[轉譯文字 row={msg_index}]"
+
+    def open_message_media(self, msg_index: int) -> bool:
+        return True
+
+    def get_draft(self, target: Optional[str] = None) -> str:
+        return self._drafts.get(target or self._current, "")
+
+    def set_draft(self, content: str, target: Optional[str] = None) -> bool:
+        self._drafts[target or self._current] = content
+        return True
+
+    def _append_msg(self, chat: str, msg_type: str, content: str) -> ChatMessage:
+        msgs = self._messages.setdefault(chat, [])
+        msg = ChatMessage(index=len(msgs), msg_type=msg_type, content=content, is_self=True)
+        msgs.append(msg)
+        if self._listening and chat in self._listeners:
+            self._listeners[chat](
+                ListenerEvent(
+                    event_id=f"evt_{uuid.uuid4().hex[:10]}",
+                    type="message.received",
+                    adapter=self.adapter_id,
+                    chat=chat,
+                    message=msg,
+                )
+            )
+        return msg
+
+    def send_message(self, content: str, target: Optional[str] = None, dry_run: bool = False) -> SendResult:
         if target and not self.switch_chat(target):
             raise IMAdapterError(f"Chat not found: {target}", code="TARGET_NOT_FOUND")
         chat = self._current
         if not dry_run:
-            msgs = self._messages.setdefault(chat, [])
-            msg = ChatMessage(index=len(msgs), msg_type="text", content=content, is_self=True)
-            msgs.append(msg)
+            self._append_msg(chat, "text", content)
             self._drafts[chat] = ""
-            if self._listening and chat in self._listeners:
-                self._listeners[chat](
-                    ListenerEvent(
-                        event_id=f"evt_{uuid.uuid4().hex[:10]}",
-                        type="message.received",
-                        adapter=self.adapter_id,
-                        chat=chat,
-                        message=msg,
-                    )
-                )
         return SendResult(ok=True, target=chat, content=content, dry_run=dry_run, detail="mock")
 
-    def list_group_members(
-        self, target: Optional[str] = None, limit: int = 100
-    ) -> List[MemberInfo]:
-        chat = target or self._current
-        return self._members.get(chat, [])[:limit]
+    def send_at_message(
+        self, content: str, at_members: Sequence[str], target: Optional[str] = None, dry_run: bool = False
+    ) -> SendResult:
+        text = " ".join(f"@{m.lstrip('@')}" for m in at_members) + (f" {content}" if content else "")
+        return self.send_message(text, target=target, dry_run=dry_run)
 
-    def add_listener(
-        self, target: str, callback: Callable[[ListenerEvent], None]
-    ) -> None:
+    def send_image(self, image_path: str, target: Optional[str] = None, dry_run: bool = False) -> SendResult:
+        if target and not self.switch_chat(target):
+            raise IMAdapterError(f"Chat not found: {target}", code="TARGET_NOT_FOUND")
+        chat = self._current
+        label = f"[image: {Path(image_path).name}]"
+        if not dry_run:
+            self._append_msg(chat, "image", label)
+        return SendResult(ok=True, target=chat, content=label, dry_run=dry_run, detail="mock")
+
+    def send_files(self, filepaths: Sequence[str], target: Optional[str] = None, dry_run: bool = False) -> SendResult:
+        if target and not self.switch_chat(target):
+            raise IMAdapterError(f"Chat not found: {target}", code="TARGET_NOT_FOUND")
+        chat = self._current
+        label = "[files: " + ", ".join(Path(p).name for p in filepaths) + "]"
+        if not dry_run:
+            self._append_msg(chat, "media", label)
+        return SendResult(ok=True, target=chat, content=label, dry_run=dry_run, detail="mock")
+
+    def quote_reply(self, msg_index: int, content: str, dry_run: bool = False) -> SendResult:
+        return self.send_message(f"[引用#{msg_index}] {content}", dry_run=dry_run)
+
+    def forward_message(self, msg_index: int, targets: Sequence[str], dry_run: bool = False) -> SendResult:
+        return SendResult(ok=True, target=", ".join(targets), content=f"[forward#{msg_index}]", dry_run=dry_run, detail="mock")
+
+    def recall_message(self, msg_index: int, confirm: bool = False) -> bool:
+        if not confirm:
+            raise IMAdapterError("recall requires confirm=True", code="POLICY_BLOCKED")
+        msgs = self._messages.get(self._current, [])
+        if 0 <= msg_index < len(msgs):
+            msgs.pop(msg_index)
+            return True
+        return False
+
+    def list_group_members(self, target: Optional[str] = None, limit: int = 100) -> List[MemberInfo]:
+        return self._members.get(target or self._current, [])[:limit]
+
+    def get_group_announcement(self, target: Optional[str] = None) -> str:
+        return self._announcements.get(target or self._current, "")
+
+    def add_listener(self, target: str, callback: Callable[[ListenerEvent], None]) -> None:
         self._listeners[target] = callback
 
     def remove_listener(self, target: str) -> None:
@@ -180,6 +248,13 @@ class MockAdapter(BaseIMAdapter):
 
     def list_listeners(self) -> List[str]:
         return list(self._listeners.keys())
+
+    def set_listen_mode(self, mode: str = "whitelist", filter_mute: bool = True) -> None:
+        self._listen_mode = mode
+        self._filter_mute = filter_mute
+
+    def get_listen_mode(self) -> tuple[str, bool]:
+        return (self._listen_mode, self._filter_mute)
 
     def start_listening(self, interval: float = 1.5) -> None:
         self._listening = True

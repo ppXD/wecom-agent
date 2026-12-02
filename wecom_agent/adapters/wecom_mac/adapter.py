@@ -1,4 +1,4 @@
-"""macOS WeCom (企业微信 / com.tencent.WeWorkMac) adapter via native AXUIElement."""
+"""Full-featured macOS WeCom (企业微信 / com.tencent.WeWorkMac) adapter via AXUIElement."""
 
 from __future__ import annotations
 
@@ -6,7 +6,8 @@ import subprocess
 import threading
 import time
 import uuid
-from typing import Callable, Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from ...core.adapter import BaseIMAdapter
 from ...core.models import (
@@ -22,11 +23,21 @@ from ...core.models import (
 )
 from . import ax
 
+NAV_TAB_INDEX = {
+    "chat": 0,
+    "message": 0,
+    "messages": 0,
+    "mail": 1,
+    "docs": 2,
+    "calendar": 3,
+    "meeting": 4,
+    "contacts": 5,
+    "workbench": 6,
+}
+
 
 class WeComMacAdapter(BaseIMAdapter):
-    """Production macOS Accessibility adapter for 企业微信 (5.x AppKit)."""
-
-    KEYCODE_RETURN = 36
+    """Production macOS Accessibility adapter implementing all 38 generic IM actions."""
 
     def __init__(self, pid: Optional[int] = None) -> None:
         if not ax.is_trusted():
@@ -39,6 +50,9 @@ class WeComMacAdapter(BaseIMAdapter):
         self._app = ax.create_app_element(self.pid)
         self._ui_lock = threading.RLock()
         self._listeners: Dict[str, Callable[[ListenerEvent], None]] = {}
+        self._global_callback: Optional[Callable[[ListenerEvent], None]] = None
+        self._listen_mode: str = "whitelist"
+        self._filter_mute: bool = True
         self._last_seen: Dict[str, Tuple[str, str]] = {}
         self._stop_event = threading.Event()
         self._listen_thread: Optional[threading.Thread] = None
@@ -87,33 +101,53 @@ class WeComMacAdapter(BaseIMAdapter):
 
     def _locate_panes(self) -> Dict[str, int]:
         win = self._main_window()
-        root_splits = [c for c in ax.get_children(win) if ax.get_str(c, "AXRole") == "AXSplitGroup"]
+        win_children = ax.get_children(win)
+        panes: Dict[str, int] = {"window": win}
+
+        for ch in win_children:
+            sr = ax.get_str(ch, "AXSubrole")
+            if sr == "AXMinimizeButton":
+                panes["minimize_btn"] = ch
+
+        root_splits = [c for c in win_children if ax.get_str(c, "AXRole") == "AXSplitGroup"]
         if not root_splits:
             raise IMAdapterError("找不到主視窗 AXSplitGroup。", code="UI_STRUCTURE_CHANGED")
-        mid_splits = [c for c in ax.get_children(root_splits[0]) if ax.get_str(c, "AXRole") == "AXSplitGroup"]
+        root_children = ax.get_children(root_splits[0])
+
+        # Left navigation rail table
+        nav_scrolls = [c for c in root_children if ax.get_str(c, "AXRole") == "AXScrollArea"]
+        if nav_scrolls:
+            nav_tables = [c for c in ax.get_children(nav_scrolls[0]) if ax.get_str(c, "AXRole") == "AXTable"]
+            if nav_tables:
+                panes["nav_table"] = nav_tables[0]
+
+        mid_splits = [c for c in root_children if ax.get_str(c, "AXRole") == "AXSplitGroup"]
         if not mid_splits:
             raise IMAdapterError("找不到中間會話/聊天 AXSplitGroup。", code="UI_STRUCTURE_CHANGED")
         mid_right = mid_splits[0]
         mr_children = ax.get_children(mid_right)
+        panes["mid_right"] = mid_right
 
         text_fields = [c for c in mr_children if ax.get_str(c, "AXRole") == "AXTextField"]
         scroll_areas = [c for c in mr_children if ax.get_str(c, "AXRole") == "AXScrollArea"]
         chat_splits = [c for c in mr_children if ax.get_str(c, "AXRole") == "AXSplitGroup"]
 
-        panes: Dict[str, int] = {"window": win, "mid_right": mid_right}
         if len(text_fields) >= 1:
             panes["search_field"] = text_fields[0]
         if len(text_fields) >= 2:
             panes["chat_title_field"] = text_fields[1]
         if scroll_areas:
-            tables = [c for c in ax.get_children(scroll_areas[0]) if ax.get_str(c, "AXRole") == "AXTable"]
-            if tables:
-                panes["session_table"] = tables[0]
+            panes["session_scroll"] = scroll_areas[0]
+            for ch in ax.get_children(scroll_areas[0]):
+                r = ax.get_str(ch, "AXRole")
+                if r == "AXTable":
+                    panes["session_table"] = ch
+                elif r == "AXScrollBar":
+                    panes["session_scrollbar"] = ch
 
         if chat_splits:
             outer_children = ax.get_children(chat_splits[0])
             inner_splits = [c for c in outer_children if ax.get_str(c, "AXRole") == "AXSplitGroup"]
-            # Optional right-side group member list AXScrollArea -> AXTable
             side_scrolls = [c for c in outer_children if ax.get_str(c, "AXRole") == "AXScrollArea"]
             if side_scrolls:
                 side_tables = [c for c in ax.get_children(side_scrolls[0]) if ax.get_str(c, "AXRole") == "AXTable"]
@@ -123,15 +157,68 @@ class WeComMacAdapter(BaseIMAdapter):
             chat_inner = inner_splits[0] if inner_splits else chat_splits[0]
             ci_scrolls = [c for c in ax.get_children(chat_inner) if ax.get_str(c, "AXRole") == "AXScrollArea"]
             if len(ci_scrolls) >= 1:
-                msg_tables = [c for c in ax.get_children(ci_scrolls[0]) if ax.get_str(c, "AXRole") == "AXTable"]
-                if msg_tables:
-                    panes["msg_table"] = msg_tables[0]
+                panes["msg_scroll"] = ci_scrolls[0]
+                for ch in ax.get_children(ci_scrolls[0]):
+                    r = ax.get_str(ch, "AXRole")
+                    if r == "AXTable":
+                        panes["msg_table"] = ch
+                    elif r == "AXScrollBar":
+                        panes["msg_scrollbar"] = ch
             if len(ci_scrolls) >= 2:
                 text_areas = [c for c in ax.get_children(ci_scrolls[1]) if ax.get_str(c, "AXRole") == "AXTextArea"]
                 if text_areas:
                     panes["input_area"] = text_areas[0]
 
         return panes
+
+    def _find_session_row(self, target: str, exact: bool = False, row_index: Optional[int] = None) -> Optional[int]:
+        panes = self._locate_panes()
+        table = panes.get("session_table")
+        if not table:
+            return None
+        rows = ax.get_rows(table)
+        if row_index is not None and 0 <= row_index < len(rows):
+            row = rows[row_index]
+            cells = ax.get_children(row)
+            if cells:
+                for ch in ax.get_children(cells[0]):
+                    if ax.get_str(ch, "AXRole") == "AXStaticText":
+                        name = (ax.get_str(ch, "AXValue") or "").strip()
+                        if name and (name == target or (not exact and target in name)):
+                            return row
+                        break
+        for row in rows[:80]:
+            cells = ax.get_children(row)
+            if not cells:
+                continue
+            for ch in ax.get_children(cells[0]):
+                if ax.get_str(ch, "AXRole") == "AXStaticText":
+                    name = (ax.get_str(ch, "AXValue") or "").strip()
+                    if name and ((exact and name == target) or (not exact and (name == target or target in name))):
+                        return row
+                    break
+        return None
+
+    def _get_msg_row(self, msg_index: int) -> int:
+        panes = self._locate_panes()
+        table = panes.get("msg_table")
+        if not table:
+            raise IMAdapterError("找不到訊息列表 AXTable。", code="UI_STRUCTURE_CHANGED")
+        rows = ax.get_rows(table)
+        if not (0 <= msg_index < len(rows)):
+            raise IMAdapterError(f"msg_index {msg_index} 超出範圍 (0..{len(rows)-1})。", code="INVALID_PARAMS")
+        return rows[msg_index]
+
+    def _commit_send(self, input_area: int, expected_clear_text: Optional[str] = None) -> None:
+        ax.send_key_to_pid(self.pid, ax.KEYCODE_RETURN)
+        time.sleep(0.18)
+        if expected_clear_text is not None:
+            remaining = (ax.get_str(input_area, "AXValue") or "").strip()
+            if remaining == expected_clear_text.strip():
+                ax.send_key_to_pid(self.pid, ax.KEYCODE_RETURN, flags=ax.FLAG_COMMAND)
+                time.sleep(0.15)
+
+    # --- 1. System & Window ---
 
     def status(self) -> AdapterStatus:
         cur = ""
@@ -140,6 +227,7 @@ class WeComMacAdapter(BaseIMAdapter):
             cur = self.get_current_chat()
         except Exception:
             connected = False
+        caps = [c.action for c in self.capabilities().capabilities if c.status == "available"]
         return AdapterStatus(
             adapter=self.adapter_name,
             platform=self.platform_name,
@@ -148,55 +236,107 @@ class WeComMacAdapter(BaseIMAdapter):
             current_chat=cur,
             listening=self._listening,
             listeners=self.list_listeners(),
-            capabilities=[
-                "system.status",
-                "system.capabilities",
-                "session.list",
-                "session.switch",
-                "message.list",
-                "message.draft.get",
-                "message.draft.set",
-                "message.send",
-                "group.members.list",
-                "listener.add",
-                "listener.remove",
-                "listener.start",
-                "listener.stop",
-            ],
+            capabilities=caps,
             extra={
                 "bundle_id": "com.tencent.WeWorkMac",
                 "screen_capture_enabled": ax.has_screen_capture_permission(),
+                "listen_mode": self._listen_mode,
+                "filter_mute": self._filter_mute,
             },
         )
 
     def capabilities(self) -> CapabilityManifest:
         has_sc = ax.has_screen_capture_permission()
-        return CapabilityManifest(
-            adapter=self.adapter_id,
-            platform=self.platform_name,
-            capabilities=[
-                CapabilityEntry("system.status", "available", "read"),
-                CapabilityEntry("system.capabilities", "available", "read"),
-                CapabilityEntry("session.list", "available", "read"),
-                CapabilityEntry("session.switch", "available", "mutate_local"),
-                CapabilityEntry("message.list", "available", "read"),
-                CapabilityEntry("message.draft.get", "available", "read"),
-                CapabilityEntry("message.draft.set", "available", "mutate_local"),
-                CapabilityEntry("message.send", "available", "external_write"),
-                CapabilityEntry("group.members.list", "available", "read"),
-                CapabilityEntry(
-                    "message.media.thumbnail",
-                    "available" if has_sc else "degraded",
-                    "read",
-                    reason="" if has_sc else "Screen Recording permission not granted",
-                    remediation="" if has_sc else "系統設定 → 隱私權與安全性 → 螢幕與系統音訊錄製",
-                ),
-                CapabilityEntry("listener.add", "available", "mutate_local"),
-                CapabilityEntry("listener.remove", "available", "mutate_local"),
-                CapabilityEntry("listener.start", "available", "mutate_local"),
-                CapabilityEntry("listener.stop", "available", "mutate_local"),
-            ],
+        available = [
+            ("system.status", "read"),
+            ("system.capabilities", "read"),
+            ("system.window.activate", "mutate_local"),
+            ("system.window.minimize", "mutate_local"),
+            ("system.nav.switch", "mutate_local"),
+            ("session.list", "read"),
+            ("session.unread.list", "read"),
+            ("session.scroll", "mutate_local"),
+            ("session.current", "read"),
+            ("session.switch", "mutate_local"),
+            ("session.search", "mutate_local"),
+            ("session.search.clear", "mutate_local"),
+            ("session.pin", "mutate_local"),
+            ("session.mute", "mutate_local"),
+            ("session.mark_read", "mutate_local"),
+            ("message.list", "read"),
+            ("message.history.load_more", "mutate_local"),
+            ("message.scroll_bottom", "mutate_local"),
+            ("message.copy_text", "mutate_local"),
+            ("message.voice.transcribe", "mutate_local"),
+            ("message.media.open", "mutate_local"),
+            ("message.draft.get", "read"),
+            ("message.draft.set", "mutate_local"),
+            ("message.send", "external_write"),
+            ("message.send_at", "external_write"),
+            ("message.send_image", "external_write"),
+            ("message.send_files", "external_write"),
+            ("message.quote_reply", "external_write"),
+            ("message.forward", "external_write"),
+            ("message.recall", "destructive"),
+            ("group.members.list", "read"),
+            ("group.announcement.get", "read"),
+            ("listener.list", "read"),
+            ("listener.mode.set", "mutate_local"),
+            ("listener.add", "mutate_local"),
+            ("listener.remove", "mutate_local"),
+            ("listener.start", "mutate_local"),
+            ("listener.stop", "mutate_local"),
+        ]
+        entries = [CapabilityEntry(a, "available", r) for a, r in available]
+        entries.append(
+            CapabilityEntry(
+                "message.media.thumbnail",
+                "available" if has_sc else "degraded",
+                "read",
+                reason="" if has_sc else "Screen Recording permission not granted",
+                remediation="" if has_sc else "系統設定 → 隱私權與安全性 → 螢幕與系統音訊錄製",
+            )
         )
+        return CapabilityManifest(adapter=self.adapter_id, platform=self.platform_name, capabilities=entries)
+
+    def activate_window(self) -> bool:
+        with self._ui_lock:
+            win = self._main_window()
+            ax.set_bool(self._app, "AXFrontmost", True)
+            ax.perform_action(win, "AXRaise")
+            return True
+
+    def minimize_window(self) -> bool:
+        with self._ui_lock:
+            panes = self._locate_panes()
+            btn = panes.get("minimize_btn")
+            if not btn:
+                return False
+            return ax.perform_action(btn, "AXPress") == 0
+
+    def switch_nav_tab(self, tab: Union[str, int]) -> bool:
+        with self._ui_lock:
+            panes = self._locate_panes()
+            table = panes.get("nav_table")
+            if not table:
+                raise IMAdapterError("找不到左側導覽列 AXTable。", code="UI_STRUCTURE_CHANGED")
+            idx = tab if isinstance(tab, int) else NAV_TAB_INDEX.get(str(tab).lower())
+            if idx is None:
+                raise IMAdapterError(f"不支援的導覽列名稱：{tab}", code="INVALID_PARAMS")
+            rows = ax.get_rows(table)
+            if not (0 <= idx < len(rows)):
+                raise IMAdapterError(f"導覽列索引超出範圍：{idx}", code="INVALID_PARAMS")
+            err = ax.set_bool(rows[idx], "AXSelected", True)
+            if err != 0:
+                cells = ax.get_children(rows[idx])
+                if cells:
+                    for ch in ax.get_children(cells[0]):
+                        if ax.get_str(ch, "AXRole") == "AXButton":
+                            ax.perform_action(ch, "AXPress")
+                            return True
+            return err == 0
+
+    # --- 2. Sessions & Navigation ---
 
     def get_current_chat(self) -> str:
         with self._ui_lock:
@@ -241,42 +381,63 @@ class WeComMacAdapter(BaseIMAdapter):
                 )
             return results
 
+    def list_unread_sessions(self, limit: int = 50, include_muted: bool = True) -> List[ChatSession]:
+        with self._ui_lock:
+            panes = self._locate_panes()
+            table = panes.get("session_table")
+            if not table:
+                return []
+            rows = ax.get_rows(table)
+            results: List[ChatSession] = []
+            for idx, row in enumerate(rows[:limit]):
+                cells = ax.get_children(row)
+                if not cells:
+                    continue
+                texts: List[str] = []
+                unread = ""
+                muted = False
+                for ch in ax.get_children(cells[0]):
+                    role = ax.get_str(ch, "AXRole")
+                    if role == "AXStaticText":
+                        texts.append((ax.get_str(ch, "AXValue") or "").strip())
+                    elif role == "AXButton":
+                        t = (ax.get_str(ch, "AXTitle") or "").strip()
+                        if t:
+                            unread = t
+                    elif role == "AXImage":
+                        d = (ax.get_str(ch, "AXDescription") or "").lower()
+                        if "mute" in d or "disturb" in d or "silent" in d:
+                            muted = True
+                if unread and (include_muted or not muted) and texts and texts[0]:
+                    results.append(
+                        ChatSession(
+                            index=idx,
+                            name=texts[0],
+                            preview=texts[1] if len(texts) > 1 else "",
+                            time=texts[2] if len(texts) > 2 else "",
+                            unread=unread,
+                        )
+                    )
+            return results
+
+    def scroll_sessions(self, direction: str = "down", steps: int = 5) -> bool:
+        with self._ui_lock:
+            panes = self._locate_panes()
+            sb = panes.get("session_scrollbar")
+            if not sb:
+                return False
+            cur = ax.get_float(sb, "AXValue") or 0.0
+            delta = 0.03 * steps
+            nxt = max(0.0, min(1.0, cur + delta if direction == "down" else cur - delta))
+            return ax.set_float(sb, "AXValue", nxt) == 0
+
     def switch_chat(
         self, target: str, exact: bool = False, row_index: Optional[int] = None
     ) -> bool:
         with self._ui_lock:
             panes = self._locate_panes()
-            table = panes.get("session_table")
             title_field = panes.get("chat_title_field")
-            target_row = None
-
-            if table:
-                rows = ax.get_rows(table)
-                if row_index is not None and 0 <= row_index < len(rows):
-                    row = rows[row_index]
-                    cells = ax.get_children(row)
-                    if cells:
-                        for ch in ax.get_children(cells[0]):
-                            if ax.get_str(ch, "AXRole") == "AXStaticText":
-                                name = (ax.get_str(ch, "AXValue") or "").strip()
-                                if name and (name == target or (not exact and target in name)):
-                                    target_row = row
-                                break
-
-                if target_row is None:
-                    for row in rows[:80]:
-                        cells = ax.get_children(row)
-                        if not cells:
-                            continue
-                        for ch in ax.get_children(cells[0]):
-                            if ax.get_str(ch, "AXRole") == "AXStaticText":
-                                name = (ax.get_str(ch, "AXValue") or "").strip()
-                                if name and ((exact and name == target) or (not exact and (name == target or target in name))):
-                                    target_row = row
-                                break
-                        if target_row is not None:
-                            break
-
+            target_row = self._find_session_row(target, exact=exact, row_index=row_index)
             if target_row is not None:
                 err = ax.set_bool(target_row, "AXSelected", True)
                 if err == 0:
@@ -295,9 +456,58 @@ class WeComMacAdapter(BaseIMAdapter):
             time.sleep(0.08)
             ax.set_str(sf, "AXValue", target)
             time.sleep(0.5)
-            ax.send_key_to_pid(self.pid, self.KEYCODE_RETURN)
+            ax.send_key_to_pid(self.pid, ax.KEYCODE_RETURN)
             time.sleep(0.35)
             return target in self.get_current_chat()
+
+    def search_sessions(self, keyword: str, auto_open: bool = False) -> List[str]:
+        with self._ui_lock:
+            panes = self._locate_panes()
+            sf = panes.get("search_field")
+            if not sf:
+                raise IMAdapterError("找不到頂部搜尋框。", code="UI_STRUCTURE_CHANGED")
+            ax.set_bool(sf, "AXFocused", True)
+            time.sleep(0.08)
+            ax.set_str(sf, "AXValue", keyword)
+            time.sleep(0.45)
+            if auto_open:
+                ax.send_key_to_pid(self.pid, ax.KEYCODE_RETURN)
+                time.sleep(0.3)
+                return [self.get_current_chat()]
+            # Return matching sessions currently visible
+            matches = [s.name for s in self.list_sessions(limit=50) if keyword.lower() in s.name.lower()]
+            return matches
+
+    def clear_search(self) -> bool:
+        with self._ui_lock:
+            panes = self._locate_panes()
+            sf = panes.get("search_field")
+            if sf:
+                ax.set_str(sf, "AXValue", "")
+            ax.send_key_to_pid(self.pid, ax.KEYCODE_ESCAPE)
+            return True
+
+    def _session_context_action(self, target: str, keywords: Sequence[str]) -> bool:
+        with self._ui_lock:
+            row = self._find_session_row(target)
+            if not row:
+                raise IMAdapterError(f"找不到會話：{target}", code="TARGET_NOT_FOUND")
+            chosen = ax.click_context_menu_item(self._app, row, keywords, pid=self.pid)
+            return chosen is not None
+
+    def pin_session(self, target: str, pinned: bool = True) -> bool:
+        kws = ["置顶", "置頂", "Pin"] if pinned else ["取消置顶", "取消置頂", "Unpin"]
+        return self._session_context_action(target, kws)
+
+    def mute_session(self, target: str, muted: bool = True) -> bool:
+        kws = ["消息免打扰", "訊息免打擾", "Mute"] if muted else ["开启新消息提醒", "取消免打扰", "Unmute"]
+        return self._session_context_action(target, kws)
+
+    def mark_session_read(self, target: str, read: bool = True) -> bool:
+        kws = ["标为已读", "標為已讀", "Mark as Read"] if read else ["标为未读", "標為未讀", "Mark as Unread"]
+        return self._session_context_action(target, kws)
+
+    # --- 3. Messages: Read & History & Media ---
 
     def get_messages(
         self, target: Optional[str] = None, limit: int = 30
@@ -441,6 +651,71 @@ class WeComMacAdapter(BaseIMAdapter):
                 )
             return messages
 
+    def load_more_history(self, pages: int = 1, limit: int = 60) -> List[ChatMessage]:
+        with self._ui_lock:
+            panes = self._locate_panes()
+            sb = panes.get("msg_scrollbar")
+            if not sb:
+                raise IMAdapterError("找不到訊息區捲軸 AXScrollBar。", code="UI_STRUCTURE_CHANGED")
+            for _ in range(max(1, pages)):
+                ax.set_float(sb, "AXValue", 0.0)
+                time.sleep(0.55)
+            return self.get_messages(limit=limit)
+
+    def scroll_messages_bottom(self) -> bool:
+        with self._ui_lock:
+            panes = self._locate_panes()
+            sb = panes.get("msg_scrollbar")
+            if not sb:
+                return False
+            return ax.set_float(sb, "AXValue", 1.0) == 0
+
+    def copy_message_text(self, msg_index: int) -> str:
+        with self._ui_lock:
+            row = self._get_msg_row(msg_index)
+            chosen = ax.click_context_menu_item(self._app, row, ["复制", "複製", "Copy"], pid=self.pid)
+            if not chosen:
+                raise IMAdapterError(f"訊息列 {msg_index} 找不到「複製」選單項。", code="ACTION_UNAVAILABLE")
+            time.sleep(0.12)
+            return ax.get_clipboard_text()
+
+    def transcribe_voice_message(self, msg_index: int) -> str:
+        with self._ui_lock:
+            row = self._get_msg_row(msg_index)
+            chosen = ax.click_context_menu_item(
+                self._app, row, ["转换为文字", "轉為文字", "转文字", "Convert to Text"], pid=self.pid
+            )
+            if not chosen:
+                raise IMAdapterError(f"訊息列 {msg_index} 找不到「轉文字」選單項。", code="ACTION_UNAVAILABLE")
+            time.sleep(1.0)
+            # Re-read row static texts / text areas
+            row_after = self._get_msg_row(msg_index)
+            texts: List[str] = []
+            for cell in ax.get_children(row_after):
+                for ch in ax.get_children(cell):
+                    if ax.get_str(ch, "AXRole") in ("AXTextArea", "AXStaticText"):
+                        v = (ax.get_str(ch, "AXValue") or "").strip()
+                        if v:
+                            texts.append(v)
+            return "\n".join(texts)
+
+    def open_message_media(self, msg_index: int) -> bool:
+        with self._ui_lock:
+            msgs = self.get_messages(limit=200)
+            for m in msgs:
+                if m.index == msg_index and m.media_rect:
+                    r = m.media_rect
+                    self.activate_window()
+                    time.sleep(0.1)
+                    ax.click_point(r["x"] + r["w"] / 2.0, r["y"] + r["h"] / 2.0)
+                    return True
+            raise IMAdapterError(f"訊息列 {msg_index} 不在可視範圍內或不含媒體氣泡。", code="TARGET_NOT_FOUND")
+
+    def capture_media_thumbnail(self, x: float, y: float, w: float, h: float) -> Optional[bytes]:
+        return ax.capture_window_rect_png(self.pid, x, y, w, h)
+
+    # --- 4. Messages: Draft, Send, Rich Media & Interactive ---
+
     def get_draft(self, target: Optional[str] = None) -> str:
         with self._ui_lock:
             if target:
@@ -454,8 +729,7 @@ class WeComMacAdapter(BaseIMAdapter):
     def set_draft(self, content: str, target: Optional[str] = None) -> bool:
         with self._ui_lock:
             if target:
-                ok = self.switch_chat(target)
-                if not ok:
+                if not self.switch_chat(target):
                     raise IMAdapterError(f"無法切換到聊天對象：{target}", code="TARGET_NOT_FOUND")
             panes = self._locate_panes()
             input_area = panes.get("input_area")
@@ -463,16 +737,14 @@ class WeComMacAdapter(BaseIMAdapter):
                 raise IMAdapterError("找不到訊息輸入框 AXTextArea。", code="UI_STRUCTURE_CHANGED")
             ax.set_bool(input_area, "AXFocused", True)
             time.sleep(0.05)
-            err = ax.set_str(input_area, "AXValue", content)
-            return err == 0
+            return ax.set_str(input_area, "AXValue", content) == 0
 
     def send_message(
         self, content: str, target: Optional[str] = None, dry_run: bool = False
     ) -> SendResult:
         with self._ui_lock:
             if target:
-                ok = self.switch_chat(target)
-                if not ok:
+                if not self.switch_chat(target):
                     raise IMAdapterError(f"無法切換到聊天對象：{target}", code="TARGET_NOT_FOUND")
             panes = self._locate_panes()
             input_area = panes.get("input_area")
@@ -480,32 +752,165 @@ class WeComMacAdapter(BaseIMAdapter):
                 raise IMAdapterError("找不到訊息輸入框 AXTextArea。", code="UI_STRUCTURE_CHANGED")
             resolved_target = target or self.get_current_chat()
             if dry_run:
-                return SendResult(
-                    ok=True,
-                    target=resolved_target,
-                    content=content,
-                    dry_run=True,
-                    detail="Dry-run verified input box & target",
-                )
+                return SendResult(ok=True, target=resolved_target, content=content, dry_run=True, detail="Dry-run verified")
             ax.set_bool(input_area, "AXFocused", True)
             time.sleep(0.08)
             err = ax.set_str(input_area, "AXValue", content)
             if err != 0:
                 raise IMAdapterError(f"寫入輸入框失敗 (AXError={err})。", code="SEND_FAILED")
             time.sleep(0.08)
-            ax.send_key_to_pid(self.pid, self.KEYCODE_RETURN)
-            time.sleep(0.18)
-            remaining = (ax.get_str(input_area, "AXValue") or "").strip()
-            if remaining == content.strip():
-                ax.send_key_to_pid(self.pid, self.KEYCODE_RETURN, flags=0x100000)
+            self._commit_send(input_area, expected_clear_text=content)
+            return SendResult(ok=True, target=resolved_target, content=content, dry_run=False, detail="Sent via AXValue + Return")
+
+    def send_at_message(
+        self,
+        content: str,
+        at_members: Sequence[str],
+        target: Optional[str] = None,
+        dry_run: bool = False,
+    ) -> SendResult:
+        with self._ui_lock:
+            if target:
+                if not self.switch_chat(target):
+                    raise IMAdapterError(f"無法切換到聊天對象：{target}", code="TARGET_NOT_FOUND")
+            panes = self._locate_panes()
+            input_area = panes.get("input_area")
+            if not input_area:
+                raise IMAdapterError("找不到訊息輸入框 AXTextArea。", code="UI_STRUCTURE_CHANGED")
+            resolved_target = target or self.get_current_chat()
+            preview = " ".join(f"@{m.lstrip('@')}" for m in at_members) + (f" {content}" if content else "")
+            if dry_run:
+                return SendResult(ok=True, target=resolved_target, content=preview, dry_run=True, detail="Dry-run @mention verified")
+
+            self.activate_window()
+            time.sleep(0.08)
+            ax.set_bool(input_area, "AXFocused", True)
+            ax.set_str(input_area, "AXValue", "")
+            time.sleep(0.06)
+
+            for member in at_members:
+                name = member.lstrip("@")
+                if name.lower() == "all":
+                    name = "所有人"
+                ax.type_unicode_to_pid(self.pid, "@")
+                time.sleep(0.2)
+                if name:
+                    ax.type_unicode_to_pid(self.pid, name)
+                    time.sleep(0.28)
+                ax.send_key_to_pid(self.pid, ax.KEYCODE_RETURN)
                 time.sleep(0.15)
-            return SendResult(
-                ok=True,
-                target=resolved_target,
-                content=content,
-                dry_run=False,
-                detail="Sent via AXValue + Return",
-            )
+
+            if content:
+                ax.type_unicode_to_pid(self.pid, content)
+                time.sleep(0.08)
+            self._commit_send(input_area, expected_clear_text=content or preview)
+            return SendResult(ok=True, target=resolved_target, content=preview, dry_run=False, detail="Sent @mention message")
+
+    def send_image(
+        self, image_path: str, target: Optional[str] = None, dry_run: bool = False
+    ) -> SendResult:
+        p = Path(image_path).expanduser().resolve()
+        if not p.is_file():
+            raise IMAdapterError(f"找不到圖片檔案：{p}", code="FILE_NOT_FOUND")
+        with self._ui_lock:
+            if target:
+                if not self.switch_chat(target):
+                    raise IMAdapterError(f"無法切換到聊天對象：{target}", code="TARGET_NOT_FOUND")
+            panes = self._locate_panes()
+            input_area = panes.get("input_area")
+            if not input_area:
+                raise IMAdapterError("找不到訊息輸入框 AXTextArea。", code="UI_STRUCTURE_CHANGED")
+            resolved_target = target or self.get_current_chat()
+            if dry_run:
+                return SendResult(ok=True, target=resolved_target, content=f"[image: {p.name}]", dry_run=True, detail="Dry-run image verified")
+
+            if not ax.set_clipboard_image(str(p)):
+                raise IMAdapterError(f"無法將圖片寫入剪貼簿：{p}", code="CLIPBOARD_ERROR")
+            self.activate_window()
+            time.sleep(0.1)
+            ax.set_bool(input_area, "AXFocused", True)
+            time.sleep(0.08)
+            ax.send_key_to_pid(self.pid, ax.KEYCODE_V, flags=ax.FLAG_COMMAND)
+            time.sleep(0.35)
+            ax.send_key_to_pid(self.pid, ax.KEYCODE_RETURN)
+            time.sleep(0.2)
+            return SendResult(ok=True, target=resolved_target, content=f"[image: {p.name}]", dry_run=False, detail="Sent image via NSPasteboard + Cmd+V + Return")
+
+    def send_files(
+        self, filepaths: Sequence[str], target: Optional[str] = None, dry_run: bool = False
+    ) -> SendResult:
+        resolved_paths = [Path(fp).expanduser().resolve() for fp in filepaths]
+        missing = [str(p) for p in resolved_paths if not p.exists()]
+        if missing:
+            raise IMAdapterError(f"找不到檔案：{', '.join(missing)}", code="FILE_NOT_FOUND")
+        with self._ui_lock:
+            if target:
+                if not self.switch_chat(target):
+                    raise IMAdapterError(f"無法切換到聊天對象：{target}", code="TARGET_NOT_FOUND")
+            panes = self._locate_panes()
+            input_area = panes.get("input_area")
+            if not input_area:
+                raise IMAdapterError("找不到訊息輸入框 AXTextArea。", code="UI_STRUCTURE_CHANGED")
+            resolved_target = target or self.get_current_chat()
+            names = ", ".join(p.name for p in resolved_paths)
+            if dry_run:
+                return SendResult(ok=True, target=resolved_target, content=f"[files: {names}]", dry_run=True, detail="Dry-run files verified")
+
+            if not ax.set_clipboard_files([str(p) for p in resolved_paths]):
+                raise IMAdapterError("無法將檔案寫入剪貼簿。", code="CLIPBOARD_ERROR")
+            self.activate_window()
+            time.sleep(0.1)
+            ax.set_bool(input_area, "AXFocused", True)
+            time.sleep(0.08)
+            ax.send_key_to_pid(self.pid, ax.KEYCODE_V, flags=ax.FLAG_COMMAND)
+            time.sleep(0.4)
+            ax.send_key_to_pid(self.pid, ax.KEYCODE_RETURN)
+            time.sleep(0.25)
+            return SendResult(ok=True, target=resolved_target, content=f"[files: {names}]", dry_run=False, detail="Sent files via NSPasteboard + Cmd+V + Return")
+
+    def quote_reply(
+        self, msg_index: int, content: str, dry_run: bool = False
+    ) -> SendResult:
+        with self._ui_lock:
+            row = self._get_msg_row(msg_index)
+            resolved_target = self.get_current_chat()
+            if dry_run:
+                return SendResult(ok=True, target=resolved_target, content=content, dry_run=True, detail=f"Dry-run quote_reply row={msg_index}")
+            chosen = ax.click_context_menu_item(self._app, row, ["引用", "Quote"], pid=self.pid)
+            if not chosen:
+                raise IMAdapterError(f"訊息列 {msg_index} 找不到「引用」選單項。", code="ACTION_UNAVAILABLE")
+            time.sleep(0.15)
+            return self.send_message(content=content, dry_run=False)
+
+    def forward_message(
+        self, msg_index: int, targets: Sequence[str], dry_run: bool = False
+    ) -> SendResult:
+        with self._ui_lock:
+            row = self._get_msg_row(msg_index)
+            if dry_run:
+                return SendResult(ok=True, target=", ".join(targets), content=f"[forward row {msg_index}]", dry_run=True, detail="Dry-run forward verified")
+            chosen = ax.click_context_menu_item(self._app, row, ["转发", "轉發", "Forward"], pid=self.pid)
+            if not chosen:
+                raise IMAdapterError(f"訊息列 {msg_index} 找不到「轉發」選單項。", code="ACTION_UNAVAILABLE")
+            time.sleep(0.35)
+            # In the forward popup window, type first target and press Enter
+            for t in targets:
+                ax.type_unicode_to_pid(self.pid, t)
+                time.sleep(0.4)
+                ax.send_key_to_pid(self.pid, ax.KEYCODE_RETURN)
+                time.sleep(0.25)
+            ax.send_key_to_pid(self.pid, ax.KEYCODE_RETURN)
+            return SendResult(ok=True, target=", ".join(targets), content=f"[forward row {msg_index}]", dry_run=False, detail="Forwarded via context menu")
+
+    def recall_message(self, msg_index: int, confirm: bool = False) -> bool:
+        if not confirm:
+            raise IMAdapterError("recall_message requires confirm=True", code="POLICY_BLOCKED")
+        with self._ui_lock:
+            row = self._get_msg_row(msg_index)
+            chosen = ax.click_context_menu_item(self._app, row, ["撤回", "Recall"], pid=self.pid)
+            return chosen is not None
+
+    # --- 5. Group ---
 
     def list_group_members(
         self, target: Optional[str] = None, limit: int = 100
@@ -543,14 +948,36 @@ class WeComMacAdapter(BaseIMAdapter):
                     members.append(MemberInfo(index=idx, name=name, status=status))
             return members
 
-    def capture_media_thumbnail(self, x: float, y: float, w: float, h: float) -> Optional[bytes]:
-        return ax.capture_window_rect_png(self.pid, x, y, w, h)
+    def get_group_announcement(self, target: Optional[str] = None) -> str:
+        with self._ui_lock:
+            if target:
+                self.switch_chat(target)
+            panes = self._locate_panes()
+            table = panes.get("member_table")
+            if not table:
+                return ""
+            rows = ax.get_rows(table)
+            for row in rows[:3]:
+                texts: List[str] = []
+                for cell in ax.get_children(row):
+                    for ch in ax.get_children(cell):
+                        if ax.get_str(ch, "AXRole") == "AXStaticText":
+                            v = (ax.get_str(ch, "AXValue") or "").strip()
+                            if v:
+                                texts.append(v)
+                joined = " ".join(texts)
+                if "公告" in joined:
+                    return joined
+            return ""
+
+    # --- 6. Listeners ---
 
     def add_listener(
         self, target: str, callback: Callable[[ListenerEvent], None]
     ) -> None:
         with self._ui_lock:
             self._listeners[target] = callback
+            self._global_callback = callback
             for s in self.list_sessions(limit=80):
                 if s.name == target or target in s.name:
                     self._last_seen[target] = (s.preview, s.time)
@@ -565,6 +992,16 @@ class WeComMacAdapter(BaseIMAdapter):
         with self._ui_lock:
             return list(self._listeners.keys())
 
+    def set_listen_mode(self, mode: str = "whitelist", filter_mute: bool = True) -> None:
+        if mode not in ("whitelist", "blacklist_all"):
+            raise IMAdapterError("mode must be 'whitelist' or 'blacklist_all'", code="INVALID_PARAMS")
+        with self._ui_lock:
+            self._listen_mode = mode
+            self._filter_mute = filter_mute
+
+    def get_listen_mode(self) -> tuple[str, bool]:
+        return (self._listen_mode, self._filter_mute)
+
     def start_listening(self, interval: float = 1.5) -> None:
         if self._listen_thread and self._listen_thread.is_alive():
             return
@@ -576,30 +1013,53 @@ class WeComMacAdapter(BaseIMAdapter):
                 try:
                     with self._ui_lock:
                         sessions = self.list_sessions(limit=40)
-                        for who, cb in list(self._listeners.items()):
-                            for s in sessions:
-                                if s.name == who or who in s.name:
-                                    sig = (s.preview, s.time)
-                                    prev = self._last_seen.get(who)
-                                    if prev is not None and sig != prev and s.preview:
-                                        self._last_seen[who] = sig
-                                        self.switch_chat(s.name, exact=True, row_index=s.index)
-                                        msgs = self.get_messages(limit=3)
-                                        latest = msgs[-1] if msgs else ChatMessage(
-                                            index=-1, msg_type="text", content=s.preview, time=s.time
-                                        )
-                                        cb(
-                                            ListenerEvent(
-                                                event_id=f"evt_{uuid.uuid4().hex[:10]}",
-                                                type="message.received",
-                                                adapter=self.adapter_id,
-                                                chat=s.name,
-                                                message=latest,
+                        if self._listen_mode == "whitelist":
+                            for who, cb in list(self._listeners.items()):
+                                for s in sessions:
+                                    if s.name == who or who in s.name:
+                                        sig = (s.preview, s.time)
+                                        prev = self._last_seen.get(who)
+                                        if prev is not None and sig != prev and s.preview:
+                                            self._last_seen[who] = sig
+                                            self.switch_chat(s.name, exact=True, row_index=s.index)
+                                            msgs = self.get_messages(limit=3)
+                                            latest = msgs[-1] if msgs else ChatMessage(
+                                                index=-1, msg_type="text", content=s.preview, time=s.time
                                             )
+                                            cb(
+                                                ListenerEvent(
+                                                    event_id=f"evt_{uuid.uuid4().hex[:10]}",
+                                                    type="message.received",
+                                                    adapter=self.adapter_id,
+                                                    chat=s.name,
+                                                    message=latest,
+                                                )
+                                            )
+                                        elif prev is None:
+                                            self._last_seen[who] = sig
+                                        break
+                        elif self._listen_mode == "blacklist_all" and self._global_callback:
+                            unread = self.list_unread_sessions(limit=40, include_muted=not self._filter_mute)
+                            for s in unread:
+                                if s.name in self._listeners:
+                                    continue  # excluded by blacklist
+                                sig = (s.preview, s.time)
+                                if self._last_seen.get(s.name) != sig and s.preview:
+                                    self._last_seen[s.name] = sig
+                                    self.switch_chat(s.name, exact=True, row_index=s.index)
+                                    msgs = self.get_messages(limit=3)
+                                    latest = msgs[-1] if msgs else ChatMessage(
+                                        index=-1, msg_type="text", content=s.preview, time=s.time
+                                    )
+                                    self._global_callback(
+                                        ListenerEvent(
+                                            event_id=f"evt_{uuid.uuid4().hex[:10]}",
+                                            type="message.received",
+                                            adapter=self.adapter_id,
+                                            chat=s.name,
+                                            message=latest,
                                         )
-                                    elif prev is None:
-                                        self._last_seen[who] = sig
-                                    break
+                                    )
                 except Exception:
                     pass
                 self._stop_event.wait(interval)

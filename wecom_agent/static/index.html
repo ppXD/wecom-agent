@@ -257,13 +257,21 @@
     <section>
       <div class="sec-head">
         <span id="chatHeader">聊天記錄 (get_messages)</span>
-        <div style="display:flex;gap:6px;">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="small" onclick="loadMoreHistory()">載入更早歷史</button>
           <button class="small" onclick="loadMembers()">群成員</button>
-          <button class="small" onclick="loadMessages()">重新讀取訊息</button>
+          <button class="small" onclick="loadAnnouncement()">群公告</button>
+          <button class="small" onclick="loadMessages()">重新讀取</button>
         </div>
       </div>
       <div id="messagesList" class="scroll"></div>
       <div class="composer">
+        <div style="display:flex;gap:6px;">
+          <input id="atInput" type="text" placeholder="@成員（逗號分隔，如 Alice,Bob 或 all）" style="max-width:240px;" />
+          <input id="mediaPathInput" type="text" placeholder="本機圖片或檔案路徑（如 /Users/mars/Desktop/a.png）" />
+          <button class="small" onclick="sendImage()">發圖</button>
+          <button class="small" onclick="sendFiles()">發檔</button>
+        </div>
         <textarea id="msgInput" rows="3" placeholder="輸入要發送的訊息... (Command+Enter 送出)"></textarea>
         <div class="composer-bar">
           <label class="checkbox-label">
@@ -285,6 +293,14 @@
         <div style="display:flex;gap:6px;">
           <button id="listenBtn" class="small primary" onclick="toggleListening()">啟動監聽</button>
         </div>
+      </div>
+      <div class="sub-panel">
+        <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">Generic 介面測試器 (38 Actions · /v1/execute)：</div>
+        <div style="display:flex;gap:6px;margin-bottom:6px;">
+          <select id="actionSelect" style="flex:1;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:5px 7px;font-size:12px;"></select>
+          <button class="small primary" onclick="runGenericAction()">執行</button>
+        </div>
+        <input id="actionParams" type="text" value="{}" placeholder='JSON 參數，例如 {"limit": 10}' style="font-family:ui-monospace,monospace;font-size:11px;" />
       </div>
       <div class="sub-panel">
         <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">已註冊監聽對象 (add_listener)：</div>
@@ -487,19 +503,115 @@
       }
     }
 
+    async function loadMoreHistory() {
+      try {
+        toast("正在往上捲動載入更早歷史記錄...");
+        const res = await api("/api/messages/load_more", {
+          method: "POST",
+          body: JSON.stringify({ pages: 1, limit: 60 }),
+        });
+        renderMessages(res.messages || []);
+        toast(`已載入 ${(res.messages || []).length} 則訊息`);
+      } catch (e) {
+        toast("載入歷史失敗：" + e.message);
+      }
+    }
+
+    async function loadAnnouncement() {
+      try {
+        const res = await api("/api/group/announcement");
+        toast(res.announcement ? res.announcement : "目前群聊無公告或未展開右側欄");
+      } catch (e) {
+        toast("讀取群公告失敗：" + e.message);
+      }
+    }
+
+    async function sendImage() {
+      const p = document.getElementById("mediaPathInput").value.trim();
+      if (!p) return toast("請先輸入本機圖片路徑");
+      const dry_run = document.getElementById("dryRunToggle").checked;
+      try {
+        const res = await api("/api/messages/send_image", {
+          method: "POST",
+          body: JSON.stringify({ image_path: p, dry_run }),
+        });
+        toast(dry_run ? `Dry-Run 發圖成功：${res.content}` : `已發送圖片至 ${res.target}`);
+        if (!dry_run) setTimeout(loadMessages, 500);
+      } catch (e) {
+        toast("發圖失敗：" + e.message);
+      }
+    }
+
+    async function sendFiles() {
+      const raw = document.getElementById("mediaPathInput").value.trim();
+      if (!raw) return toast("請先輸入本機檔案路徑（多個以逗號分隔）");
+      const filepaths = raw.split(",").map(s => s.trim()).filter(Boolean);
+      const dry_run = document.getElementById("dryRunToggle").checked;
+      try {
+        const res = await api("/api/messages/send_files", {
+          method: "POST",
+          body: JSON.stringify({ filepaths, dry_run }),
+        });
+        toast(dry_run ? `Dry-Run 發檔成功：${res.content}` : `已發送檔案至 ${res.target}`);
+        if (!dry_run) setTimeout(loadMessages, 500);
+      } catch (e) {
+        toast("發檔失敗：" + e.message);
+      }
+    }
+
+    async function loadSchema() {
+      try {
+        const res = await fetch("/api/schema");
+        const data = await res.json();
+        const sel = document.getElementById("actionSelect");
+        sel.innerHTML = (data.actions || []).map(a => `<option value="${esc(a.id)}">${esc(a.id)} [${esc(a.risk)}]</option>`).join("");
+      } catch (_) {}
+    }
+
+    async function runGenericAction() {
+      const action = document.getElementById("actionSelect").value;
+      let params = {};
+      try {
+        params = JSON.parse(document.getElementById("actionParams").value || "{}");
+      } catch (e) {
+        return toast("JSON 參數格式錯誤：" + e.message);
+      }
+      try {
+        const res = await api("/v1/execute", {
+          method: "POST",
+          body: JSON.stringify({ action, params, source: "playground" }),
+        });
+        toast(`${action} 成功！結果見右側日誌`);
+        console.log("[wecom-agent playground]", action, res);
+      } catch (e) {
+        toast(`${action} 失敗：` + e.message);
+      }
+    }
+
     async function sendMessage() {
       const input = document.getElementById("msgInput");
       const content = input.value;
-      if (!content.trim()) return;
+      const atRaw = document.getElementById("atInput").value.trim();
+      if (!content.trim() && !atRaw) return;
       const dry_run = document.getElementById("dryRunToggle").checked;
       try {
-        const res = await api("/api/messages/send", {
-          method: "POST",
-          body: JSON.stringify({ content, dry_run }),
-        });
+        let res;
+        if (atRaw) {
+          const at_members = atRaw.split(",").map(s => s.trim()).filter(Boolean);
+          res = await api("/api/messages/send_at", {
+            method: "POST",
+            body: JSON.stringify({ content, at_members, dry_run }),
+          });
+        } else {
+          res = await api("/api/messages/send", {
+            method: "POST",
+            body: JSON.stringify({ content, dry_run }),
+          });
+        }
         toast(dry_run ? `Dry-Run 成功（目標：${res.target}）` : `已發送至 ${res.target}`);
         if (!dry_run) {
           input.value = "";
+          document.getElementById("atInput").value = "";
           setTimeout(loadMessages, 350);
         }
       } catch (e) {
@@ -615,6 +727,7 @@
       await loadEvents();
     }
 
+    loadSchema();
     refreshAll();
     setInterval(loadEvents, 3000);
   </script>

@@ -1,10 +1,13 @@
-"""Zero-dependency macOS Accessibility (AXUIElement) & CGEvent wrapper via ctypes."""
+"""Zero-dependency macOS Accessibility (AXUIElement), CGEvent, ImageIO & Clipboard wrapper."""
 
 from __future__ import annotations
 
 import ctypes
+import json
+import subprocess
 import time
 from ctypes import (
+    POINTER,
     Structure,
     byref,
     c_bool,
@@ -15,9 +18,9 @@ from ctypes import (
     c_uint16,
     c_uint32,
     c_void_p,
-    POINTER,
 )
-from typing import Any, List, Optional, Tuple
+from pathlib import Path
+from typing import List, Optional, Sequence, Tuple
 
 _ax = ctypes.cdll.LoadLibrary(
     "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
@@ -28,8 +31,11 @@ _cf = ctypes.cdll.LoadLibrary(
 _cg = ctypes.cdll.LoadLibrary(
     "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
 )
+_imageio = ctypes.cdll.LoadLibrary(
+    "/System/Library/Frameworks/ImageIO.framework/ImageIO"
+)
 
-# AXUIElement prototypes
+# --- AXUIElement prototypes ---
 _ax.AXIsProcessTrusted.restype = c_bool
 _ax.AXUIElementCreateApplication.restype = c_void_p
 _ax.AXUIElementCreateApplication.argtypes = [c_int32]
@@ -44,7 +50,7 @@ _ax.AXUIElementPerformAction.argtypes = [c_void_p, c_void_p]
 _ax.AXValueGetValue.restype = c_bool
 _ax.AXValueGetValue.argtypes = [c_void_p, c_int32, c_void_p]
 
-# CoreFoundation prototypes
+# --- CoreFoundation prototypes ---
 _cf.CFStringCreateWithCString.restype = c_void_p
 _cf.CFStringCreateWithCString.argtypes = [c_void_p, c_char_p, c_uint32]
 _cf.CFStringGetLength.restype = c_int64
@@ -64,23 +70,37 @@ _cf.CFArrayGetTypeID.restype = c_int64
 _cf.CFBooleanGetTypeID.restype = c_int64
 _cf.CFBooleanGetValue.restype = c_bool
 _cf.CFBooleanGetValue.argtypes = [c_void_p]
+_cf.CFDictionaryGetValue.restype = c_void_p
+_cf.CFDictionaryGetValue.argtypes = [c_void_p, c_void_p]
+_cf.CFNumberCreate.restype = c_void_p
+_cf.CFNumberCreate.argtypes = [c_void_p, c_int64, c_void_p]
+_cf.CFNumberGetValue.restype = c_bool
+_cf.CFNumberGetValue.argtypes = [c_void_p, c_int64, c_void_p]
+_cf.CFDataCreateMutable.restype = c_void_p
+_cf.CFDataCreateMutable.argtypes = [c_void_p, c_int64]
+_cf.CFDataGetLength.restype = c_int64
+_cf.CFDataGetLength.argtypes = [c_void_p]
+_cf.CFDataGetBytePtr.restype = c_void_p
+_cf.CFDataGetBytePtr.argtypes = [c_void_p]
 _cf.CFRelease.restype = None
 _cf.CFRelease.argtypes = [c_void_p]
 
 kCFBooleanTrue = c_void_p.in_dll(_cf, "kCFBooleanTrue")
 kCFBooleanFalse = c_void_p.in_dll(_cf, "kCFBooleanFalse")
 
-# CoreGraphics keyboard event prototypes
-_cg.CGEventCreateKeyboardEvent.restype = c_void_p
-_cg.CGEventCreateKeyboardEvent.argtypes = [c_void_p, c_uint16, c_bool]
-_cg.CGEventSetFlags.restype = None
-_cg.CGEventSetFlags.argtypes = [c_void_p, c_int64]
-_cg.CGEventPostToPid.restype = None
-_cg.CGEventPostToPid.argtypes = [c_int32, c_void_p]
-
 kCFStringEncodingUTF8 = 0x08000100
+kCFNumberSInt64Type = 4
+kCFNumberFloat64Type = 13
 kAXValueCGPointType = 1
 kAXValueCGSizeType = 2
+
+# Keycodes & modifier flags
+KEYCODE_RETURN = 36
+KEYCODE_ESCAPE = 53
+KEYCODE_V = 9
+KEYCODE_A = 0
+KEYCODE_BACKSPACE = 51
+FLAG_COMMAND = 0x100000
 
 
 class CGPoint(Structure):
@@ -95,6 +115,21 @@ class CGRect(Structure):
     _fields_ = [("origin", CGPoint), ("size", CGSize)]
 
 
+# --- CoreGraphics prototypes ---
+_cg.CGEventCreateKeyboardEvent.restype = c_void_p
+_cg.CGEventCreateKeyboardEvent.argtypes = [c_void_p, c_uint16, c_bool]
+_cg.CGEventKeyboardSetUnicodeString.restype = None
+_cg.CGEventKeyboardSetUnicodeString.argtypes = [c_void_p, c_int64, POINTER(c_uint16)]
+_cg.CGEventSetFlags.restype = None
+_cg.CGEventSetFlags.argtypes = [c_void_p, c_int64]
+_cg.CGEventPostToPid.restype = None
+_cg.CGEventPostToPid.argtypes = [c_int32, c_void_p]
+_cg.CGEventPost.restype = None
+_cg.CGEventPost.argtypes = [c_uint32, c_void_p]
+_cg.CGEventCreateMouseEvent.restype = c_void_p
+_cg.CGEventCreateMouseEvent.argtypes = [c_void_p, c_uint32, CGPoint, c_uint32]
+_cg.CGEventCreateScrollWheelEvent.restype = c_void_p
+_cg.CGEventCreateScrollWheelEvent.argtypes = [c_void_p, c_uint32, c_uint32, c_int32]
 _cg.CGPreflightScreenCaptureAccess.restype = c_bool
 _cg.CGWindowListCopyWindowInfo.restype = c_void_p
 _cg.CGWindowListCopyWindowInfo.argtypes = [c_uint32, c_uint32]
@@ -103,20 +138,7 @@ _cg.CGWindowListCreateImage.argtypes = [CGRect, c_uint32, c_uint32, c_uint32]
 _cg.CGImageRelease.restype = None
 _cg.CGImageRelease.argtypes = [c_void_p]
 
-_cf.CFDictionaryGetValue.restype = c_void_p
-_cf.CFDictionaryGetValue.argtypes = [c_void_p, c_void_p]
-_cf.CFNumberGetValue.restype = c_bool
-_cf.CFNumberGetValue.argtypes = [c_void_p, c_int64, c_void_p]
-_cf.CFDataCreateMutable.restype = c_void_p
-_cf.CFDataCreateMutable.argtypes = [c_void_p, c_int64]
-_cf.CFDataGetLength.restype = c_int64
-_cf.CFDataGetLength.argtypes = [c_void_p]
-_cf.CFDataGetBytePtr.restype = c_void_p
-_cf.CFDataGetBytePtr.argtypes = [c_void_p]
-
-_imageio = ctypes.cdll.LoadLibrary(
-    "/System/Library/Frameworks/ImageIO.framework/ImageIO"
-)
+# --- ImageIO prototypes ---
 _imageio.CGImageDestinationCreateWithData.restype = c_void_p
 _imageio.CGImageDestinationCreateWithData.argtypes = [c_void_p, c_void_p, c_int64, c_void_p]
 _imageio.CGImageDestinationAddImage.restype = None
@@ -125,90 +147,12 @@ _imageio.CGImageDestinationFinalize.restype = c_bool
 _imageio.CGImageDestinationFinalize.argtypes = [c_void_p]
 
 
-def has_screen_capture_permission() -> bool:
-    return bool(_cg.CGPreflightScreenCaptureAccess())
-
-
-def find_main_window_id(pid: int) -> Optional[int]:
-    """Find the primary on-screen layer-0 CGWindowID for `pid`."""
-    arr = _cg.CGWindowListCopyWindowInfo(16, 0)  # kCGWindowListExcludeDesktopElements
-    if not arr:
-        return None
-    k_pid = cfstr("kCGWindowOwnerPID")
-    k_num = cfstr("kCGWindowNumber")
-    k_lyr = cfstr("kCGWindowLayer")
-    k_ons = cfstr("kCGWindowIsOnscreen")
-    fallback = None
-    try:
-        n = _cf.CFArrayGetCount(arr)
-        for i in range(n):
-            d = _cf.CFArrayGetValueAtIndex(arr, i)
-            v_pid = _cf.CFDictionaryGetValue(d, k_pid)
-            if not v_pid:
-                continue
-            p_val = c_int64()
-            _cf.CFNumberGetValue(v_pid, 4, byref(p_val))
-            if p_val.value != pid:
-                continue
-            v_lyr = _cf.CFDictionaryGetValue(d, k_lyr)
-            l_val = c_int64()
-            if v_lyr:
-                _cf.CFNumberGetValue(v_lyr, 4, byref(l_val))
-            if l_val.value != 0:
-                continue
-            v_num = _cf.CFDictionaryGetValue(d, k_num)
-            w_val = c_int64()
-            if v_num:
-                _cf.CFNumberGetValue(v_num, 4, byref(w_val))
-            v_ons = _cf.CFDictionaryGetValue(d, k_ons)
-            if v_ons:
-                return int(w_val.value)
-            if fallback is None:
-                fallback = int(w_val.value)
-        return fallback
-    finally:
-        for k in (k_pid, k_num, k_lyr, k_ons):
-            _cf.CFRelease(k)
-        _cf.CFRelease(arr)
-
-
-def capture_window_rect_png(pid: int, x: float, y: float, w: float, h: float) -> Optional[bytes]:
-    """Crop a screen-coordinate rect directly from `pid`'s window as PNG bytes."""
-    if not has_screen_capture_permission():
-        return None
-    wid = find_main_window_id(pid)
-    if not wid or w <= 0 or h <= 0:
-        return None
-    rect = CGRect(CGPoint(x, y), CGSize(w, h))
-    # kCGWindowListOptionIncludingWindow = 1 << 3 = 8; kCGWindowImageBoundsIgnoreFraming = 1
-    img = _cg.CGWindowListCreateImage(rect, 8, wid, 1)
-    if not img:
-        return None
-    data = _cf.CFDataCreateMutable(None, 0)
-    uti = cfstr("public.png")
-    try:
-        dest = _imageio.CGImageDestinationCreateWithData(data, uti, 1, None)
-        if not dest:
-            return None
-        try:
-            _imageio.CGImageDestinationAddImage(dest, img, None)
-            if not _imageio.CGImageDestinationFinalize(dest):
-                return None
-        finally:
-            _cf.CFRelease(dest)
-        length = _cf.CFDataGetLength(data)
-        ptr = _cf.CFDataGetBytePtr(data)
-        if not ptr or length <= 0:
-            return None
-        return ctypes.string_at(ptr, length)
-    finally:
-        _cf.CFRelease(uti)
-        _cf.CFRelease(data)
-        _cg.CGImageRelease(img)
-
-
 def is_trusted() -> bool:
     return bool(_ax.AXIsProcessTrusted())
+
+
+def has_screen_capture_permission() -> bool:
+    return bool(_cg.CGPreflightScreenCaptureAccess())
 
 
 def cfstr(text: str) -> int:
@@ -265,6 +209,19 @@ def get_bool(el: int, name: str) -> Optional[bool]:
         _cf.CFRelease(val)
 
 
+def get_float(el: int, name: str) -> Optional[float]:
+    err, val = get_attr_raw(el, name)
+    if err != 0 or not val:
+        return None
+    try:
+        out = c_double()
+        if _cf.CFNumberGetValue(val, kCFNumberFloat64Type, byref(out)):
+            return float(out.value)
+        return None
+    finally:
+        _cf.CFRelease(val)
+
+
 def get_point(el: int, name: str = "AXPosition") -> Optional[Tuple[float, float]]:
     err, val = get_attr_raw(el, name)
     if err != 0 or not val:
@@ -292,7 +249,6 @@ def get_size(el: int, name: str = "AXSize") -> Optional[Tuple[float, float]]:
 
 
 def get_array(el: int, attr: str) -> List[int]:
-    """Return CFArray of AXUIElement pointers for any array attribute (e.g. AXChildren, AXRows)."""
     err, arr = get_attr_raw(el, attr)
     if err != 0 or not arr:
         return []
@@ -304,12 +260,10 @@ def get_array(el: int, attr: str) -> List[int]:
 
 
 def get_children(el: int) -> List[int]:
-    """Return child AXUIElement pointers."""
     return get_array(el, "AXChildren")
 
 
 def get_rows(table_el: int) -> List[int]:
-    """Return AXRow elements of an AXTable in a single IPC call (falls back to AXChildren)."""
     rows = get_array(table_el, "AXRows")
     if rows:
         return rows
@@ -338,6 +292,18 @@ def set_bool(el: int, name: str, value: bool) -> int:
             _cf.CFRelease(key)
 
 
+def set_float(el: int, name: str, value: float) -> int:
+    key = cfstr(name)
+    num = _cf.CFNumberCreate(None, kCFNumberFloat64Type, byref(c_double(value)))
+    try:
+        return int(_ax.AXUIElementSetAttributeValue(el, key, num))
+    finally:
+        if key:
+            _cf.CFRelease(key)
+        if num:
+            _cf.CFRelease(num)
+
+
 def perform_action(el: int, action: str) -> int:
     act = cfstr(action)
     try:
@@ -347,8 +313,9 @@ def perform_action(el: int, action: str) -> int:
             _cf.CFRelease(act)
 
 
+# --- Keyboard & Mouse & Scroll CGEvents ---
+
 def send_key_to_pid(pid: int, keycode: int, flags: int = 0) -> None:
-    """Post a key down + key up CGEvent directly to a target PID."""
     down = _cg.CGEventCreateKeyboardEvent(None, keycode, True)
     up = _cg.CGEventCreateKeyboardEvent(None, keycode, False)
     if flags:
@@ -359,3 +326,219 @@ def send_key_to_pid(pid: int, keycode: int, flags: int = 0) -> None:
     _cg.CGEventPostToPid(pid, up)
     _cf.CFRelease(down)
     _cf.CFRelease(up)
+
+
+def type_unicode_to_pid(pid: int, text: str) -> None:
+    """Send arbitrary Unicode characters (e.g. '@Alice') directly to `pid`."""
+    utf16 = text.encode("utf-16-le")
+    units = [int.from_bytes(utf16[i : i + 2], "little") for i in range(0, len(utf16), 2)]
+    arr_type = c_uint16 * len(units)
+    buf = arr_type(*units)
+    down = _cg.CGEventCreateKeyboardEvent(None, 0, True)
+    up = _cg.CGEventCreateKeyboardEvent(None, 0, False)
+    _cg.CGEventKeyboardSetUnicodeString(down, len(units), buf)
+    _cg.CGEventKeyboardSetUnicodeString(up, len(units), buf)
+    _cg.CGEventPostToPid(pid, down)
+    time.sleep(0.03)
+    _cg.CGEventPostToPid(pid, up)
+    _cf.CFRelease(down)
+    _cf.CFRelease(up)
+
+
+def click_point(x: float, y: float, right_click: bool = False) -> None:
+    """Click a screen coordinate using CoreGraphics mouse events."""
+    pt = CGPoint(x, y)
+    # Left: down=1, up=2, button=0; Right: down=3, up=4, button=1
+    ev_down = 3 if right_click else 1
+    ev_up = 4 if right_click else 2
+    btn = 1 if right_click else 0
+    down = _cg.CGEventCreateMouseEvent(None, ev_down, pt, btn)
+    up = _cg.CGEventCreateMouseEvent(None, ev_up, pt, btn)
+    _cg.CGEventPost(0, down)  # kCGHIDEventTap = 0
+    time.sleep(0.04)
+    _cg.CGEventPost(0, up)
+    _cf.CFRelease(down)
+    _cf.CFRelease(up)
+
+
+def send_scroll_wheel(delta_lines: int) -> None:
+    """Post a vertical scroll wheel event (positive=up, negative=down)."""
+    ev = _cg.CGEventCreateScrollWheelEvent(None, 1, 1, delta_lines)  # kCGScrollEventUnitLine = 1
+    if ev:
+        _cg.CGEventPost(0, ev)
+        _cf.CFRelease(ev)
+
+
+# --- Native macOS Clipboard Helpers (zero external deps via osascript/AppKit) ---
+
+def get_clipboard_text() -> str:
+    try:
+        return subprocess.check_output(["pbpaste"]).decode("utf-8", errors="replace")
+    except Exception:
+        return ""
+
+
+def set_clipboard_files(filepaths: Sequence[str]) -> bool:
+    """Place one or more local files onto macOS NSPasteboard as NSURL objects."""
+    abs_paths = [str(Path(p).expanduser().resolve()) for p in filepaths]
+    for p in abs_paths:
+        if not Path(p).exists():
+            raise FileNotFoundError(f"File not found: {p}")
+    paths_json = json.dumps(abs_paths)
+    script = f"""
+use framework "AppKit"
+use framework "Foundation"
+set pb to current application's NSPasteboard's generalPasteboard()
+pb's clearContents()
+set jsonData to (current application's NSString's stringWithString:{json.dumps(paths_json)})'s dataUsingEncoding:(current application's NSUTF8StringEncoding)
+set pathList to current application's NSJSONSerialization's JSONObjectWithData:jsonData options:0 |error|:(missing value)
+set urlArr to current application's NSMutableArray's array()
+repeat with p in pathList
+    urlArr's addObject:(current application's NSURL's fileURLWithPath:p)
+end repeat
+return pb's writeObjects:urlArr
+"""
+    out = subprocess.check_output(["osascript", "-e", script]).decode().strip().lower()
+    return out == "true"
+
+
+def set_clipboard_image(image_path: str) -> bool:
+    """Place an image file onto macOS NSPasteboard as an NSImage."""
+    abs_path = str(Path(image_path).expanduser().resolve())
+    if not Path(abs_path).is_file():
+        raise FileNotFoundError(f"Image not found: {abs_path}")
+    script = f"""
+use framework "AppKit"
+set img to current application's NSImage's alloc()'s initWithContentsOfFile:{json.dumps(abs_path)}
+if img is missing value then return false
+set pb to current application's NSPasteboard's generalPasteboard()
+pb's clearContents()
+return pb's writeObjects:{{img}}
+"""
+    out = subprocess.check_output(["osascript", "-e", script]).decode().strip().lower()
+    return out == "true"
+
+
+# --- AX Context Menu Helper ---
+
+def find_open_menu_items(app_el: int, fallback_el: Optional[int] = None) -> List[Tuple[str, int]]:
+    """Find currently open AXMenu -> AXMenuItem (title, element) pairs."""
+    candidates: List[int] = []
+    for root in [c for c in (fallback_el, app_el) if c]:
+        for ch in get_children(root):
+            role = get_str(ch, "AXRole")
+            if role == "AXMenu":
+                candidates.append(ch)
+            elif role == "AXWindow":
+                for wch in get_children(ch):
+                    if get_str(wch, "AXRole") == "AXMenu":
+                        candidates.append(wch)
+    items: List[Tuple[str, int]] = []
+    for menu in candidates:
+        for mi in get_children(menu):
+            if get_str(mi, "AXRole") == "AXMenuItem":
+                title = (get_str(mi, "AXTitle") or "").strip()
+                if title:
+                    items.append((title, mi))
+    return items
+
+
+def click_context_menu_item(
+    app_el: int, target_el: int, keywords: Sequence[str], pid: Optional[int] = None
+) -> Optional[str]:
+    """Trigger AXShowMenu (or right-click fallback) on target_el and press the first matching AXMenuItem."""
+    err = perform_action(target_el, "AXShowMenu")
+    if err != 0:
+        pt = get_point(target_el)
+        sz = get_size(target_el)
+        if pt and sz and pt[1] >= 0:
+            click_point(pt[0] + sz[0] / 2.0, pt[1] + sz[1] / 2.0, right_click=True)
+    time.sleep(0.22)
+    items = find_open_menu_items(app_el, target_el)
+    for title, mi in items:
+        for kw in keywords:
+            if kw in title:
+                perform_action(mi, "AXPress")
+                time.sleep(0.18)
+                return title
+    # Dismiss menu if nothing matched
+    if pid:
+        send_key_to_pid(pid, KEYCODE_ESCAPE)
+    return None
+
+
+# --- Window ID & Screen Capture ---
+
+def find_main_window_id(pid: int) -> Optional[int]:
+    arr = _cg.CGWindowListCopyWindowInfo(16, 0)
+    if not arr:
+        return None
+    k_pid = cfstr("kCGWindowOwnerPID")
+    k_num = cfstr("kCGWindowNumber")
+    k_lyr = cfstr("kCGWindowLayer")
+    k_ons = cfstr("kCGWindowIsOnscreen")
+    fallback = None
+    try:
+        n = _cf.CFArrayGetCount(arr)
+        for i in range(n):
+            d = _cf.CFArrayGetValueAtIndex(arr, i)
+            v_pid = _cf.CFDictionaryGetValue(d, k_pid)
+            if not v_pid:
+                continue
+            p_val = c_int64()
+            _cf.CFNumberGetValue(v_pid, kCFNumberSInt64Type, byref(p_val))
+            if p_val.value != pid:
+                continue
+            v_lyr = _cf.CFDictionaryGetValue(d, k_lyr)
+            l_val = c_int64()
+            if v_lyr:
+                _cf.CFNumberGetValue(v_lyr, kCFNumberSInt64Type, byref(l_val))
+            if l_val.value != 0:
+                continue
+            v_num = _cf.CFDictionaryGetValue(d, k_num)
+            w_val = c_int64()
+            if v_num:
+                _cf.CFNumberGetValue(v_num, kCFNumberSInt64Type, byref(w_val))
+            v_ons = _cf.CFDictionaryGetValue(d, k_ons)
+            if v_ons:
+                return int(w_val.value)
+            if fallback is None:
+                fallback = int(w_val.value)
+        return fallback
+    finally:
+        for k in (k_pid, k_num, k_lyr, k_ons):
+            _cf.CFRelease(k)
+        _cf.CFRelease(arr)
+
+
+def capture_window_rect_png(pid: int, x: float, y: float, w: float, h: float) -> Optional[bytes]:
+    if not has_screen_capture_permission():
+        return None
+    wid = find_main_window_id(pid)
+    if not wid or w <= 0 or h <= 0:
+        return None
+    rect = CGRect(CGPoint(x, y), CGSize(w, h))
+    img = _cg.CGWindowListCreateImage(rect, 8, wid, 1)
+    if not img:
+        return None
+    data = _cf.CFDataCreateMutable(None, 0)
+    uti = cfstr("public.png")
+    try:
+        dest = _imageio.CGImageDestinationCreateWithData(data, uti, 1, None)
+        if not dest:
+            return None
+        try:
+            _imageio.CGImageDestinationAddImage(dest, img, None)
+            if not _imageio.CGImageDestinationFinalize(dest):
+                return None
+        finally:
+            _cf.CFRelease(dest)
+        length = _cf.CFDataGetLength(data)
+        ptr = _cf.CFDataGetBytePtr(data)
+        if not ptr or length <= 0:
+            return None
+        return ctypes.string_at(ptr, length)
+    finally:
+        _cf.CFRelease(uti)
+        _cf.CFRelease(data)
+        _cg.CGImageRelease(img)

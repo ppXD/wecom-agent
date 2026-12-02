@@ -1,4 +1,4 @@
-"""HTTP/REST + SSE + Generic /v1/execute Daemon & Web Console server."""
+"""HTTP/REST + SSE + Generic /v1/execute + /v1/schema Daemon & Web Console server."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlparse
 from ..core.bus import CommandBus
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+SPEC_PATH = Path(__file__).resolve().parent.parent / "spec" / "actions.schema.json"
 
 
 def make_handler(bus: CommandBus):
@@ -48,7 +49,8 @@ def make_handler(bus: CommandBus):
 
         def _respond_action(self, action_id: str, params: Dict[str, Any], source: str = "http") -> None:
             res = bus.execute(action_id, params, source=source)
-            status = 200 if res["ok"] else (400 if res["error"] and res["error"]["code"] == "INVALID_PARAMS" else 500)
+            err_code = (res.get("error") or {}).get("code", "")
+            status = 200 if res["ok"] else (400 if err_code == "INVALID_PARAMS" else (403 if err_code == "POLICY_BLOCKED" else 500))
             self._send_json(res, status=status)
 
         def do_GET(self) -> None:
@@ -58,6 +60,10 @@ def make_handler(bus: CommandBus):
 
             if path in ("/", "/index.html"):
                 self._send_file(STATIC_DIR / "index.html", "text/html; charset=utf-8")
+                return
+
+            if path in ("/api/schema", "/v1/schema"):
+                self._send_file(SPEC_PATH, "application/json; charset=utf-8")
                 return
 
             if path in ("/api/status", "/v1/system/status"):
@@ -74,6 +80,12 @@ def make_handler(bus: CommandBus):
                 self._respond_action("session.list", {"limit": limit, "offset": offset})
                 return
 
+            if path in ("/api/sessions/unread", "/v1/sessions/unread"):
+                limit = int(qs.get("limit", ["50"])[0])
+                include_muted = qs.get("include_muted", ["true"])[0].lower() != "false"
+                self._respond_action("session.unread.list", {"limit": limit, "include_muted": include_muted})
+                return
+
             if path in ("/api/messages", "/v1/messages"):
                 target = qs.get("target", [None])[0] or None
                 limit = int(qs.get("limit", ["30"])[0])
@@ -84,6 +96,11 @@ def make_handler(bus: CommandBus):
                 target = qs.get("target", [None])[0] or None
                 limit = int(qs.get("limit", ["100"])[0])
                 self._respond_action("group.members.list", {"target": target, "limit": limit})
+                return
+
+            if path in ("/api/group/announcement", "/v1/group/announcement"):
+                target = qs.get("target", [None])[0] or None
+                self._respond_action("group.announcement.get", {"target": target})
                 return
 
             if path in ("/api/listeners", "/v1/listeners"):
@@ -170,16 +187,21 @@ def make_handler(bus: CommandBus):
                 "/v1/sessions/switch": "session.switch",
                 "/api/messages/send": "message.send",
                 "/v1/messages/send": "message.send",
+                "/api/messages/send_at": "message.send_at",
+                "/api/messages/send_image": "message.send_image",
+                "/api/messages/send_files": "message.send_files",
                 "/api/messages/draft": "message.draft.set",
-                "/v1/messages/draft": "message.draft.set",
+                "/api/messages/quote": "message.quote_reply",
+                "/api/messages/forward": "message.forward",
+                "/api/messages/recall": "message.recall",
+                "/api/messages/copy": "message.copy_text",
+                "/api/messages/transcribe": "message.voice.transcribe",
+                "/api/messages/load_more": "message.history.load_more",
                 "/api/listeners/add": "listener.add",
-                "/v1/listeners/add": "listener.add",
                 "/api/listeners/remove": "listener.remove",
-                "/v1/listeners/remove": "listener.remove",
+                "/api/listeners/mode": "listener.mode.set",
                 "/api/listeners/start": "listener.start",
-                "/v1/listeners/start": "listener.start",
                 "/api/listeners/stop": "listener.stop",
-                "/v1/listeners/stop": "listener.stop",
             }
             if path in route_map:
                 self._respond_action(route_map[path], payload)

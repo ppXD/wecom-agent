@@ -1,9 +1,9 @@
-"""Generic BaseIMAdapter contract for macOS, Windows, Official API, and Mock drivers."""
+"""Generic BaseIMAdapter contract covering all 38 granular IM operations."""
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Sequence, Union
 
 from .models import (
     AdapterStatus,
@@ -18,55 +18,147 @@ from .models import (
 
 
 class BaseIMAdapter(ABC):
-    """Abstract base contract implemented by every IM platform adapter.
-
-    Core methods are abstract; extended/platform-specific operations have explicit
-    `CAPABILITY_UNSUPPORTED` defaults so adapters can progressively implement them
-    while advertising exact support via `capabilities()`.
-    """
+    """Abstract base contract implemented by every IM platform adapter."""
 
     @property
     @abstractmethod
-    def adapter_id(self) -> str:
-        """Stable machine ID, e.g. 'wecom_mac', 'wecom_win', 'mock'."""
+    def adapter_id(self) -> str: ...
 
     @property
     @abstractmethod
-    def adapter_name(self) -> str:
-        """Human-readable adapter description."""
+    def adapter_name(self) -> str: ...
 
     @property
     @abstractmethod
-    def platform_name(self) -> str:
-        """Target OS or transport platform, e.g. 'darwin', 'win32', 'mock'."""
+    def platform_name(self) -> str: ...
 
+    # --- 1. System & Window ---
     @abstractmethod
     def status(self) -> AdapterStatus: ...
 
     @abstractmethod
     def capabilities(self) -> CapabilityManifest: ...
 
+    def activate_window(self) -> bool:
+        raise IMAdapterError("activate_window not supported", code="CAPABILITY_UNSUPPORTED")
+
+    def minimize_window(self) -> bool:
+        raise IMAdapterError("minimize_window not supported", code="CAPABILITY_UNSUPPORTED")
+
+    def switch_nav_tab(self, tab: Union[str, int]) -> bool:
+        raise IMAdapterError("switch_nav_tab not supported", code="CAPABILITY_UNSUPPORTED")
+
+    # --- 2. Sessions & Navigation ---
     @abstractmethod
     def get_current_chat(self) -> str: ...
 
     @abstractmethod
     def list_sessions(self, limit: int = 30, offset: int = 0) -> List[ChatSession]: ...
 
+    def list_unread_sessions(self, limit: int = 50, include_muted: bool = True) -> List[ChatSession]:
+        return [s for s in self.list_sessions(limit=limit) if s.unread]
+
+    def scroll_sessions(self, direction: str = "down", steps: int = 5) -> bool:
+        raise IMAdapterError("scroll_sessions not supported", code="CAPABILITY_UNSUPPORTED")
+
     @abstractmethod
     def switch_chat(
         self, target: str, exact: bool = False, row_index: Optional[int] = None
     ) -> bool: ...
 
+    def search_sessions(self, keyword: str, auto_open: bool = False) -> List[str]:
+        raise IMAdapterError("search_sessions not supported", code="CAPABILITY_UNSUPPORTED")
+
+    def clear_search(self) -> bool:
+        raise IMAdapterError("clear_search not supported", code="CAPABILITY_UNSUPPORTED")
+
+    def pin_session(self, target: str, pinned: bool = True) -> bool:
+        raise IMAdapterError("pin_session not supported", code="CAPABILITY_UNSUPPORTED")
+
+    def mute_session(self, target: str, muted: bool = True) -> bool:
+        raise IMAdapterError("mute_session not supported", code="CAPABILITY_UNSUPPORTED")
+
+    def mark_session_read(self, target: str, read: bool = True) -> bool:
+        raise IMAdapterError("mark_session_read not supported", code="CAPABILITY_UNSUPPORTED")
+
+    # --- 3. Messages: Read & History & Media ---
     @abstractmethod
     def get_messages(
         self, target: Optional[str] = None, limit: int = 30
     ) -> List[ChatMessage]: ...
+
+    def load_more_history(self, pages: int = 1, limit: int = 60) -> List[ChatMessage]:
+        raise IMAdapterError("load_more_history not supported", code="CAPABILITY_UNSUPPORTED")
+
+    def scroll_messages_bottom(self) -> bool:
+        raise IMAdapterError("scroll_messages_bottom not supported", code="CAPABILITY_UNSUPPORTED")
+
+    def copy_message_text(self, msg_index: int) -> str:
+        raise IMAdapterError("copy_message_text not supported", code="CAPABILITY_UNSUPPORTED")
+
+    def transcribe_voice_message(self, msg_index: int) -> str:
+        raise IMAdapterError("transcribe_voice_message not supported", code="CAPABILITY_UNSUPPORTED")
+
+    def open_message_media(self, msg_index: int) -> bool:
+        raise IMAdapterError("open_message_media not supported", code="CAPABILITY_UNSUPPORTED")
+
+    def capture_media_thumbnail(self, x: float, y: float, w: float, h: float) -> Optional[bytes]:
+        return None
+
+    # --- 4. Messages: Draft, Send, Rich Media & Interactive ---
+    def get_draft(self, target: Optional[str] = None) -> str:
+        raise IMAdapterError("get_draft not supported", code="CAPABILITY_UNSUPPORTED")
+
+    def set_draft(self, content: str, target: Optional[str] = None) -> bool:
+        raise IMAdapterError("set_draft not supported", code="CAPABILITY_UNSUPPORTED")
 
     @abstractmethod
     def send_message(
         self, content: str, target: Optional[str] = None, dry_run: bool = False
     ) -> SendResult: ...
 
+    def send_at_message(
+        self,
+        content: str,
+        at_members: Sequence[str],
+        target: Optional[str] = None,
+        dry_run: bool = False,
+    ) -> SendResult:
+        raise IMAdapterError("send_at_message not supported", code="CAPABILITY_UNSUPPORTED")
+
+    def send_image(
+        self, image_path: str, target: Optional[str] = None, dry_run: bool = False
+    ) -> SendResult:
+        raise IMAdapterError("send_image not supported", code="CAPABILITY_UNSUPPORTED")
+
+    def send_files(
+        self, filepaths: Sequence[str], target: Optional[str] = None, dry_run: bool = False
+    ) -> SendResult:
+        raise IMAdapterError("send_files not supported", code="CAPABILITY_UNSUPPORTED")
+
+    def quote_reply(
+        self, msg_index: int, content: str, dry_run: bool = False
+    ) -> SendResult:
+        raise IMAdapterError("quote_reply not supported", code="CAPABILITY_UNSUPPORTED")
+
+    def forward_message(
+        self, msg_index: int, targets: Sequence[str], dry_run: bool = False
+    ) -> SendResult:
+        raise IMAdapterError("forward_message not supported", code="CAPABILITY_UNSUPPORTED")
+
+    def recall_message(self, msg_index: int, confirm: bool = False) -> bool:
+        raise IMAdapterError("recall_message not supported", code="CAPABILITY_UNSUPPORTED")
+
+    # --- 5. Group & Contacts ---
+    def list_group_members(
+        self, target: Optional[str] = None, limit: int = 100
+    ) -> List[MemberInfo]:
+        raise IMAdapterError("list_group_members not supported", code="CAPABILITY_UNSUPPORTED")
+
+    def get_group_announcement(self, target: Optional[str] = None) -> str:
+        raise IMAdapterError("get_group_announcement not supported", code="CAPABILITY_UNSUPPORTED")
+
+    # --- 6. Listeners & Events ---
     @abstractmethod
     def add_listener(
         self, target: str, callback: Callable[[ListenerEvent], None]
@@ -78,24 +170,14 @@ class BaseIMAdapter(ABC):
     @abstractmethod
     def list_listeners(self) -> List[str]: ...
 
+    def set_listen_mode(self, mode: str = "whitelist", filter_mute: bool = True) -> None:
+        raise IMAdapterError("set_listen_mode not supported", code="CAPABILITY_UNSUPPORTED")
+
+    def get_listen_mode(self) -> tuple[str, bool]:
+        return ("whitelist", True)
+
     @abstractmethod
     def start_listening(self, interval: float = 1.5) -> None: ...
 
     @abstractmethod
     def stop_listening(self) -> None: ...
-
-    # --- Optional granular capabilities (override when supported) ---
-
-    def get_draft(self, target: Optional[str] = None) -> str:
-        raise IMAdapterError("get_draft is not implemented by this adapter", code="CAPABILITY_UNSUPPORTED")
-
-    def set_draft(self, content: str, target: Optional[str] = None) -> bool:
-        raise IMAdapterError("set_draft is not implemented by this adapter", code="CAPABILITY_UNSUPPORTED")
-
-    def list_group_members(
-        self, target: Optional[str] = None, limit: int = 100
-    ) -> List[MemberInfo]:
-        raise IMAdapterError("list_group_members is not implemented by this adapter", code="CAPABILITY_UNSUPPORTED")
-
-    def capture_media_thumbnail(self, x: float, y: float, w: float, h: float) -> Optional[bytes]:
-        return None
