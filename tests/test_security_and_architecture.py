@@ -244,6 +244,101 @@ class TestSecurityAndArchitectureHardening(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_video_pipeline_actions_filter_extract_export_and_event_poll(self) -> None:
+        """End-to-end test of the 4 new generic actions: message.filter, message.media.extract, message.export, event.poll."""
+        import ast
+
+        ad = MockAdapter()
+        ad._messages["研發測試群"] = [
+            ChatMessage(index=0, msg_type="text", content="早安同步一下", sender="Alice", time="10:00", is_self=False),
+            ChatMessage(index=1, msg_type="video", content="[影片 01:24]", sender="Bob", time="10:05", is_self=False),
+            ChatMessage(
+                index=2,
+                msg_type="file",
+                content="[檔案] demo.mov (12.4M)",
+                sender="Bob",
+                time="10:06",
+                is_self=False,
+                card={"kind": "file", "title": "demo.mov", "subtitle": "12.4M", "file_type": "video"},
+            ),
+            ChatMessage(
+                index=3,
+                msg_type="file",
+                content="[檔案] spec.pdf (1.1M)",
+                sender="Alice",
+                time="10:07",
+                is_self=False,
+                card={"kind": "file", "title": "spec.pdf", "subtitle": "1.1M", "file_type": "pdf"},
+            ),
+        ]
+        bus = CommandBus(ad, policy=PolicyEngine(PolicyConfig(allowed_write_targets={"文件传输助手"})))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. message.filter for videos picks up BOTH msg_type='video' AND video file cards (.mov)!
+            f_res = bus.execute("message.filter", {"target": "研發測試群", "msg_types": ["video"]})
+            self.assertTrue(f_res["ok"])
+            self.assertEqual(f_res["data"]["count"], 2)
+            self.assertEqual([m["index"] for m in f_res["data"]["messages"]], [1, 2])
+
+            # 2. message.media.extract extracts real MP4 bytes & restores original chat cleanly
+            ad.switch_chat("文件传输助手")
+            ext_res = bus.execute(
+                "message.media.extract",
+                {
+                    "target": "研發測試群",
+                    "msg_index": 1,
+                    "out_dir": tmp,
+                    "expected_content": "[影片 01:24]",
+                    "restore_chat": True,
+                },
+            )
+            self.assertTrue(ext_res["ok"])
+            self.assertEqual(ext_res["data"]["kind"], "video")
+            self.assertTrue(Path(ext_res["data"]["path"]).is_file())
+            self.assertEqual(ad.get_current_chat(), "文件传输助手")
+
+            # 3. message.export writes clean Markdown archive
+            md_path = Path(tmp) / "standup.md"
+            exp_res = bus.execute(
+                "message.export",
+                {"target": "研發測試群", "format": "markdown", "out_path": str(md_path)},
+            )
+            self.assertTrue(exp_res["ok"])
+            self.assertTrue(md_path.is_file())
+            md_txt = md_path.read_text(encoding="utf-8")
+            self.assertIn("# 研發測試群", md_txt)
+            self.assertIn("[影片 01:24]", md_txt)
+
+            # 4. event.poll non-blocking long-poll wakes immediately on matching chat event without locking bus
+            poll_out: list[dict] = []
+
+            def run_poll() -> None:
+                poll_out.append(
+                    bus.execute(
+                        "event.poll",
+                        {"since_seq": 0, "chats": ["研發測試群"], "event_types": ["message.created"], "wait_seconds": 2.0},
+                    )
+                )
+
+            pt = threading.Thread(target=run_poll, daemon=True)
+            pt.start()
+            time.sleep(0.06)
+            # Concurrent status check MUST NOT block while event.poll is waiting
+            t0 = time.perf_counter()
+            self.assertTrue(bus.execute("system.status", {})["ok"])
+            self.assertLess(time.perf_counter() - t0, 0.2)
+
+            bus.events.publish({"type": "message.created", "chat": "研發測試群", "message": {"msg_type": "video", "content": "[影片 00:30]"}})
+            pt.join(timeout=2.0)
+            self.assertEqual(len(poll_out), 1)
+            self.assertTrue(poll_out[0]["ok"])
+            self.assertEqual(poll_out[0]["data"]["count"], 1)
+            self.assertEqual(poll_out[0]["data"]["events"][0]["message"]["msg_type"], "video")
+
+            # 5. Validate example script AST compiles cleanly
+            ex_path = Path(__file__).resolve().parent.parent / "examples" / "video_watch_and_summarize.py"
+            ast.parse(ex_path.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

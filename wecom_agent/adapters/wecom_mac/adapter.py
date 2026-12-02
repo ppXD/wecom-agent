@@ -404,6 +404,8 @@ class WeComMacAdapter(BaseIMAdapter):
             ("session.mark_read", "mutate_local"),
             ("session.digest", "mutate_local"),
             ("message.list", "read"),
+            ("message.filter", "read"),
+            ("message.export", "read"),
             ("message.list_since", "mutate_local"),
             ("message.history.load_more", "mutate_local"),
             ("message.scroll_bottom", "mutate_local"),
@@ -412,6 +414,7 @@ class WeComMacAdapter(BaseIMAdapter):
             ("message.voice.transcribe_batch", "mutate_local"),
             ("message.wait_reply", "read"),
             ("message.media.open", "mutate_local"),
+            ("message.media.extract", "mutate_local"),
             ("message.draft.get", "read"),
             ("message.draft.set", "mutate_local"),
             ("message.send", "external_write"),
@@ -431,6 +434,7 @@ class WeComMacAdapter(BaseIMAdapter):
             ("listener.stop", "mutate_local"),
             ("shadow.search", "read"),
             ("shadow.status", "read"),
+            ("event.poll", "read"),
         ]
         entries = [CapabilityEntry(a, "available", r) for a, r in available]
         entries.append(
@@ -1874,12 +1878,16 @@ class WeComMacAdapter(BaseIMAdapter):
                         pass
         return {"avatars": avatars, "media": media, "ownership": ownership}
 
-    def extract_message_media(self, msg_index: int, out_dir: str) -> Dict[str, Any]:
+    def extract_message_media(
+        self, msg_index: int, out_dir: str, expected_content: Optional[str] = None
+    ) -> Dict[str, Any]:
         """Scroll message row visible and extract full-res image / MP4 video / file via native WeCom Copy, with visual snapshot fallback."""
+        import mimetypes
         import uuid
         from pathlib import Path
 
         with self._fg_lock():
+            msg_index = self._resolve_verified_msg_index(msg_index, expected_content)
             self.activate_window()
             panes0 = self._locate_panes()
             sb0 = panes0.get("msg_scrollbar")
@@ -1956,6 +1964,11 @@ class WeComMacAdapter(BaseIMAdapter):
                         extracted = ax.read_clipboard_media(out_dir)
 
                 if extracted.get("kind") in ("video", "image", "audio", "file"):
+                    p_str = str(extracted.get("path") or "")
+                    p_obj = Path(p_str) if p_str else None
+                    extracted.setdefault("filename", extracted.get("name") or (p_obj.name if p_obj else ""))
+                    extracted.setdefault("size_bytes", int(extracted.get("size") or (p_obj.stat().st_size if (p_obj and p_obj.is_file()) else 0)))
+                    extracted.setdefault("mime_type", extracted.get("mime") or (mimetypes.guess_type(p_str)[0] if p_str else "application/octet-stream"))
                     return extracted
 
                 # If clipboard only returned text or nothing, save the live Retina snapshot if available

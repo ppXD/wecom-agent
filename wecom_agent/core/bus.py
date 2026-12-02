@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 import queue
 import threading
 import time
@@ -10,6 +11,7 @@ import uuid
 from collections import deque
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Callable, Deque, Dict, List, Optional
 
 from .adapter import BaseIMAdapter
@@ -73,6 +75,11 @@ class EventBus:
             missed = [ev for ev in self._history if int(ev.get("seq", 0)) > last_seq]
         missed.reverse()
         return missed[-limit:]
+
+    @property
+    def current_seq(self) -> int:
+        with self._lock:
+            return self._seq
 
     def recent(self, limit: int = 50) -> List[Dict[str, Any]]:
         with self._lock:
@@ -194,21 +201,24 @@ class CommandBus:
                     or (action_id == "shadow.search" and not raw_params.get("hydrate_if_empty", False))
                     or (action_id == "session.list" and str(raw_params.get("freshness", "auto")).lower() == "cache")
                     or (
-                        action_id == "message.list"
+                        action_id in ("message.list", "message.filter", "message.export")
                         and str(raw_params.get("freshness", "auto")).lower() == "cache"
                         and bool(raw_params.get("target"))
                     )
                 )
             )
 
-            # Long-waiting `message.wait_reply` runs OUTSIDE `_exec_lock` so it NEVER starves
-            # concurrent HTTP / MCP / Web requests while waiting for a reply.
+            # Long-waiting `message.wait_reply` and `event.poll` run OUTSIDE `_exec_lock` so they NEVER
+            # starve concurrent HTTP / MCP / Web requests while waiting for events.
             if is_pure_shadow_read:
                 checked = self.policy.check(action_id, raw_params)
                 data, summary = self._dispatch(action_id, checked)
             elif action_id == "message.wait_reply":
                 checked = self.policy.check(action_id, raw_params)
                 data, summary = self._handle_wait_reply_nonblocking(checked)
+            elif action_id == "event.poll":
+                checked = self.policy.check(action_id, raw_params)
+                data, summary = self._handle_event_poll_nonblocking(checked)
             else:
                 has_fg_hooks = hasattr(self.adapter, "begin_foreground_wait") and hasattr(self.adapter, "end_foreground_wait")
                 if has_fg_hooks:
@@ -299,13 +309,62 @@ class CommandBus:
         return actual
 
     # ------------------------------------------------------------------
-    # Non-blocking wait_reply (never holds _exec_lock while waiting!)
+    # Non-blocking wait_reply & event.poll (never hold _exec_lock while waiting!)
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _msg_matches_filter(
+        msg: Dict[str, Any],
+        *,
+        msg_types: Optional[set[str]] = None,
+        file_types: Optional[set[str]] = None,
+        sender: Optional[str] = None,
+        contains_text: Optional[str] = None,
+        is_self: Optional[bool] = None,
+    ) -> bool:
+        if is_self is not None and msg.get("is_self") is not is_self:
+            return False
+        if msg_types:
+            mt = str(msg.get("msg_type") or "").lower()
+            card = msg.get("card") if isinstance(msg.get("card"), dict) else {}
+            ftype = str(card.get("file_type") or "").lower()
+            # Treat video file cards (.mov/.mp4) as matching "video" filter too!
+            if mt not in msg_types and not ("video" in msg_types and mt == "file" and ftype == "video"):
+                return False
+        if file_types:
+            card = msg.get("card") if isinstance(msg.get("card"), dict) else {}
+            ftype = str(card.get("file_type") or "").lower()
+            if ftype not in file_types:
+                return False
+        if sender:
+            s_val = str(msg.get("sender") or "").lower()
+            if sender.lower() not in s_val:
+                return False
+        if contains_text:
+            hay = (
+                str(msg.get("content") or "")
+                + "\n"
+                + str(msg.get("_transcript") or "")
+            ).lower()
+            if contains_text.lower() not in hay:
+                return False
+        return True
 
     def _handle_wait_reply_nonblocking(self, p: Dict[str, Any]) -> tuple[Any, str]:
         target = p.get("target") or None
         timeout_s = float(p.get("timeout_seconds", 30.0))
         poll_s = max(0.05, float(p.get("poll_interval", 1.5)))
+        msg_types = {str(x).lower() for x in (p.get("msg_types") or []) if str(x).strip()} or None
+        sender_f = str(p.get("sender") or "").strip() or None
+        text_f = str(p.get("contains_text") or "").strip() or None
+        include_self = bool(p.get("include_self", False))
+
+        def _match(m_dict: Dict[str, Any]) -> bool:
+            if not include_self and m_dict.get("is_self") is True:
+                return False
+            return self._msg_matches_filter(
+                m_dict, msg_types=msg_types, sender=sender_f, contains_text=text_f
+            )
 
         with self._exec_lock:
             if target:
@@ -320,7 +379,6 @@ class CommandBus:
         sub_q = self.events.subscribe()
         try:
             while time.perf_counter() < deadline:
-                # 1. Fast path: wake immediately if an EventBus message arrives for cur_chat
                 remaining = deadline - time.perf_counter()
                 if remaining <= 0:
                     break
@@ -330,20 +388,19 @@ class CommandBus:
                     ev = sub_q.get(timeout=wait_slice)
                     if ev.get("type") in ("message.created", "message.received") and ev.get("chat") == cur_chat:
                         msg = ev.get("message")
-                        if isinstance(msg, dict) and msg.get("is_self") is not True:
+                        if isinstance(msg, dict) and _match(msg):
                             return {"chat": cur_chat, "timed_out": False, "replies": [msg]}, "received 1 reply (event)"
                         got_event = True
                 except queue.Empty:
                     pass
 
-                # 2. Brief locked poll snapshot (immediately releases _exec_lock!)
                 with self._exec_lock:
                     if self.adapter.get_current_chat() != cur_chat:
                         if self.shadow:
                             cached = self.shadow.get_messages(cur_chat, limit=50)
                             if len(cached) > base_len or (cached and cached[-1].get("content") != base_last):
                                 new_c = cached[base_len:] if len(cached) > base_len else [cached[-1]]
-                                incoming_c = [m for m in new_c if m.get("is_self") is not True]
+                                incoming_c = [m for m in new_c if _match(m)]
                                 if incoming_c:
                                     return {"chat": cur_chat, "timed_out": False, "replies": incoming_c}, f"received {len(incoming_c)} replies"
                                 base_len = len(cached)
@@ -352,7 +409,7 @@ class CommandBus:
                     cur_msgs = self.adapter.get_messages(limit=50)
                 if len(cur_msgs) > base_len or (cur_msgs and cur_msgs[-1].content != base_last):
                     new_msgs = cur_msgs[base_len:] if len(cur_msgs) > base_len else [cur_msgs[-1]]
-                    incoming = [asdict(m) for m in new_msgs if m.is_self is not True]
+                    incoming = [asdict(m) for m in new_msgs if _match(asdict(m))]
                     if incoming:
                         return {"chat": cur_chat, "timed_out": False, "replies": incoming}, f"received {len(incoming)} replies"
                     base_len = len(cur_msgs)
@@ -362,6 +419,73 @@ class CommandBus:
             return {"chat": cur_chat, "timed_out": True, "replies": []}, f"timeout after {timeout_s}s"
         finally:
             self.events.unsubscribe(sub_q)
+
+    def _handle_event_poll_nonblocking(self, p: Dict[str, Any]) -> tuple[Any, str]:
+        """Cursor-based non-blocking event long-polling for stateless Agents & MCP."""
+        since_seq = max(0, int(p.get("since_seq", 0)))
+        wait_s = max(0.0, min(60.0, float(p.get("wait_seconds", 0.0))))
+        limit = max(1, min(200, int(p.get("limit", 50))))
+        ev_types = {str(t).strip() for t in (p.get("event_types") or []) if str(t).strip()} or None
+        chats = {str(c).strip() for c in (p.get("chats") or []) if str(c).strip()} or None
+
+        def _ev_match(ev: Dict[str, Any]) -> bool:
+            if ev_types and str(ev.get("type") or "") not in ev_types:
+                return False
+            if chats and str(ev.get("chat") or "") not in chats:
+                return False
+            return True
+
+        # 1. Immediate replay of any already-buffered events after since_seq
+        missed = [ev for ev in self.events.since(since_seq, limit=200) if _ev_match(ev)]
+        if missed or wait_s <= 0.0:
+            batch = missed[:limit]
+            cur_seq = self.events.current_seq
+            next_seq = int(batch[-1].get("seq", cur_seq)) if batch else max(since_seq, cur_seq)
+            return {
+                "current_seq": cur_seq,
+                "next_seq": next_seq,
+                "count": len(batch),
+                "events": batch,
+            }, f"{len(batch)} events (seq={since_seq}->{next_seq})"
+
+        # 2. Non-blocking long-poll until a matching event arrives or timeout expires
+        sub_q = self.events.subscribe()
+        collected: List[Dict[str, Any]] = []
+        deadline = time.perf_counter() + wait_s
+        try:
+            # Re-check once after subscribing to close the subscribe/publish race window
+            missed_after = [ev for ev in self.events.since(since_seq, limit=200) if _ev_match(ev)]
+            if missed_after:
+                collected.extend(missed_after[:limit])
+            while not collected and time.perf_counter() < deadline:
+                rem = deadline - time.perf_counter()
+                if rem <= 0:
+                    break
+                try:
+                    ev = sub_q.get(timeout=min(0.5, rem))
+                except queue.Empty:
+                    continue
+                if int(ev.get("seq", 0)) > since_seq and _ev_match(ev):
+                    collected.append(ev)
+                    # Drain any immediately queued matching bursts
+                    while len(collected) < limit:
+                        try:
+                            ev2 = sub_q.get_nowait()
+                            if int(ev2.get("seq", 0)) > since_seq and _ev_match(ev2):
+                                collected.append(ev2)
+                        except queue.Empty:
+                            break
+        finally:
+            self.events.unsubscribe(sub_q)
+
+        cur_seq = self.events.current_seq
+        next_seq = int(collected[-1].get("seq", cur_seq)) if collected else max(since_seq, cur_seq)
+        return {
+            "current_seq": cur_seq,
+            "next_seq": next_seq,
+            "count": len(collected),
+            "events": collected,
+        }, f"{len(collected)} events (seq={since_seq}->{next_seq})"
 
     # ------------------------------------------------------------------
     # Declarative Domain Handler Registration
@@ -702,9 +826,125 @@ class CommandBus:
             ok = self.adapter.open_message_media(msg_index=idx)
             return {"ok": ok, "msg_index": idx}, f"opened media row {idx}"
 
+        def h_media_extract(p: Dict[str, Any]) -> tuple[Any, str]:
+            target = p.get("target") or None
+            restore_chat = bool(p.get("restore_chat", False))
+            original_chat = ""
+            if restore_chat:
+                try:
+                    original_chat = self.adapter.get_current_chat()
+                except Exception:
+                    original_chat = ""
+            try:
+                cur_chat = self._ensure_target(target)
+                idx = int(p["msg_index"])
+                out_dir = str(p.get("out_dir") or (Path.home() / ".wecom-agent" / "extracted_media"))
+                kwargs: Dict[str, Any] = {"msg_index": idx, "out_dir": out_dir}
+                if p.get("expected_content") and _supports_kwarg(self.adapter.extract_message_media, "expected_content"):
+                    kwargs["expected_content"] = str(p["expected_content"])
+                info = self.adapter.extract_message_media(**kwargs)
+                result = {"chat": cur_chat, "msg_index": idx, **info}
+                return result, f"extracted {info.get('kind', 'media')} -> {info.get('filename') or info.get('path', '')}"
+            finally:
+                if restore_chat and original_chat and original_chat != target:
+                    try:
+                        self.adapter.switch_chat(original_chat, exact=True)
+                    except Exception:
+                        pass
+
+        def h_msg_filter(p: Dict[str, Any]) -> tuple[Any, str]:
+            limit = int(p.get("limit", 50))
+            res_data, _ = h_msg_list(
+                {
+                    "target": p.get("target"),
+                    "limit": max(limit, 120),
+                    "freshness": p.get("freshness", "auto"),
+                }
+            )
+            chat_name = res_data.get("chat", "")
+            raw_msgs = res_data.get("messages") or []
+            msg_types = {str(x).lower() for x in (p.get("msg_types") or []) if str(x).strip()} or None
+            file_types = {str(x).lower() for x in (p.get("file_types") or []) if str(x).strip()} or None
+            sender_f = str(p.get("sender") or "").strip() or None
+            text_f = str(p.get("contains_text") or "").strip() or None
+            is_self_f = p.get("is_self")
+            matched = [
+                m
+                for m in raw_msgs
+                if self._msg_matches_filter(
+                    m,
+                    msg_types=msg_types,
+                    file_types=file_types,
+                    sender=sender_f,
+                    contains_text=text_f,
+                    is_self=is_self_f,
+                )
+            ][-limit:]
+            return {
+                "chat": chat_name,
+                "count": len(matched),
+                "total_scanned": len(raw_msgs),
+                "messages": matched,
+            }, f"{len(matched)}/{len(raw_msgs)} matched in {chat_name!r}"
+
+        def h_msg_export(p: Dict[str, Any]) -> tuple[Any, str]:
+            fmt = str(p.get("format", "markdown")).lower()
+            limit = int(p.get("limit", 100))
+            out_path = str(p.get("out_path") or "").strip()
+            res_data, _ = h_msg_list(
+                {
+                    "target": p.get("target"),
+                    "limit": limit,
+                    "freshness": p.get("freshness", "auto"),
+                }
+            )
+            chat_name = res_data.get("chat", "")
+            msgs = res_data.get("messages") or []
+            if fmt == "json":
+                rendered = json.dumps({"chat": chat_name, "count": len(msgs), "messages": msgs}, ensure_ascii=False, indent=2)
+            else:
+                lines = [f"# {chat_name}", f"> Exported {len(msgs)} messages", ""]
+                for m in msgs:
+                    ts = f" ({m['time']})" if m.get("time") else ""
+                    if m.get("msg_type") == "system":
+                        lines.append(f"- *[系統{ts}]* {m.get('content', '')}")
+                        continue
+                    who = "我" if m.get("is_self") else (m.get("sender") or chat_name or "對方")
+                    body = str(m.get("content") or "")
+                    q = m.get("quote")
+                    if isinstance(q, dict) and q.get("text"):
+                        lines.append(f"- **{who}**{ts} [#{m.get('index')}]:")
+                        lines.append(f"  > {q.get('author', '')} {q.get('text', '')}".strip())
+                        lines.append(f"  {body}")
+                    else:
+                        lines.append(f"- **{who}**{ts} [#{m.get('index')}]: {body}")
+                    if m.get("_transcript"):
+                        lines.append(f"  - 語音轉文字：{m['_transcript']}")
+                    rxs = m.get("reactions") or []
+                    if rxs:
+                        labels = ", ".join(str(r.get("label", "")) for r in rxs if isinstance(r, dict) and r.get("label"))
+                        if labels:
+                            lines.append(f"  - 回應：{labels}")
+                rendered = "\n".join(lines) + "\n"
+            saved_path = ""
+            if out_path:
+                dest = Path(out_path).expanduser().resolve()
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(rendered, encoding="utf-8")
+                saved_path = str(dest)
+            return {
+                "chat": chat_name,
+                "format": fmt,
+                "count": len(msgs),
+                "saved_path": saved_path,
+                "content": rendered if not saved_path else rendered[:4000],
+            }, f"exported {len(msgs)} msgs ({fmt})"
+
         self._handlers.update(
             {
                 "message.list": h_msg_list,
+                "message.filter": h_msg_filter,
+                "message.export": h_msg_export,
                 "message.list_since": h_msg_list_since,
                 "message.history.load_more": h_load_more,
                 "message.scroll_bottom": h_scroll_bottom,
@@ -712,6 +952,7 @@ class CommandBus:
                 "message.voice.transcribe": h_voice_transcribe,
                 "message.voice.transcribe_batch": h_voice_transcribe_batch,
                 "message.media.open": h_media_open,
+                "message.media.extract": h_media_extract,
             }
         )
 
@@ -945,5 +1186,7 @@ class CommandBus:
             {
                 "shadow.status": h_shadow_status,
                 "shadow.search": h_shadow_search,
+                "event.poll": self._handle_event_poll_nonblocking,
+                "message.wait_reply": self._handle_wait_reply_nonblocking,
             }
         )

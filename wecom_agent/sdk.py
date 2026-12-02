@@ -144,6 +144,86 @@ class WeComAgent:
     def messages(self, target: Optional[str] = None, limit: int = 30) -> Dict[str, Any]:
         return self.call("message.list", {"target": target, "limit": limit})
 
+    def filter_messages(
+        self,
+        target: Optional[str] = None,
+        *,
+        msg_types: Optional[Sequence[str]] = None,
+        file_types: Optional[Sequence[str]] = None,
+        sender: Optional[str] = None,
+        contains_text: Optional[str] = None,
+        is_self: Optional[bool] = None,
+        limit: int = 50,
+        freshness: str = "auto",
+    ) -> Dict[str, Any]:
+        return self.call(
+            "message.filter",
+            {
+                "target": target,
+                "msg_types": list(msg_types) if msg_types is not None else None,
+                "file_types": list(file_types) if file_types is not None else None,
+                "sender": sender,
+                "contains_text": contains_text,
+                "is_self": is_self,
+                "limit": limit,
+                "freshness": freshness,
+            },
+        )
+
+    def export_chat(
+        self,
+        target: Optional[str] = None,
+        *,
+        fmt: str = "markdown",
+        limit: int = 100,
+        out_path: Optional[str] = None,
+        freshness: str = "auto",
+    ) -> Dict[str, Any]:
+        return self.call(
+            "message.export",
+            {"target": target, "format": fmt, "limit": limit, "out_path": out_path, "freshness": freshness},
+        )
+
+    def extract_media(
+        self,
+        msg_index: int,
+        *,
+        target: Optional[str] = None,
+        out_dir: Optional[str] = None,
+        expected_content: Optional[str] = None,
+        restore_chat: bool = False,
+    ) -> Dict[str, Any]:
+        return self.call(
+            "message.media.extract",
+            {
+                "target": target,
+                "msg_index": msg_index,
+                "out_dir": out_dir,
+                "expected_content": expected_content,
+                "restore_chat": restore_chat,
+            },
+        )
+
+    def poll_events(
+        self,
+        *,
+        since_seq: int = 0,
+        event_types: Optional[Sequence[str]] = None,
+        chats: Optional[Sequence[str]] = None,
+        wait_seconds: float = 0.0,
+        limit: int = 50,
+    ) -> Dict[str, Any]:
+        return self.call(
+            "event.poll",
+            {
+                "since_seq": since_seq,
+                "event_types": list(event_types) if event_types is not None else None,
+                "chats": list(chats) if chats is not None else None,
+                "wait_seconds": wait_seconds,
+                "limit": limit,
+            },
+        )
+
     def load_more_history(self, pages: int = 1, limit: int = 60) -> Dict[str, Any]:
         return self.call("message.history.load_more", {"pages": pages, "limit": limit})
 

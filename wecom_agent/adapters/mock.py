@@ -163,6 +163,31 @@ class MockAdapter(BaseIMAdapter):
     def open_message_media(self, msg_index: int) -> bool:
         return True
 
+    def extract_message_media(
+        self, msg_index: int, out_dir: str, expected_content: Optional[str] = None
+    ) -> Dict[str, Any]:
+        msgs = self._messages.get(self._current, [])
+        if not (0 <= msg_index < len(msgs)):
+            raise IMAdapterError("Invalid msg_index", code="INVALID_PARAMS")
+        m = msgs[msg_index]
+        if expected_content and expected_content not in m.content:
+            raise IMAdapterError("Message content mismatch", code="STALE_MESSAGE_INDEX")
+        out = Path(out_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        is_vid = m.msg_type == "video" or (m.card and m.card.get("file_type") == "video")
+        ext = ".mp4" if is_vid else (".png" if m.msg_type in ("image", "media") else ".bin")
+        kind = "video" if is_vid else ("image" if m.msg_type in ("image", "media") else "file")
+        dest = out / f"mock_row_{msg_index}{ext}"
+        payload = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" if is_vid else b"\x89PNG\r\n\x1a\nMOCK"
+        dest.write_bytes(payload)
+        return {
+            "kind": kind,
+            "path": str(dest),
+            "filename": dest.name,
+            "size_bytes": len(payload),
+            "mime_type": "video/mp4" if is_vid else ("image/png" if kind == "image" else "application/octet-stream"),
+        }
+
     def get_draft(self, target: Optional[str] = None) -> str:
         return self._drafts.get(target or self._current, "")
 
