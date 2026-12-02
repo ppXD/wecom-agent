@@ -150,6 +150,9 @@ _cg.CGEventCreateMouseEvent.argtypes = [c_void_p, c_uint32, CGPoint, c_uint32]
 _cg.CGEventCreateScrollWheelEvent.restype = c_void_p
 _cg.CGEventCreateScrollWheelEvent.argtypes = [c_void_p, c_uint32, c_uint32, c_int32]
 _cg.CGPreflightScreenCaptureAccess.restype = c_bool
+_cg.CGRequestScreenCaptureAccess.restype = c_bool
+_cg.CGRectMakeWithDictionaryRepresentation.restype = c_bool
+_cg.CGRectMakeWithDictionaryRepresentation.argtypes = [c_void_p, POINTER(CGRect)]
 _cg.CGWindowListCopyWindowInfo.restype = c_void_p
 _cg.CGWindowListCopyWindowInfo.argtypes = [c_uint32, c_uint32]
 _cg.CGWindowListCreateImage.restype = c_void_p
@@ -172,6 +175,11 @@ def is_trusted() -> bool:
 
 def has_screen_capture_permission() -> bool:
     return bool(_cg.CGPreflightScreenCaptureAccess())
+
+
+def request_screen_capture_permission() -> bool:
+    """Trigger macOS TCC Screen Recording registration/prompt via official CoreGraphics API."""
+    return bool(_cg.CGRequestScreenCaptureAccess())
 
 
 def cfstr(text: str) -> int:
@@ -557,7 +565,9 @@ def find_main_window_id(pid: int) -> Optional[int]:
     k_num = cfstr("kCGWindowNumber")
     k_lyr = cfstr("kCGWindowLayer")
     k_ons = cfstr("kCGWindowIsOnscreen")
-    fallback = None
+    k_bnd = cfstr("kCGWindowBounds")
+    best_onscreen: Optional[Tuple[float, int]] = None
+    best_any: Optional[Tuple[float, int]] = None
     try:
         n = _cf.CFArrayGetCount(arr)
         for i in range(n):
@@ -579,14 +589,23 @@ def find_main_window_id(pid: int) -> Optional[int]:
             w_val = c_int64()
             if v_num:
                 _cf.CFNumberGetValue(v_num, kCFNumberSInt64Type, byref(w_val))
+            area = 0.0
+            v_bnd = _cf.CFDictionaryGetValue(d, k_bnd)
+            if v_bnd:
+                r = CGRect()
+                if _cg.CGRectMakeWithDictionaryRepresentation(v_bnd, byref(r)):
+                    area = float(r.size.width * r.size.height)
+            wid = int(w_val.value)
+            if best_any is None or area > best_any[0]:
+                best_any = (area, wid)
             v_ons = _cf.CFDictionaryGetValue(d, k_ons)
-            if v_ons:
-                return int(w_val.value)
-            if fallback is None:
-                fallback = int(w_val.value)
-        return fallback
+            if v_ons and (best_onscreen is None or area > best_onscreen[0]):
+                best_onscreen = (area, wid)
+        if best_onscreen is not None:
+            return best_onscreen[1]
+        return best_any[1] if best_any is not None else None
     finally:
-        for k in (k_pid, k_num, k_lyr, k_ons):
+        for k in (k_pid, k_num, k_lyr, k_ons, k_bnd):
             _cf.CFRelease(k)
         _cf.CFRelease(arr)
 
@@ -598,7 +617,8 @@ def capture_window_rect_png(pid: int, x: float, y: float, w: float, h: float) ->
     if not wid or w <= 0 or h <= 0:
         return None
     rect = CGRect(CGPoint(x, y), CGSize(w, h))
-    img = _cg.CGWindowListCreateImage(rect, 8, wid, 1)
+    # kCGWindowListOptionIncludingWindow (8), BoundsIgnoreFraming | BestResolution (1 | 16)
+    img = _cg.CGWindowListCreateImage(rect, 8, wid, 17)
     if not img:
         return None
     data = _cf.CFDataCreateMutable(None, 0)

@@ -444,8 +444,40 @@
       box-shadow: none;
       color: var(--text-muted);
       font-size: 12px;
-      padding: 2px 10px;
+      line-height: 1.4;
+      padding: 2px 12px;
+      text-align: center;
+      border-radius: var(--radius-pill);
     }
+
+    /* Subtle Screen Recording Permission Banner */
+    .perm-banner {
+      margin: 0 12px 8px;
+      padding: 8px 10px;
+      border-radius: var(--radius-md);
+      background: var(--accent-soft);
+      border: 1px solid var(--border);
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      line-height: 1.35;
+    }
+    .perm-banner button {
+      flex-shrink: 0;
+      padding: 4px 9px;
+      border-radius: var(--radius-pill);
+      border: none;
+      background: var(--accent);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: opacity 0.15s;
+    }
+    .perm-banner button:hover { opacity: 0.9; }
 
     /* Hover micro-actions next to bubble */
     .msg-actions {
@@ -996,6 +1028,11 @@
         <button id="filterUnreadBtn" class="pill-tab" onclick="setSessionFilterMode('unread')">未讀</button>
       </div>
 
+      <div id="avatarPermBanner" class="perm-banner">
+        <span>開啟 macOS 螢幕錄製權限即可同步企業微信真實頭像與圖片</span>
+        <button onclick="requestScreenCapture()">開啟</button>
+      </div>
+
       <div id="sessionList" class="session-list">
         <div class="skeleton"></div>
         <div class="skeleton"></div>
@@ -1333,6 +1370,8 @@
         const st = await api("/api/status");
         document.getElementById("statusDot").className = "status-dot " + (st.connected ? "ok" : "err");
         screenCaptureEnabled = !!(st.extra && st.extra.screen_capture_enabled);
+        const banner = document.getElementById("avatarPermBanner");
+        if (banner) banner.style.display = screenCaptureEnabled ? "none" : "flex";
         currentChat = st.current_chat || currentChat;
         updateChatHeader(currentChat, st.connected ? `PID ${st.pid} · ${st.adapter.split(" ")[0]}` : "未連接");
         isListening = !!st.listening;
@@ -1344,10 +1383,24 @@
       }
     }
 
+    async function requestScreenCapture() {
+      try {
+        const res = await api("/api/permissions/screen_capture", { method: "POST", body: "{}" });
+        if (res.screen_capture_enabled) {
+          toast("已取得螢幕錄製權限，正在同步頭像...");
+          await refreshAll();
+        } else {
+          toast("已開啟系統設定，勾選授權後重新啟動服務並刷新即可同步真實頭像");
+        }
+      } catch (e) {
+        toast("權限請求失敗：" + e.message);
+      }
+    }
+
     let avatarCache = {}; // sessionName -> crop URL
     function renderAvatarInner(name, rect) {
       if (screenCaptureEnabled && rect && rect.y >= 0) {
-        const url = `/api/media/crop?x=${rect.x}&y=${rect.y}&w=${rect.w}&h=${rect.h}`;
+        const url = `/api/media/crop?x=${rect.x}&y=${rect.y}&w=${rect.w}&h=${rect.h}&key=${encodeURIComponent("sess:" + name)}`;
         avatarCache[name] = url;
         return `<img src="${url}" alt="" onerror="this.remove()" />`;
       }
@@ -1509,6 +1562,9 @@
           html += `<div class="time-divider">${esc(m.time)}</div>`;
           lastTime = m.time;
         }
+        if (m.msg_type === "system" && m.time && (m.content || "").trim() === m.time.trim()) {
+          continue;
+        }
         const side = m.msg_type === "system" ? "system" : (m.is_self === true ? "me" : "other");
         let inner = "";
 
@@ -1547,8 +1603,9 @@
           </div>
         ` : "";
 
+        const msgAvatarKey = m.is_self ? "_self" : (m.sender || currentChat || "");
         const msgAvatar = (side !== "system" && screenCaptureEnabled && m.avatar_rect && m.avatar_rect.y >= 0)
-          ? `<div class="msg-avatar"><img src="/api/media/crop?x=${m.avatar_rect.x}&y=${m.avatar_rect.y}&w=${m.avatar_rect.w}&h=${m.avatar_rect.h}" alt="" onerror="this.parentElement.remove()" /></div>`
+          ? `<div class="msg-avatar"><img src="/api/media/crop?x=${m.avatar_rect.x}&y=${m.avatar_rect.y}&w=${m.avatar_rect.w}&h=${m.avatar_rect.h}&key=${encodeURIComponent("msg:" + msgAvatarKey)}" alt="" onerror="this.parentElement.remove()" /></div>`
           : "";
 
         html += `

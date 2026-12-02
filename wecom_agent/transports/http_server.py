@@ -5,7 +5,11 @@ from __future__ import annotations
 import json
 import mimetypes
 import queue
+import subprocess
+import sys
 import tempfile
+import threading
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -13,7 +17,7 @@ from collections import Counter
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
 from ..core.bus import CommandBus
@@ -23,6 +27,10 @@ SPEC_PATH = Path(__file__).resolve().parent.parent / "spec" / "actions.schema.js
 ASSETS_DIR = Path(__file__).resolve().parent.parent.parent / "assets"
 UPLOAD_DIR = Path(tempfile.gettempdir()) / "wecom_agent_uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+_MEDIA_CACHE_LOCK = threading.Lock()
+_MEDIA_CACHE: Dict[str, Tuple[float, bytes]] = {}
+_MEDIA_CACHE_TTL = 300.0
+_MEDIA_CACHE_MAX = 256
 
 
 def _local_summarize(chat: str, messages: list[dict[str, Any]], prompt: str = "") -> str:
@@ -263,14 +271,29 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                 y = float(qs.get("y", ["0"])[0])
                 w = float(qs.get("w", ["0"])[0])
                 h = float(qs.get("h", ["0"])[0])
-                png = bus.adapter.capture_media_thumbnail(x, y, w, h)
+                cache_key = (qs.get("key", [""])[0] or "").strip()
+                png = None
+                if cache_key:
+                    now = time.time()
+                    with _MEDIA_CACHE_LOCK:
+                        hit = _MEDIA_CACHE.get(cache_key)
+                        if hit and (now - hit[0] < _MEDIA_CACHE_TTL):
+                            png = hit[1]
+                if png is None and w > 0 and h > 0 and y >= 0:
+                    png = bus.adapter.capture_media_thumbnail(x, y, w, h)
+                    if png and cache_key:
+                        with _MEDIA_CACHE_LOCK:
+                            if len(_MEDIA_CACHE) >= _MEDIA_CACHE_MAX:
+                                oldest = min(_MEDIA_CACHE.items(), key=lambda kv: kv[1][0])[0]
+                                _MEDIA_CACHE.pop(oldest, None)
+                            _MEDIA_CACHE[cache_key] = (time.time(), png)
                 if not png:
                     self.send_error(HTTPStatus.FORBIDDEN, "Screen recording permission required or unsupported")
                     return
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "image/png")
                 self.send_header("Content-Length", str(len(png)))
-                self.send_header("Cache-Control", "no-store")
+                self.send_header("Cache-Control", "private, max-age=120" if cache_key else "no-store")
                 self.end_headers()
                 self.wfile.write(png)
                 return
@@ -280,6 +303,35 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
         def do_POST(self) -> None:
             parsed = urlparse(self.path)
             path = parsed.path
+
+            # Request macOS Screen Recording permission (for 1:1 WeCom avatars & inline media)
+            if path == "/api/permissions/screen_capture":
+                enabled = False
+                opened = False
+                if sys.platform == "darwin":
+                    try:
+                        from ..adapters.wecom_mac import ax as _ax
+                        enabled = _ax.has_screen_capture_permission()
+                        if not enabled:
+                            enabled = _ax.request_screen_capture_permission()
+                            subprocess.Popen(
+                                ["open", "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                            )
+                            opened = True
+                    except Exception:
+                        pass
+                self._send_json(
+                    {
+                        "ok": True,
+                        "data": {
+                            "screen_capture_enabled": enabled,
+                            "opened_settings": opened,
+                        },
+                    }
+                )
+                return
 
             # Raw binary upload for drag-and-drop / file picker media preview & send
             if path == "/api/upload":

@@ -736,26 +736,39 @@ class WeComMacAdapter(BaseIMAdapter):
                 elif text_areas:
                     joined_text = "\n".join(text_areas)
                     cleaned_text = joined_text.replace("\ufffc", "").strip()
-                    if not cleaned_text and "\ufffc" in joined_text:
+                    if avatar_x is None:
+                        # Centered system / recall / group-event notices in WeCom have no 30x30 avatar
+                        msg_type = "system"
+                        is_self = None
+                        sender = ""
+                        content = cleaned_text or joined_text
+                    elif not cleaned_text and "\ufffc" in joined_text:
                         msg_type = "attachment"
                         content = "[表情 / 內嵌附件]"
                     else:
                         msg_type = "text"
                         content = cleaned_text or joined_text
-                elif avatar_x is not None and has_button:
+                elif avatar_x is not None:
+                    # Sticker, custom emoji, or rich media card (with or without AXButton)
                     msg_type = "media"
-                    content = "[圖片 / 媒體卡片]"
+                    content = "[圖片 / 媒體卡片]" if has_button else "[貼圖 / 媒體卡片]"
                     row_pt = ax.get_point(row)
                     row_sz = ax.get_size(row)
-                    if row_pt and row_sz and row_pt[1] >= 0 and row_sz[1] > 50:
+                    if row_pt and row_sz and row_pt[1] >= 0 and row_sz[1] > 40:
                         y0 = int(round(avatar_y)) if (avatar_y is not None and avatar_y >= 0) else int(round(row_pt[1]))
                         h0 = max(60, int(round(row_pt[1] + row_sz[1] - y0 - 8)))
                         if is_self:
                             media_rect = {"x": int(round(avatar_x - 280)), "y": y0, "w": 265, "h": min(h0, 340)}
                         else:
                             media_rect = {"x": int(round(avatar_x + 40)), "y": y0, "w": 265, "h": min(h0, 340)}
+                elif non_ts_texts:
+                    msg_type = "system"
+                    is_self = None
+                    sender = ""
+                    content = " | ".join(non_ts_texts)
                 elif static_texts:
                     msg_type = "system"
+                    is_self = None
                     sender = ""
                     content = " | ".join(static_texts)
                 else:
