@@ -767,7 +767,21 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                 "/v1/listeners/stop": "listener.stop",
             }
             if path in route_map:
-                self._respond_action(route_map[path], payload)
+                action_name = route_map[path]
+                # When loading older history, row indices shift by +20 -> purge RAM mthumb cache for this chat!
+                if action_name == "message.history.load_more":
+                    chat_t = str(payload.get("target") or "")
+                    if not chat_t:
+                        try:
+                            chat_t = bus.adapter.get_current_chat()
+                        except Exception:
+                            chat_t = ""
+                    if chat_t:
+                        m_pref = f"mthumb:{chat_t}:"
+                        with _MEDIA_CACHE_LOCK:
+                            for k in [k for k in _MEDIA_CACHE if k.startswith(m_pref)]:
+                                _MEDIA_CACHE.pop(k, None)
+                self._respond_action(action_name, payload)
                 return
 
             self._send_json({"ok": False, "error": {"code": "NOT_FOUND", "message": path}}, status=404)

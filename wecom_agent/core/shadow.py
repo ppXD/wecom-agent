@@ -90,6 +90,7 @@ class ShadowStore:
                     is_self INTEGER,
                     quote_json TEXT,
                     reactions_json TEXT,
+                    card_json TEXT,
                     transcript TEXT NOT NULL DEFAULT '',
                     updated_at REAL NOT NULL DEFAULT 0,
                     PRIMARY KEY (chat, sort_pos)
@@ -114,6 +115,8 @@ class ShadowStore:
             cols = {r[1] for r in cur.execute("PRAGMA table_info(messages)").fetchall()}
             if "reactions_json" not in cols:
                 cur.execute("ALTER TABLE messages ADD COLUMN reactions_json TEXT")
+            if "card_json" not in cols:
+                cur.execute("ALTER TABLE messages ADD COLUMN card_json TEXT")
             scols = {r[1] for r in cur.execute("PRAGMA table_info(sessions)").fetchall()}
             if "pinned" not in scols:
                 cur.execute("ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
@@ -386,7 +389,7 @@ class ShadowStore:
             cur = self._conn.cursor()
             prev_rows = cur.execute(
                 """
-                SELECT msg_index, msg_sig, msg_type, content, sender, time_str, is_self, quote_json, reactions_json, transcript
+                SELECT msg_index, msg_sig, msg_type, content, sender, time_str, is_self, quote_json, reactions_json, card_json, transcript
                 FROM messages WHERE chat = ? ORDER BY sort_pos ASC
                 """,
                 (chat,),
@@ -478,6 +481,7 @@ class ShadowStore:
                                 "is_self": None if r["is_self"] is None else bool(r["is_self"]),
                                 "quote": json.loads(r["quote_json"]) if r["quote_json"] else None,
                                 "reactions": json.loads(r["reactions_json"]) if r["reactions_json"] else None,
+                                "card": json.loads(r["card_json"]) if r["card_json"] else None,
                                 "_transcript": r["transcript"] or "",
                             }
                         )
@@ -490,12 +494,14 @@ class ShadowStore:
                 q_json = json.dumps(q, ensure_ascii=False) if q else None
                 rx = m.get("reactions")
                 rx_json = json.dumps(rx, ensure_ascii=False) if rx else None
+                cd = m.get("card")
+                cd_json = json.dumps(cd, ensure_ascii=False) if cd else None
                 is_self_val = None if m.get("is_self") is None else (1 if m.get("is_self") else 0)
                 tx = str(m.get("_transcript") or tx_by_sig.get(sig, "") or "")
                 cur.execute(
                     """
-                    INSERT INTO messages (chat, sort_pos, msg_index, msg_sig, msg_type, content, sender, time_str, is_self, quote_json, reactions_json, transcript, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO messages (chat, sort_pos, msg_index, msg_sig, msg_type, content, sender, time_str, is_self, quote_json, reactions_json, card_json, transcript, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         chat,
@@ -509,13 +515,14 @@ class ShadowStore:
                         is_self_val,
                         q_json,
                         rx_json,
+                        cd_json,
                         tx,
                         now,
                     ),
                 )
 
-            if new_tail:
-                # Purge index-keyed media thumbnails for this chat so sliding AXRow indices never display stale images
+            if new_tail or len(merged) != len(prev_rows):
+                # Purge index-keyed media thumbnails whenever rows shifted (new msg or history pagination)
                 cur.execute("DELETE FROM assets WHERE asset_key LIKE ?", (f"mthumb:{chat}:%",))
 
             if mark_clean:
@@ -536,7 +543,7 @@ class ShadowStore:
         with self._lock:
             rows = self._conn.execute(
                 """
-                SELECT msg_index, msg_type, content, sender, time_str, is_self, quote_json, reactions_json, transcript
+                SELECT msg_index, msg_type, content, sender, time_str, is_self, quote_json, reactions_json, card_json, transcript
                 FROM messages
                 WHERE chat = ?
                 ORDER BY sort_pos DESC
@@ -558,6 +565,7 @@ class ShadowStore:
                 "avatar_rect": None,
                 "quote": json.loads(r["quote_json"]) if r["quote_json"] else None,
                 "reactions": json.loads(r["reactions_json"]) if r["reactions_json"] else None,
+                "card": json.loads(r["card_json"]) if r["card_json"] else None,
             }
             if r["transcript"]:
                 item["_transcript"] = r["transcript"]

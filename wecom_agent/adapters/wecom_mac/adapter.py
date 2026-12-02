@@ -817,6 +817,8 @@ class WeComMacAdapter(BaseIMAdapter):
                 sender_btn_title = ""
                 small_icon_btns: List[Tuple[Tuple[float, float], Tuple[float, float]]] = []
                 quote_btn_bottom: Optional[float] = None
+                extra_img_count = 0
+                receipt_btn_x: Optional[float] = None
 
                 for ch in children:
                     attrs = ax.get_multi_attrs(
@@ -842,14 +844,17 @@ class WeComMacAdapter(BaseIMAdapter):
                             if avatar_x is None and 20 <= w <= 42 and 20 <= h <= 42 and not d:
                                 if pt:
                                     avatar_x, avatar_y = pt[0], pt[1]
-                            elif (w > 45 or h > 45) and large_img_rect is None:
-                                if pt:
+                            else:
+                                extra_img_count += 1
+                                if (w > 45 or h > 45) and large_img_rect is None and pt:
                                     large_img_rect = {
                                         "x": int(round(pt[0])),
                                         "y": int(round(pt[1])),
                                         "w": int(round(w)),
                                         "h": int(round(h)),
                                     }
+                        else:
+                            extra_img_count += 1
                     elif role == "AXButton":
                         has_button = True
                         bt = str(attrs.get("AXTitle") or "").strip()
@@ -858,6 +863,9 @@ class WeComMacAdapter(BaseIMAdapter):
                         if not bt and bsz and 14 <= bsz[0] <= 26 and 14 <= bsz[1] <= 26:
                             if bpt:
                                 small_icon_btns.append((bpt, bsz))
+                                # Self-sent messages show a 15x15 read-receipt check button right on the LEFT edge of the bubble/image
+                                if 13 <= bsz[0] <= 17 and 13 <= bsz[1] <= 17 and receipt_btn_x is None:
+                                    receipt_btn_x = bpt[0]
                         elif bt in ("按钮", "按鈕", "Button") and bsz and quote_btn_bottom is None:
                             if bpt:
                                 quote_btn_bottom = bpt[1] + bsz[1]
@@ -914,33 +922,44 @@ class WeComMacAdapter(BaseIMAdapter):
                 sender = ""
                 ts = ""
                 quote_obj: Optional[Dict[str, str]] = None
+                card_obj: Optional[Dict[str, Any]] = None
                 is_self: Optional[bool] = (
                     False
                     if sender_btn_title
-                    else ((avatar_x > mid_x) if (avatar_x is not None and mid_x is not None) else None)
+                    else (
+                        (avatar_x > mid_x)
+                        if (avatar_x is not None and mid_x is not None)
+                        else (True if receipt_btn_x is not None else False)
+                    )
                 )
                 media_rect: Optional[Dict[str, int]] = None
 
-                # Separate timestamps from quoted authors / durations
+                # Separate timestamps from card titles / file sizes / quoted authors / durations
                 ts_candidates = [t for t in static_texts if is_timestamp_text(t)]
                 non_ts_texts = [t for t in static_texts if not is_timestamp_text(t)]
                 if ts_candidates:
                     ts = ts_candidates[0]
-                if is_self is not True:
-                    if sender_btn_title:
-                        sender = sender_btn_title
-                    else:
-                        # Fallback only for genuine sender labels (never quoted "Name:" or voice/video durations)
-                        for t in non_ts_texts:
-                            if (
-                                not t.endswith((":", "：", '"', "”", "'"))
-                                and not re.match(r"^\d+:\d+$", t)
-                                and t not in ("转换完成", "轉換完成")
-                            ):
-                                sender = t
-                                break
+                # Only real AXButton sender labels (group chats) are senders; NEVER treat card/file AXStaticText in 1-on-1 chats as sender!
+                if is_self is not True and sender_btn_title:
+                    sender = sender_btn_title
 
                 sender_y_pad = 22 if (sender and is_self is not True) else 0
+
+                # Helper flags for native structured WeCom cards (File, Forwarded Chat History, Form/Doc Card)
+                file_img_desc = next((d.lower() for d in img_descs if d.lower().startswith("file")), "")
+                is_file_size_card = (
+                    not text_areas
+                    and len(non_ts_texts) >= 2
+                    and bool(re.match(r"^\d+(?:\.\d+)?\s*[KMGT]?B?$", non_ts_texts[1], re.I))
+                )
+                is_forward_card = (
+                    not text_areas
+                    and len(non_ts_texts) >= 1
+                    and (
+                        non_ts_texts[0].endswith(("聊天记录", "聊天記錄", "Chat History"))
+                        or (len(non_ts_texts) >= 2 and "\n" in non_ts_texts[1])
+                    )
+                )
 
                 if any("voice" in d.lower() for d in img_descs):
                     msg_type = "voice"
@@ -957,7 +976,10 @@ class WeComMacAdapter(BaseIMAdapter):
                         is_self = False
                 elif any("play action" in d.lower() for d in img_descs):
                     msg_type = "video"
+                    # Video duration like "13:36" also matches HH:MM timestamp regex, so check trailing ts_candidates too!
                     dur_candidates = [t for t in non_ts_texts if re.match(r"^\d+:\d+$", t)]
+                    if not dur_candidates and len(ts_candidates) >= 2 and re.match(r"^\d{1,2}:\d{2}$", ts_candidates[-1]):
+                        dur_candidates = [ts_candidates[-1]]
                     dur = dur_candidates[-1] if dur_candidates else (non_ts_texts[-1] if non_ts_texts else "")
                     content = f"[影片 {dur}]".strip()
                     row_pt = ax.get_point(row)
@@ -971,6 +993,31 @@ class WeComMacAdapter(BaseIMAdapter):
                                 h0 = max(50, min(h0, int(round(msg_vp_y[1] - y0))))
                             mx = int(round(avatar_x - 240)) if is_self else int(round(avatar_x + 40))
                             media_rect = {"x": mx, "y": y0, "w": 225, "h": h0}
+                elif file_img_desc or is_file_size_card:
+                    msg_type = "file"
+                    fname = non_ts_texts[0] if non_ts_texts else "[檔案]"
+                    fsize = non_ts_texts[1] if len(non_ts_texts) > 1 else ""
+                    ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
+                    if "video" in file_img_desc or ext in ("mov", "mp4", "mkv", "avi", "webm"):
+                        ftype = "video"
+                    elif "pdf" in file_img_desc or ext == "pdf":
+                        ftype = "pdf"
+                    elif "excel" in file_img_desc or "sheet" in file_img_desc or ext in ("xls", "xlsx", "csv"):
+                        ftype = "sheet"
+                    elif "word" in file_img_desc or "doc" in file_img_desc or ext in ("doc", "docx", "txt", "md"):
+                        ftype = "doc"
+                    elif "zip" in file_img_desc or ext in ("zip", "rar", "7z", "tar", "gz"):
+                        ftype = "zip"
+                    else:
+                        ftype = "file"
+                    card_obj = {"kind": "file", "title": fname, "subtitle": fsize, "file_type": ftype}
+                    content = f"[檔案] {fname}" + (f" ({fsize})" if fsize else "")
+                elif is_forward_card:
+                    msg_type = "forward"
+                    ftitle = non_ts_texts[0]
+                    flines = [ln.strip() for ln in "\n".join(non_ts_texts[1:]).splitlines() if ln.strip()][:6]
+                    card_obj = {"kind": "forward", "title": ftitle, "lines": flines}
+                    content = f"[聊天記錄] {ftitle}"
                 elif large_img_rect is not None:
                     msg_type = "image"
                     content = f"[圖片 {large_img_rect['w']}×{large_img_rect['h']}]"
@@ -981,6 +1028,16 @@ class WeComMacAdapter(BaseIMAdapter):
                 elif text_areas:
                     joined_text = "\n".join(text_areas)
                     cleaned_text = joined_text.replace("\ufffc", "").strip()
+                    quote_labels = [t for t in non_ts_texts if t.endswith((":", "："))]
+                    is_rich_form_card = (
+                        avatar_x is not None
+                        and not quote_labels
+                        and len(text_areas) >= 3
+                        and (
+                            extra_img_count > 0
+                            or any(k in joined_text for k in ("邀请大家参与收集", "邀請大家參與收集", "收集表", "在线表格", "在線表格", "智能表格", "微盘", "微盤"))
+                        )
+                    )
                     if avatar_x is None and not sender_btn_title and not has_button and len(text_areas) == 1:
                         # Centered system / recall / group-event notices in WeCom have no avatar & no buttons
                         msg_type = "system"
@@ -996,9 +1053,26 @@ class WeComMacAdapter(BaseIMAdapter):
                             if in_vp:
                                 ex0 = int(round(avatar_x - 54)) if is_self else int(round(avatar_x + 38))
                                 media_rect = {"x": ex0, "y": ey0, "w": 46, "h": 44}
+                    elif is_rich_form_card:
+                        msg_type = "card"
+                        c_title = text_areas[0]
+                        c_sub = text_areas[1]
+                        rest = text_areas[2:]
+                        # Pair numbered fields like ["1", "你用过什么AI工具"] -> ["1  你用过什么AI工具"]
+                        c_items: List[str] = []
+                        ri = 0
+                        while ri < len(rest):
+                            if re.match(r"^\d+$", rest[ri]) and ri + 1 < len(rest):
+                                c_items.append(f"{rest[ri]}  {rest[ri + 1]}")
+                                ri += 2
+                            else:
+                                c_items.append(rest[ri])
+                                ri += 1
+                        c_kind = "form" if any(k in joined_text for k in ("收集", "表單", "表单", "問卷", "问卷")) else ("sheet" if any(k in joined_text for k in ("表格", "sheet")) else "doc")
+                        card_obj = {"kind": c_kind, "title": c_title, "subtitle": c_sub, "items": c_items[:6]}
+                        content = f"[{c_title}] {c_sub}" + (f" · {c_items[0]}" if c_items else "")
                     else:
                         msg_type = "text"
-                        quote_labels = [t for t in non_ts_texts if t.endswith((":", "："))]
                         if quote_labels and len(text_areas) >= 2:
                             q_author_raw = quote_labels[0].strip()
                             q_author_clean = q_author_raw.rstrip(":：").strip()
@@ -1053,8 +1127,11 @@ class WeComMacAdapter(BaseIMAdapter):
                         if in_vp:
                             if msg_vp_y:
                                 h0 = max(40, min(h0, int(round(msg_vp_y[1] - y0))))
-                            w0 = 320 if reactions else 265
-                            mx = int(round(avatar_x - w0 - 15)) if is_self else int(round(avatar_x + 40))
+                            if is_self and receipt_btn_x is not None and avatar_x - receipt_btn_x > 80:
+                                w0 = min(560, max(120, int(round(avatar_x - receipt_btn_x - 28))))
+                            else:
+                                w0 = 380 if (reactions or (row_sz[1] >= 80)) else 265
+                            mx = int(round(avatar_x - w0 - 14)) if is_self else int(round(avatar_x + 40))
                             media_rect = {"x": mx, "y": y0, "w": w0, "h": h0}
                 elif non_ts_texts:
                     msg_type = "system"
@@ -1092,6 +1169,7 @@ class WeComMacAdapter(BaseIMAdapter):
                         avatar_rect=avatar_rect,
                         quote=quote_obj,
                         reactions=reactions or None,
+                        card=card_obj,
                     )
                 )
             return messages
@@ -1426,12 +1504,19 @@ class WeComMacAdapter(BaseIMAdapter):
                     # 2. Capture inline preview for image / video / sticker / emoji / media card rows
                     if msg_idx in skip_media or msg_idx in media:
                         continue
+                    non_ts_st = [t for t in static_texts if not is_timestamp_text(t)]
                     is_voice = any("voice" in d.lower() for d in img_descs)
                     is_video = any("play action" in d.lower() for d in img_descs)
+                    is_structured_card = (
+                        any(d.lower().startswith("file") for d in img_descs)
+                        or (len(non_ts_st) >= 2 and bool(re.match(r"^\d+(?:\.\d+)?\s*[KMGT]?B?$", non_ts_st[1], re.I)))
+                        or (len(non_ts_st) >= 1 and non_ts_st[0].endswith(("聊天记录", "聊天記錄", "Chat History")))
+                        or (len(non_ts_st) >= 2 and "\n" in non_ts_st[1])
+                    )
                     joined_ta = "\n".join(text_areas)
                     is_emoji_only = bool(text_areas) and not joined_ta.replace("\ufffc", "").strip() and "\ufffc" in joined_ta
                     has_plain_text = bool(text_areas) and not is_emoji_only
-                    if is_voice or has_plain_text:
+                    if is_voice or has_plain_text or is_structured_card:
                         continue
 
                     rpt = ax.get_point(row)
@@ -1502,7 +1587,8 @@ class WeComMacAdapter(BaseIMAdapter):
                         if rem <= 0 or self._fg_waiting > 0:
                             break
                         ax.set_float(sb, "AXValue", frac)
-                        time.sleep(0.05)
+                        # Let AppKit + CoreAnimation finish repainting scrolled msg_table before CGWindowListCreateImage
+                        time.sleep(0.13)
                         if self._fg_waiting > 0:
                             break
                         if len(ax.get_rows(table)) != initial_row_count:

@@ -34,6 +34,7 @@ class ChatMessage:
     avatar_rect: Optional[Dict[str, int]] = None
     quote: Optional[Dict[str, str]] = None
     reactions: Optional[List[Dict[str, Any]]] = None
+    card: Optional[Dict[str, Any]] = None
 
 
 @dataclass
