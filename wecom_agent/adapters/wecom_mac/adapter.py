@@ -149,6 +149,18 @@ class WeComMacAdapter(BaseIMAdapter):
             panes["search_field"] = text_fields[0]
         if len(text_fields) >= 2:
             panes["chat_title_field"] = text_fields[1]
+        else:
+            # 1-on-1 personal chats render the title as a tall (>=21px) AXStaticText in mid_right
+            title_cands = []
+            for ch in mr_children:
+                if ax.get_str(ch, "AXRole") == "AXStaticText":
+                    sz = ax.get_size(ch)
+                    pt = ax.get_point(ch)
+                    if sz and pt and sz[1] >= 21:
+                        title_cands.append((pt[0], ch))
+            if title_cands:
+                title_cands.sort(key=lambda item: item[0])
+                panes["chat_title_field"] = title_cands[0][1]
         if scroll_areas:
             panes["session_scroll"] = scroll_areas[0]
             for ch in ax.get_children(scroll_areas[0]):
@@ -200,7 +212,7 @@ class WeComMacAdapter(BaseIMAdapter):
                         if name and (name == target or (not exact and target in name)):
                             return row
                         break
-        for row in rows[:80]:
+        for row in rows[:250]:
             cells = ax.get_children(row)
             if not cells:
                 continue
@@ -459,7 +471,22 @@ class WeComMacAdapter(BaseIMAdapter):
         with self._ui_lock:
             panes = self._locate_panes()
             tf = panes.get("chat_title_field")
-            return (ax.get_str(tf, "AXValue") or "").strip() if tf else ""
+            title = (ax.get_str(tf, "AXValue") or "").strip() if tf else ""
+            if title:
+                return title
+            # Fallback to AXSelectedRows of session_table (works for 1-on-1, group, and app chats)
+            st = panes.get("session_table")
+            if st:
+                sel = ax.get_array(st, "AXSelectedRows")
+                if sel:
+                    cells = ax.get_children(sel[0])
+                    if cells:
+                        for ch in ax.get_children(cells[0]):
+                            if ax.get_str(ch, "AXRole") == "AXStaticText":
+                                v = (ax.get_str(ch, "AXValue") or "").strip()
+                                if v:
+                                    return v
+            return ""
 
     @staticmethod
     def _table_viewport_y(table: int, window: Optional[int]) -> Optional[Tuple[float, float]]:
@@ -601,18 +628,17 @@ class WeComMacAdapter(BaseIMAdapter):
             if target_row is not None:
                 err = ax.set_bool(target_row, "AXSelected", True)
                 if err == 0:
-                    for _ in range(10):
-                        time.sleep(0.05)
-                        if title_field:
-                            cur = (ax.get_str(title_field, "AXValue") or "").strip()
-                            if cur and (cur == target or target in cur):
-                                break
-                    # Anchor switched chat at bottom (latest messages) so we never land on stale scrolled-up history
+                    for _ in range(12):
+                        time.sleep(0.04)
+                        cur = self.get_current_chat()
+                        if cur and (cur == target or target in cur):
+                            break
+                    # Anchor switched chat at bottom (latest messages) and allow brief layout settle
                     panes_after = self._locate_panes()
                     sb_after = panes_after.get("msg_scrollbar")
                     if sb_after:
                         ax.set_float(sb_after, "AXValue", 1.0)
-                        time.sleep(0.05)
+                        time.sleep(0.08)
                     return True
 
             sf = panes.get("search_field")
@@ -692,17 +718,14 @@ class WeComMacAdapter(BaseIMAdapter):
             msg_vp_y = self._table_viewport_y(table, panes.get("window"))
 
             rows = ax.get_rows(table)
-            # Enforce strict chronological top-to-bottom ordering by Y coordinate (guards AppKit row order)
-            indexed_rows = []
-            for orig_idx, r in enumerate(rows):
-                rpt = ax.get_point(r)
-                y_key = rpt[1] if rpt else float(orig_idx * 1000)
-                indexed_rows.append((y_key, orig_idx, r))
-            indexed_rows.sort(key=lambda item: (item[0], item[1]))
-            sliced_entries = indexed_rows[-limit:] if limit > 0 else indexed_rows
+            # AppKit AXRows is strictly ordered 0..N-1 (oldest -> newest); NEVER re-sort by Y
+            # because unmaterialized offscreen rows can return None point and invert past newest rows!
+            sliced = rows[-limit:] if limit > 0 else rows
+            start_idx = max(0, len(rows) - len(sliced))
             messages: List[ChatMessage] = []
 
-            for _y, orig_idx, row in sliced_entries:
+            for offset, row in enumerate(sliced):
+                orig_idx = start_idx + offset
                 cells = ax.get_children(row)
                 if not cells:
                     continue
