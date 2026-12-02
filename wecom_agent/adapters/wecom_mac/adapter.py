@@ -7,6 +7,7 @@ import subprocess
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -51,6 +52,8 @@ class WeComMacAdapter(BaseIMAdapter):
         self.pid = pid or self._find_wecom_pid()
         self._app = ax.create_app_element(self.pid)
         self._ui_lock = threading.RLock()
+        self._fg_waiting = 0
+        self._fg_counter_lock = threading.Lock()
         self._listeners: Dict[str, Callable[[ListenerEvent], None]] = {}
         self._global_callback: Optional[Callable[[ListenerEvent], None]] = None
         self._listen_mode: str = "whitelist"
@@ -71,6 +74,18 @@ class WeComMacAdapter(BaseIMAdapter):
     @property
     def platform_name(self) -> str:
         return "darwin"
+
+    @contextmanager
+    def _fg_lock(self):
+        """High-priority foreground UI lock that immediately preempts background avatar/media sync loops."""
+        with self._fg_counter_lock:
+            self._fg_waiting += 1
+        try:
+            with self._ui_lock:
+                yield
+        finally:
+            with self._fg_counter_lock:
+                self._fg_waiting = max(0, self._fg_waiting - 1)
 
     @staticmethod
     def _find_wecom_pid() -> int:
@@ -464,7 +479,7 @@ class WeComMacAdapter(BaseIMAdapter):
         return None
 
     def list_sessions(self, limit: int = 30, offset: int = 0) -> List[ChatSession]:
-        with self._ui_lock:
+        with self._fg_lock():
             panes = self._locate_panes()
             table = panes.get("session_table")
             if not table:
@@ -579,7 +594,7 @@ class WeComMacAdapter(BaseIMAdapter):
     def switch_chat(
         self, target: str, exact: bool = False, row_index: Optional[int] = None
     ) -> bool:
-        with self._ui_lock:
+        with self._fg_lock():
             panes = self._locate_panes()
             title_field = panes.get("chat_title_field")
             target_row = self._find_session_row(target, exact=exact, row_index=row_index)
@@ -664,7 +679,7 @@ class WeComMacAdapter(BaseIMAdapter):
     def get_messages(
         self, target: Optional[str] = None, limit: int = 30
     ) -> List[ChatMessage]:
-        with self._ui_lock:
+        with self._fg_lock():
             if target:
                 self.switch_chat(target)
             panes = self._locate_panes()
@@ -916,7 +931,7 @@ class WeComMacAdapter(BaseIMAdapter):
             return messages
 
     def load_more_history(self, pages: int = 1, limit: int = 60) -> List[ChatMessage]:
-        with self._ui_lock:
+        with self._fg_lock():
             panes = self._locate_panes()
             sb = panes.get("msg_scrollbar")
             table = panes.get("msg_table")
@@ -1097,9 +1112,13 @@ class WeComMacAdapter(BaseIMAdapter):
                     step = max(1, vis_rows - 2)
                     pos_idx = offset
                     while pos_idx < end_idx and rem > 0:
+                        if self._fg_waiting > 0:
+                            break
                         frac = min(1.0, max(0.0, pos_idx / float(max_scroll_rows)))
                         ax.set_float(sb, "AXValue", frac)
-                        time.sleep(0.07)
+                        time.sleep(0.05)
+                        if self._fg_waiting > 0:
+                            break
                         _, rem = _scan_visible_slice()
                         pos_idx += step
             finally:
@@ -1289,10 +1308,12 @@ class WeComMacAdapter(BaseIMAdapter):
                             break
                         f = max(min_frac, f - step)
                     for frac in fracs:
-                        if rem <= 0:
+                        if rem <= 0 or self._fg_waiting > 0:
                             break
                         ax.set_float(sb, "AXValue", frac)
-                        time.sleep(0.06)
+                        time.sleep(0.05)
+                        if self._fg_waiting > 0:
+                            break
                         if len(ax.get_rows(table)) != initial_row_count:
                             break
                         rem = _scan_visible()
@@ -1309,7 +1330,7 @@ class WeComMacAdapter(BaseIMAdapter):
         import uuid
         from pathlib import Path
 
-        with self._ui_lock:
+        with self._fg_lock():
             self.activate_window()
             panes0 = self._locate_panes()
             sb0 = panes0.get("msg_scrollbar")
@@ -1443,7 +1464,7 @@ class WeComMacAdapter(BaseIMAdapter):
     def send_message(
         self, content: str, target: Optional[str] = None, dry_run: bool = False
     ) -> SendResult:
-        with self._ui_lock:
+        with self._fg_lock():
             if target:
                 if not self.switch_chat(target):
                     raise IMAdapterError(f"無法切換到聊天對象：{target}", code="TARGET_NOT_FOUND")

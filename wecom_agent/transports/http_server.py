@@ -354,12 +354,12 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                                 except ValueError:
                                     pass
                 try:
-                    with bus._exec_lock:
-                        assets = bus.adapter.capture_message_assets(
-                            limit=limit,
-                            skip_avatar_keys=cached_keys,
-                            skip_media_indices=cached_media_indices,
-                        )
+                    # Do NOT hold bus._exec_lock: adapter._ui_lock serializes AX safely and yields immediately to foreground requests
+                    assets = bus.adapter.capture_message_assets(
+                        limit=limit,
+                        skip_avatar_keys=cached_keys,
+                        skip_media_indices=cached_media_indices,
+                    )
                     av_map = assets.get("avatars") or {}
                     med_map = assets.get("media") or {}
                     ts_now = time.time()
@@ -406,10 +406,10 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                         if k.startswith("sess:") and (now - ts < _MEDIA_CACHE_TTL)
                     ]
                 try:
-                    with bus._exec_lock:
-                        captured = bus.adapter.capture_session_avatars(
-                            offset=offset, limit=limit, skip_names=cached_names
-                        )
+                    # Do NOT hold bus._exec_lock: adapter._ui_lock yields immediately when user clicks/switches chat
+                    captured = bus.adapter.capture_session_avatars(
+                        offset=offset, limit=limit, skip_names=cached_names
+                    )
                     ts_now = time.time()
                     with _MEDIA_CACHE_LOCK:
                         for nm, png in captured.items():

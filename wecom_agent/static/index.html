@@ -446,6 +446,7 @@
       animation: msgIn 0.24s var(--ease) both;
       position: relative;
     }
+    .msg-group.no-anim { animation: none !important; }
     .msg-group.me { align-self: flex-end; align-items: flex-end; }
     .msg-group.other { align-self: flex-start; align-items: flex-start; }
     .msg-group.system { align-self: center; align-items: center; max-width: 90%; }
@@ -1616,10 +1617,10 @@
       if (rect && rect.w > 0 && rect.h > 0) {
         const url = `/api/media/crop?x=${rect.x}&y=${rect.y}&w=${rect.w}&h=${rect.h}&key=${key}`;
         avatarCache[name] = url;
-        return `${fallback}<img src="${url}" alt="" onerror="this.remove()" />`;
+        return `${fallback}<img src="${url}" loading="lazy" decoding="async" alt="" onerror="this.remove()" />`;
       }
       const cachedUrl = avatarCache[name] || `/api/media/crop?key=${key}`;
-      return `${fallback}<img src="${cachedUrl}" alt="" onerror="this.remove()" />`;
+      return `${fallback}<img src="${cachedUrl}" loading="lazy" decoding="async" alt="" onerror="this.remove()" />`;
     }
 
     function updateChatHeader(name, sub) {
@@ -1689,7 +1690,8 @@
         sessionsHasMore = true;
       }
       const reqOffset = sessionsNextOffset;
-      const pageSize = 40;
+      // Progressive lazy load: fast 18-item first paint for instant sidebar render, then 40-item pages
+      const pageSize = reset ? 18 : 40;
       if (!reset) renderSessions();
       try {
         const batch = await api(`/api/sessions?limit=${pageSize}&offset=${reqOffset}`);
@@ -1713,12 +1715,12 @@
         }
         renderSessions();
         if (batch && batch.length > 0) {
-          // Non-blocking background sync of real WeCom avatars for this page
           const startIdx = Math.min(...batch.map(s => s.index));
-          syncSessionAvatars(startIdx, batch.length);
-          // If first page came back unusually short (WeCom NSTableView mid-refresh), auto-fetch next slice once
-          if (reset && batch.length < 15) {
-            setTimeout(() => { if (!isLoadingMoreSessions && sessionsHasMore) loadSessions(false); }, 350);
+          // Non-blocking background sync of real WeCom avatars (instantly yields if user clicks a chat)
+          setTimeout(() => syncSessionAvatars(startIdx, batch.length), reset ? 120 : 60);
+          // Immediately prefetch page 2 in background after fast first paint so scrolling feels instantaneous
+          if (reset && sessionsHasMore) {
+            setTimeout(() => { if (!isLoadingMoreSessions && sessionsHasMore) loadSessions(false); }, 220);
           }
         }
       } catch (e) {
@@ -1863,12 +1865,12 @@
             if (!bubble || !msgObj) continue;
             // Patch ONLY this single bubble in-place (zero full DOM rebuild, zero scroll reset!)
             if (msgObj.msg_type === "video") {
-              bubble.innerHTML = `<div class="media-video-card" onclick="extractMedia(${midx}, 'video', false)"><img src="${url}" style="width:100%;display:block;" /><div class="play-circle" style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);"><svg width="18" height="18" viewBox="0 0 24 24" fill="#fff"><polygon points="6 4 20 12 6 20 6 4"/></svg></div><span class="video-badge">${esc(msgObj.content)}</span></div>`;
+              bubble.innerHTML = `<div class="media-video-card" data-act="extract-video"><img src="${url}" loading="lazy" decoding="async" style="width:100%;display:block;" /><div class="play-circle" style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);"><svg width="18" height="18" viewBox="0 0 24 24" fill="#fff"><polygon points="6 4 20 12 6 20 6 4"/></svg></div><span class="video-badge">${esc(msgObj.content)}</span></div>`;
             } else if (msgObj.msg_type === "attachment") {
               bubble.classList.add("bubble-emoji");
-              bubble.innerHTML = `<img class="emoji-inline-img" src="${url}" alt="emoji" style="cursor:pointer;" onclick="extractMedia(${midx}, 'emoji', false)" />`;
+              bubble.innerHTML = `<img class="emoji-inline-img" src="${url}" loading="lazy" decoding="async" alt="emoji" style="cursor:pointer;" data-act="extract-emoji" />`;
             } else if (msgObj.msg_type === "image" || msgObj.msg_type === "media") {
-              bubble.innerHTML = `<div class="media-img-wrap" onclick="extractMedia(${midx}, 'image', true)"><img src="${url}" alt="media" /></div>`;
+              bubble.innerHTML = `<div class="media-img-wrap" data-act="extract-image-zoom"><img src="${url}" loading="lazy" decoding="async" alt="media" /></div>`;
             }
           }
           if (wasNearBottom) {
@@ -1878,6 +1880,14 @@
           }
         }
       } catch (_) {}
+    }
+
+    let syncAssetsTimer = null;
+    function scheduleSyncMessageAssets(limit, expectedSeq, delayMs = 180) {
+      if (syncAssetsTimer) clearTimeout(syncAssetsTimer);
+      syncAssetsTimer = setTimeout(() => {
+        if (expectedSeq === chatLoadSeq) syncMessageAvatars(limit, expectedSeq);
+      }, delayMs);
     }
 
     // --- Smooth Optimistic Chat Switch ---
@@ -1891,8 +1901,10 @@
       renderSessions();
       updateChatHeader(name, "同步最新訊息中...");
 
-      // Instant render from local cache if available, otherwise crisp shimmer skeleton
-      if (messagesByChat[name]) {
+      // Instant 0ms render from local cache if available, otherwise crisp shimmer skeleton
+      const hadCache = !!(messagesByChat[name] && messagesByChat[name].length);
+      const prevTailSig = hadCache ? msgSignature(messagesByChat[name][messagesByChat[name].length - 1]) : "";
+      if (hadCache) {
         currentMessages = messagesByChat[name];
         renderMessages(currentMessages, true);
       } else {
@@ -1903,21 +1915,27 @@
       }
 
       try {
+        // Fast initial fetch (25 latest messages) for snappy render; older history lazy-loads seamlessly on scroll
         const res = await api("/api/chat/switch", {
           method: "POST",
-          body: JSON.stringify({ target: name, exact: false, row_index: rowIndex, include_messages: true, limit: 35 }),
+          body: JSON.stringify({ target: name, exact: false, row_index: rowIndex, include_messages: true, limit: 25 }),
         });
         if (mySeq !== chatLoadSeq) return;
         currentChat = res.current_chat || name;
-        currentMessages = res.messages || [];
+        const freshMsgs = res.messages || [];
+        const freshTailSig = freshMsgs.length ? msgSignature(freshMsgs[freshMsgs.length - 1]) : "";
+        const unchanged = hadCache && freshMsgs.length === currentMessages.length && freshTailSig === prevTailSig;
+        currentMessages = freshMsgs;
         messagesByChat[currentChat] = currentMessages;
         updateChatHeader(currentChat, `${currentMessages.length} 則近期訊息`);
         renderSessions();
-        renderMessages(currentMessages, true);
+        if (!unchanged) {
+          renderMessages(currentMessages, true);
+        }
         pickedMentions.clear();
         closeMentionPopup();
         prefetchGroupMembers(currentChat);
-        syncMessageAvatars(35, mySeq);
+        scheduleSyncMessageAssets(25, mySeq, 180);
       } catch (e) {
         toast("切換失敗：" + e.message);
       } finally {
@@ -1928,7 +1946,7 @@
     async function loadMessages() {
       const mySeq = ++chatLoadSeq;
       try {
-        const res = await api("/api/messages?limit=35");
+        const res = await api("/api/messages?limit=25");
         if (mySeq !== chatLoadSeq) return;
         currentChat = res.chat || currentChat;
         currentMessages = res.messages || [];
@@ -1937,7 +1955,7 @@
         if (currentChat) messagesByChat[currentChat] = currentMessages;
         updateChatHeader(currentChat, `${currentMessages.length} 則近期訊息`);
         renderMessages(currentMessages, true);
-        syncMessageAvatars(35, mySeq);
+        scheduleSyncMessageAssets(25, mySeq, 180);
       } catch (e) {
         toast("讀取訊息失敗：" + e.message);
       }
@@ -1950,27 +1968,11 @@
       isLoadingHistory = true;
       const wrap = document.getElementById("messagesList");
       const loaderEl = document.getElementById("historyLoaderBar");
-      if (loaderEl) loaderEl.textContent = "正在載入更早訊息...";
+      if (loaderEl) loaderEl.textContent = "載入更早訊息中...";
 
-      // Capture exact visible anchor message BEFORE fetching using tail-relative index + viewport rect
-      // (100% immune to duplicate texts like "OK" / "[表情]" and independent of offsetParent)
-      const wrapRectBefore = wrap.getBoundingClientRect();
-      const prevGroups = Array.from(wrap.querySelectorAll(".msg-group[data-msg-idx]"));
-      let anchorDistFromTail = -1;
-      let anchorViewportTop = 0;
-      for (let i = 0; i < prevGroups.length; i++) {
-        const gr = prevGroups[i].getBoundingClientRect();
-        if (gr.bottom > wrapRectBefore.top + 8) {
-          anchorDistFromTail = prevGroups.length - 1 - i;
-          anchorViewportTop = gr.top - wrapRectBefore.top;
-          break;
-        }
-      }
       const prevCount = currentMessages.length;
       const prevLastSig = prevCount > 0 ? msgSignature(currentMessages[prevCount - 1]) : "";
-      const prevScrollHeight = wrap.scrollHeight;
-      const prevScrollTop = wrap.scrollTop;
-      const targetLimit = Math.min(400, Math.max(80, prevCount + 40));
+      const targetLimit = Math.min(400, Math.max(60, prevCount + 30));
 
       try {
         const res = await api("/api/messages/load_more", {
@@ -1985,36 +1987,55 @@
           hasMoreHistory = false;
           return;
         }
+
+        // Compute ONLY the newly prepended older slice so existing DOM stays 100% untouched!
+        const addedCount = nextMsgs.length - prevCount;
+        const olderSlice = nextMsgs.slice(0, addedCount);
+        const existingSlice = nextMsgs.slice(addedCount);
         currentMessages = nextMsgs;
         if (currentChat) messagesByChat[currentChat] = currentMessages;
         updateChatHeader(currentChat, `${currentMessages.length} 則訊息`);
-        renderMessages(currentMessages, false);
 
-        // Pixel-exact restoration to the exact message the user was viewing before load (never jumps up!)
-        let restored = false;
-        const newGroups = Array.from(wrap.querySelectorAll(".msg-group[data-msg-idx]"));
-        if (anchorDistFromTail >= 0 && anchorDistFromTail < newGroups.length) {
-          const targetIdx = newGroups.length - 1 - anchorDistFromTail;
-          const targetEl = newGroups[targetIdx];
-          if (targetEl) {
-            const wrapRectAfter = wrap.getBoundingClientRect();
-            const targetRectAfter = targetEl.getBoundingClientRect();
-            const exactTop = wrap.scrollTop + (targetRectAfter.top - wrapRectAfter.top) - anchorViewportTop;
-            setMsgScrollTop(Math.max(80, exactTop), 320);
-            restored = true;
+        // Prepend-only DOM insertion + synchronous scrollHeight delta -> ZERO visual jump, ZERO flicker!
+        const prevScrollHeight = wrap.scrollHeight;
+        const prevScrollTop = wrap.scrollTop;
+
+        // 1. Update data-msg-idx on existing DOM groups in-place so delegated actions stay 100% accurate
+        const existingGroups = wrap.querySelectorAll(".msg-group[data-msg-idx]");
+        if (existingGroups.length === existingSlice.length) {
+          for (let i = 0; i < existingGroups.length; i++) {
+            existingGroups[i].setAttribute("data-msg-idx", String(existingSlice[i].index));
           }
         }
-        if (!restored) {
-          setMsgScrollTop(Math.max(80, prevScrollTop + (wrap.scrollHeight - prevScrollHeight)), 320);
+
+        // 2. Render ONLY the olderSlice with .no-anim into a DocumentFragment and insert right after #historyLoaderBar
+        const olderHtml = buildMessagesHtmlFragment(olderSlice, nextMsgs, true);
+        const tpl = document.createElement("template");
+        tpl.innerHTML = olderHtml;
+        const bar = document.getElementById("historyLoaderBar");
+        isProgrammaticScroll = true;
+        if (bar) {
+          bar.after(tpl.content);
+        } else {
+          wrap.prepend(tpl.content);
         }
-        syncMessageAvatars(Math.min(80, currentMessages.length), mySeq);
+        // 3. Synchronously compensate scrollTop in the SAME frame before browser paint -> imperceptible!
+        const heightDelta = wrap.scrollHeight - prevScrollHeight;
+        wrap.scrollTop = prevScrollTop + heightDelta;
+        lastMsgScrollTop = wrap.scrollTop;
+        setTimeout(() => {
+          lastMsgScrollTop = wrap.scrollTop;
+          isProgrammaticScroll = false;
+        }, 220);
+
+        scheduleSyncMessageAssets(Math.min(80, currentMessages.length), mySeq, 220);
       } catch (e) {
         toast("載入歷史失敗：" + e.message);
       } finally {
         if (mySeq === chatLoadSeq) {
           isLoadingHistory = false;
           const bar = document.getElementById("historyLoaderBar");
-          if (bar) bar.textContent = hasMoreHistory ? "向上捲動自動載入更早訊息" : "已載入全部歷史訊息";
+          if (bar) bar.textContent = hasMoreHistory ? "" : "已載入全部歷史訊息";
         }
       }
     }
@@ -2029,15 +2050,16 @@
       }
       const scrollingUp = curTop < lastMsgScrollTop;
       lastMsgScrollTop = curTop;
+      // Proactive prefetch when scrolling up near top (<= 280px) so older messages arrive smoothly before hitting ceiling
       if (
         scrollingUp &&
-        curTop <= 50 &&
+        curTop <= 280 &&
         el.scrollHeight > el.clientHeight + 80 &&
         hasMoreHistory &&
         !isLoadingHistory &&
         !isSwitching &&
         currentMessages.length > 0 &&
-        (Date.now() - lastChatRenderAt > 700)
+        (Date.now() - lastChatRenderAt > 600)
       ) {
         loadMoreHistory();
       }
@@ -2074,7 +2096,7 @@
       const waveSvg = isSelf
         ? `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M15.5 8.5a5 5 0 0 0 0 7"/><path d="M11.5 5.5a9.5 9.5 0 0 0 0 13"/><circle cx="19" cy="12" r="1.3" fill="currentColor" stroke="none"/></svg>`
         : `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="5" cy="12" r="1.3" fill="currentColor" stroke="none"/><path d="M8.5 8.5a5 5 0 0 1 0 7"/><path d="M12.5 5.5a9.5 9.5 0 0 1 0 13"/></svg>`;
-      return `<div class="voice-wrap"><div class="voice-line"><div class="voice-pill" style="width:${pillW}px;" title="點擊轉文字" onclick="transcribeOne(${idx})">${waveSvg}</div><span class="voice-dur">${esc(dur)}</span></div>${rawTx ? `<div class="voice-transcript">${esc(rawTx)}<div class="voice-tx-foot">✓ 轉換完成</div></div>` : ""}</div>`;
+      return `<div class="voice-wrap"><div class="voice-line"><div class="voice-pill" style="width:${pillW}px;" title="點擊轉文字" data-act="transcribe">${waveSvg}</div><span class="voice-dur">${esc(dur)}</span></div>${rawTx ? `<div class="voice-transcript">${esc(rawTx)}<div class="voice-tx-foot">✓ 轉換完成</div></div>` : ""}</div>`;
     }
 
     const extractedMediaByChat = {}; // chat -> { msgIndex: { kind, url, name, text } }
@@ -2105,18 +2127,14 @@
       return `<div class="file-card" style="cursor:pointer;" onclick="openWeComMedia(${idx})"><div class="file-icon">📎</div><div><div style="font-weight:500;font-size:13px;">點擊在企業微信檢視</div></div></div>`;
     }
 
-    function renderMessages(messages, scrollBottom = true) {
-      const wrap = document.getElementById("messagesList");
+    function buildMessagesHtmlFragment(sliceMessages, allMessages, noAnim = false) {
       let lastTime = "";
-      const loaderText = isLoadingHistory
-        ? "正在載入更早訊息..."
-        : (hasMoreHistory ? "向上捲動自動載入更早訊息" : "已載入全部歷史訊息");
-      let html = `<div id="historyLoaderBar" class="history-loader-bar">${loaderText}</div>`;
+      let html = "";
       const chatExtracted = extractedMediaByChat[currentChat] || {};
 
-      // Pass 1: collect any live visible avatar rects per speaker key so ALL messages from that speaker reuse it
+      // Collect any live visible avatar rects per speaker key so ALL messages from that speaker reuse it
       const liveRectBySpeaker = {};
-      for (const m of messages || []) {
+      for (const m of allMessages || sliceMessages || []) {
         if (m.msg_type === "system") continue;
         const k = m.is_self ? "_self" : (m.sender || currentChat || "");
         if (k && m.avatar_rect && m.avatar_rect.w > 0 && m.avatar_rect.h > 0) {
@@ -2125,8 +2143,7 @@
         }
       }
 
-      for (const m of messages || []) {
-        // Skip pure orphan timestamp rows completely before emitting any divider
+      for (const m of sliceMessages || []) {
         if (m.msg_type === "system" && m.time && (m.content || "").trim() === m.time.trim()) {
           continue;
         }
@@ -2153,27 +2170,27 @@
           inner = renderVoiceWaveform(m.content, m.index, m._transcript, side === "me");
         } else if (m.msg_type === "image") {
           if (liveThumbUrl) {
-            inner = `<div class="media-img-wrap" onclick="extractMedia(${m.index}, 'image', true)"><img src="${liveThumbUrl}" alt="image" /></div>`;
+            inner = `<div class="media-img-wrap" data-act="extract-image-zoom"><img src="${liveThumbUrl}" loading="lazy" decoding="async" alt="image" /></div>`;
           } else {
-            inner = `<div class="file-card" style="cursor:pointer;" onclick="extractMedia(${m.index}, 'image', false)"><div class="file-icon">🖼️</div><div><div style="font-weight:600;font-size:13px;">${esc(m.content)}</div><div style="font-size:11px;opacity:.78;">${isLoading ? "正在載入原圖..." : "載入圖片中（點擊可檢視原圖）"}</div></div></div>`;
+            inner = `<div class="file-card" style="cursor:pointer;" data-act="extract-image"><div class="file-icon">🖼️</div><div><div style="font-weight:600;font-size:13px;">${esc(m.content)}</div><div style="font-size:11px;opacity:.78;">${isLoading ? "正在載入原圖..." : "載入圖片中（點擊可檢視原圖）"}</div></div></div>`;
           }
         } else if (m.msg_type === "video") {
           const thumb = liveThumbUrl
-            ? `<img src="${liveThumbUrl}" style="width:100%;display:block;" /><div class="play-circle" style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);"><svg width="18" height="18" viewBox="0 0 24 24" fill="#fff"><polygon points="6 4 20 12 6 20 6 4"/></svg></div>`
+            ? `<img src="${liveThumbUrl}" loading="lazy" decoding="async" style="width:100%;display:block;" /><div class="play-circle" style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);"><svg width="18" height="18" viewBox="0 0 24 24" fill="#fff"><polygon points="6 4 20 12 6 20 6 4"/></svg></div>`
             : `<div class="video-placeholder"><div class="play-circle"><svg width="18" height="18" viewBox="0 0 24 24" fill="#fff"><polygon points="6 4 20 12 6 20 6 4"/></svg></div><span style="font-size:12px;opacity:.85;">${isLoading ? "正在載入影片..." : "點擊直接播放影片"}</span></div>`;
-          inner = `<div class="media-video-card" onclick="extractMedia(${m.index}, 'video', false)">${thumb}<span class="video-badge">${esc(m.content)}</span></div>`;
+          inner = `<div class="media-video-card" data-act="extract-video">${thumb}<span class="video-badge">${esc(m.content)}</span></div>`;
         } else if (m.msg_type === "attachment") {
           if (liveThumbUrl) {
             bubbleExtraCls = "bubble-emoji";
-            inner = `<img class="emoji-inline-img" src="${liveThumbUrl}" alt="emoji" style="cursor:pointer;" onclick="extractMedia(${m.index}, 'emoji', false)" />`;
+            inner = `<img class="emoji-inline-img" src="${liveThumbUrl}" loading="lazy" decoding="async" alt="emoji" style="cursor:pointer;" data-act="extract-emoji" />`;
           } else {
-            inner = `<div class="file-card" style="cursor:pointer;min-width:120px;" onclick="extractMedia(${m.index}, 'emoji', false)"><div class="file-icon">😊</div><div><div style="font-weight:500;font-size:13px;">${esc(m.content || "[表情]")}</div><div style="font-size:11px;opacity:.78;">${isLoading ? "載入表情中..." : "點擊顯示表情"}</div></div></div>`;
+            inner = `<div class="file-card" style="cursor:pointer;min-width:120px;" data-act="extract-emoji"><div class="file-icon">😊</div><div><div style="font-weight:500;font-size:13px;">${esc(m.content || "[表情]")}</div><div style="font-size:11px;opacity:.78;">${isLoading ? "載入表情中..." : "點擊顯示表情"}</div></div></div>`;
           }
         } else if (m.msg_type === "media") {
           if (liveThumbUrl) {
-            inner = `<div class="media-img-wrap" onclick="extractMedia(${m.index}, 'image', true)"><img src="${liveThumbUrl}" alt="media" /></div>`;
+            inner = `<div class="media-img-wrap" data-act="extract-image-zoom"><img src="${liveThumbUrl}" loading="lazy" decoding="async" alt="media" /></div>`;
           } else {
-            inner = `<div class="file-card" style="cursor:pointer;" onclick="extractMedia(${m.index}, 'media', false)"><div class="file-icon">🖼️</div><div><div style="font-weight:500;font-size:13px;">${esc(m.content)}</div><div style="font-size:11px;opacity:.78;">${isLoading ? "正在載入圖片／媒體..." : "載入圖片中（點擊可看原圖）"}</div></div></div>`;
+            inner = `<div class="file-card" style="cursor:pointer;" data-act="extract-media"><div class="file-icon">🖼️</div><div><div style="font-weight:500;font-size:13px;">${esc(m.content)}</div><div style="font-size:11px;opacity:.78;">${isLoading ? "正在載入圖片／媒體..." : "載入圖片中（點擊可看原圖）"}</div></div></div>`;
           }
         } else {
           const quoteHtml = (m.quote && (m.quote.author || m.quote.text))
@@ -2185,10 +2202,10 @@
         const isMediaMsg = ["image", "video", "media", "attachment"].includes(m.msg_type);
         const actions = side !== "system" ? `
           <div class="msg-actions">
-            <button class="mini-act" onclick="quotePrompt(${m.index})">引用</button>
-            <button class="mini-act" onclick="copyMsg(${m.index})">複製</button>
-            ${m.msg_type === "voice" ? `<button class="mini-act" onclick="transcribeOne(${m.index})">轉文字</button>` : ""}
-            ${isMediaMsg ? `<button class="mini-act" onclick="openWeComMedia(${m.index})">企業微信開啟</button>` : ""}
+            <button class="mini-act" data-act="quote">引用</button>
+            <button class="mini-act" data-act="copy">複製</button>
+            ${m.msg_type === "voice" ? `<button class="mini-act" data-act="transcribe">轉文字</button>` : ""}
+            ${isMediaMsg ? `<button class="mini-act" data-act="open-wecom">企業微信開啟</button>` : ""}
           </div>
         ` : "";
 
@@ -2205,11 +2222,11 @@
               imgUrl = msgAvatarUrlCache[msgAvatarKey] || `/api/media/crop?key=${encodeURIComponent("msg:" + msgAvatarKey)}`;
             }
           }
-          msgAvatar = `<div class="msg-avatar" data-msg-av-key="${esc(msgAvatarKey)}" style="background:${hashColor(avLabel)}"><span>${esc(initials(avLabel))}</span>${imgUrl ? `<img src="${imgUrl}" alt="" onerror="this.remove()" />` : ""}</div>`;
+          msgAvatar = `<div class="msg-avatar" data-msg-av-key="${esc(msgAvatarKey)}" style="background:${hashColor(avLabel)}"><span>${esc(initials(avLabel))}</span>${imgUrl ? `<img src="${imgUrl}" loading="lazy" decoding="async" alt="" onerror="this.remove()" />` : ""}</div>`;
         }
 
         html += `
-          <div class="msg-group ${side}" data-msg-idx="${m.index}" data-msg-sig="${esc(msgSignature(m))}">
+          <div class="msg-group ${side}${noAnim ? " no-anim" : ""}" data-msg-idx="${m.index}" data-msg-sig="${esc(msgSignature(m))}">
             ${m.sender && side === "other" ? `<div class="msg-sender">${esc(m.sender)}</div>` : ""}
             <div class="bubble-row">
               ${msgAvatar}
@@ -2219,6 +2236,35 @@
           </div>
         `;
       }
+      return html;
+    }
+
+    // Delegated click handler on #messagesList so in-place prepending keeps every msg_index 100% accurate
+    document.getElementById("messagesList").addEventListener("click", (e) => {
+      const target = e.target.closest("[data-act]");
+      if (!target) return;
+      const grp = target.closest(".msg-group[data-msg-idx]");
+      if (!grp) return;
+      const idx = Number(grp.getAttribute("data-msg-idx"));
+      const act = target.getAttribute("data-act");
+      if (act === "quote") quotePrompt(idx);
+      else if (act === "copy") copyMsg(idx);
+      else if (act === "transcribe") transcribeOne(idx);
+      else if (act === "open-wecom") openWeComMedia(idx);
+      else if (act === "extract-image-zoom") extractMedia(idx, "image", true);
+      else if (act === "extract-image") extractMedia(idx, "image", false);
+      else if (act === "extract-video") extractMedia(idx, "video", false);
+      else if (act === "extract-emoji") extractMedia(idx, "emoji", false);
+      else if (act === "extract-media") extractMedia(idx, "media", false);
+    });
+
+    function renderMessages(messages, scrollBottom = true) {
+      const wrap = document.getElementById("messagesList");
+      const loaderText = isLoadingHistory
+        ? "載入更早訊息中..."
+        : (hasMoreHistory ? "" : "已載入全部歷史訊息");
+      let html = `<div id="historyLoaderBar" class="history-loader-bar">${loaderText}</div>`;
+      html += buildMessagesHtmlFragment(messages, messages, false);
 
       // Render locally sent media uploaded in this web session (with native HTML5 video/audio/image playback!)
       for (const lm of localSentMedia[currentChat] || []) {
