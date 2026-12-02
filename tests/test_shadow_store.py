@@ -197,6 +197,27 @@ class TestRealtimeSyncerAndDirtyBus(unittest.TestCase):
             setattr(adapter, "_fg_waiting", 1)
             self.assertTrue(syncer.sync_once()["skipped"])
             setattr(adapter, "_fg_waiting", 0)
+
+            # MCP CQRS Shadow tools: shadow.status & shadow.search
+            st_res = bus.execute("shadow.status", {})
+            self.assertTrue(st_res["ok"])
+            self.assertTrue(st_res["data"]["running"])
+            self.assertGreaterEqual(st_res["data"]["store"]["messages"], 1)
+
+            srch_res = bus.execute("shadow.search", {"query": "pushed via sse", "limit": 10})
+            self.assertTrue(srch_res["ok"])
+            self.assertGreaterEqual(srch_res["data"]["count"], 1)
+
+            # Idle dirty-chat hydration: hydrates unread background chat ('研發測試群') and restores original chat!
+            orig_chat = adapter.get_current_chat()
+            syncer.idle_hydrate_after_s = 0.0
+            syncer._last_fg_at = time.time() - 120.0
+            syncer._last_idle_hydrate_at = 0.0
+            hydrated_name = syncer.idle_hydrate_one()
+            self.assertEqual(hydrated_name, "研發測試群")
+            self.assertEqual(adapter.get_current_chat(), orig_chat)
+            self.assertFalse(bus.shadow.get_session_state("研發測試群")["dirty"])
+            self.assertGreaterEqual(len(bus.shadow.get_messages("研發測試群", limit=10)), 1)
         finally:
             bus.events.unsubscribe(sub)
             bus.close_shadow()

@@ -14,6 +14,9 @@ _RE_SLASH_DATE = re.compile(r"(?:(\d{4})/)?(\d{1,2})/(\d{1,2})(?:\s*(\d{1,2}):(\
 _RE_WEEKDAY = re.compile(r"(?:星期|周)([一二三四五六日天])(?:\s*(\d{1,2}):(\d{2}))?")
 _RE_REL_DAY = re.compile(r"^(今天|昨天|前天|Yesterday|Today)(?:\s*(\d{1,2}):(\d{2}))?$", re.I)
 _RE_TIME_ONLY = re.compile(r"^(?:上午|下午|晚上|凌晨|早上)?\s*(\d{1,2}):(\d{2})$")
+_RE_JUST_NOW = re.compile(r"^(?:刚刚|剛剛|just\s*now)$", re.I)
+_RE_MINS_AGO = re.compile(r"^(\d+)\s*(?:分钟|分鐘)前$")
+_RE_HOURS_AGO = re.compile(r"^(\d+)\s*(?:小时|小時)前$")
 
 
 def is_timestamp_text(text: str) -> bool:
@@ -37,6 +40,17 @@ def parse_wecom_timestamp(text: str, now: Optional[datetime] = None) -> Optional
     if not s:
         return None
     ref = now or datetime.now()
+
+    if _RE_JUST_NOW.match(s):
+        return ref
+
+    m = _RE_MINS_AGO.match(s)
+    if m:
+        return ref - timedelta(minutes=int(m.group(1)))
+
+    m = _RE_HOURS_AGO.match(s)
+    if m:
+        return ref - timedelta(hours=int(m.group(1)))
 
     m = _RE_FULL_DATE.search(s)
     if m:
@@ -78,5 +92,18 @@ def parse_wecom_timestamp(text: str, now: Optional[datetime] = None) -> Optional
         if ("下午" in s or "晚上" in s) and hh < 12:
             hh += 12
         return datetime(ref.year, ref.month, ref.day, hh, mm)
+
+    m = _RE_SLASH_DATE.fullmatch(s)
+    if m:
+        y = int(m.group(1)) if m.group(1) else ref.year
+        mo, d = int(m.group(2)), int(m.group(3))
+        hh, mm = int(m.group(4) or 0), int(m.group(5) or 0)
+        try:
+            dt = datetime(y, mo, d, hh, mm)
+            if not m.group(1) and dt > ref + timedelta(days=2):
+                dt = datetime(y - 1, mo, d, hh, mm)
+            return dt
+        except ValueError:
+            return None
 
     return None

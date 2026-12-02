@@ -790,3 +790,16 @@ def capture_window_rect_png(pid: int, x: float, y: float, w: float, h: float) ->
         _cf.CFRelease(uti)
         _cf.CFRelease(data)
         _cg.CGImageRelease(img)
+
+
+_cg.CGEventSourceSecondsSinceLastEventType.argtypes = [c_int32, ctypes.c_uint32]
+_cg.CGEventSourceSecondsSinceLastEventType.restype = ctypes.c_double
+
+
+def get_user_idle_seconds() -> float:
+    """Return macOS seconds since last keyboard/mouse HID input (0.01ms, zero permissions)."""
+    try:
+        # kCGEventSourceStateCombinedSessionState = 0, kCGAnyInputEventType = 0xFFFFFFFF
+        return max(0.0, float(_cg.CGEventSourceSecondsSinceLastEventType(0, 0xFFFFFFFF)))
+    except Exception:
+        return 0.0

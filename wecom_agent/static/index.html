@@ -242,6 +242,27 @@
       margin-bottom: 2px;
     }
     .session-card:hover { background: var(--bg-surface-hover); }
+    .session-card.pinned {
+      background: rgba(15, 23, 42, 0.048);
+    }
+    [data-theme="dark"] .session-card.pinned {
+      background: rgba(255, 255, 255, 0.055);
+    }
+    .session-card.pinned:hover { background: var(--bg-surface-hover); }
+    .session-card.pinned-last {
+      margin-bottom: 8px;
+    }
+    .session-card.pinned-last::after {
+      content: "";
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      bottom: -5px;
+      height: 1px;
+      background: var(--border-strong);
+      opacity: 0.75;
+      pointer-events: none;
+    }
     .session-card:active { transform: scale(0.988); }
     .session-card.active { background: var(--bg-surface-active); }
     .avatar {
@@ -1839,6 +1860,9 @@
       } catch (_) {}
     }
 
+    let sessionsTotalSynced = 0;
+    let sessionsTotalRows = 0;
+
     async function loadSessions(reset = true) {
       if (isLoadingMoreSessions) return;
       if (!reset && !sessionsHasMore) return;
@@ -1848,38 +1872,42 @@
         sessionsHasMore = true;
       }
       const reqOffset = sessionsNextOffset;
-      // Progressive lazy load: fast 18-item first paint for instant sidebar render, then 40-item pages
-      const pageSize = reset ? 18 : 40;
+      // CQRS Read-Side: read exclusively from local Shadow SQLite in <3ms (zero WeCom UI touch!)
+      const pageSize = 80;
       if (!reset) renderSessions();
       try {
-        const batch = await api(`/api/sessions?limit=${pageSize}&offset=${reqOffset}`);
+        const sh = await api(`/api/shadow/sessions?limit=${pageSize}&offset=${reqOffset}`);
+        let batch = (sh && sh.sessions) || [];
+        sessionsTotalSynced = sh ? (sh.total || batch.length) : 0;
+        sessionsTotalRows = sh ? (sh.total_rows || sessionsTotalSynced) : 0;
+
+        // First-ever cold boot fallback only when Shadow DB is still empty
+        if (reset && !batch.length) {
+          batch = (await api(`/api/sessions?limit=25&offset=0`)) || [];
+        }
+
         if (reset) {
-          sessionsCache = batch || [];
-        } else if (batch && batch.length) {
-          const seen = new Set(sessionsCache.map(s => s.index));
+          sessionsCache = batch;
+        } else if (batch.length) {
+          const seen = new Set(sessionsCache.map(s => s.name));
           for (const item of batch) {
-            if (!seen.has(item.index)) {
+            if (!seen.has(item.name)) {
               sessionsCache.push(item);
-              seen.add(item.index);
+              seen.add(item.name);
             }
           }
         }
-        if (batch && batch.length > 0) {
-          const maxIdx = Math.max(...batch.map(s => s.index));
-          sessionsNextOffset = maxIdx + 1;
-          sessionsHasMore = true;
+        if (batch.length > 0) {
+          sessionsNextOffset = reqOffset + batch.length;
+          sessionsHasMore = sessionsNextOffset < Math.max(sessionsTotalSynced, sessionsTotalRows) || batch.length >= pageSize;
         } else {
-          sessionsHasMore = false;
+          sessionsHasMore = sessionsNextOffset < sessionsTotalRows;
         }
         renderSessions();
-        if (batch && batch.length > 0) {
+        if (batch.length > 0) {
           const startIdx = Math.min(...batch.map(s => s.index));
-          // Sequential background sync of real WeCom avatars (serialized so every group gets its exact avatar)
-          setTimeout(() => queueSessionAvatarSync(startIdx, batch.length), reset ? 120 : 60);
-          // Immediately prefetch page 2 in background after fast first paint so scrolling feels instantaneous
-          if (reset && sessionsHasMore) {
-            setTimeout(() => { if (!isLoadingMoreSessions && sessionsHasMore) loadSessions(false); }, 220);
-          }
+          // Non-blocking background sync of real WeCom avatars for newly shown slice (skips already persisted PNGs)
+          setTimeout(() => queueSessionAvatarSync(startIdx, Math.min(batch.length, 40)), reset ? 160 : 80);
         }
       } catch (e) {
         toast("讀取會話失敗：" + e.message);
@@ -1887,6 +1915,26 @@
         isLoadingMoreSessions = false;
         renderSessions();
       }
+    }
+
+    let shadowSessionsRefreshTimer = null;
+    function scheduleShadowSessionsRefresh() {
+      if (shadowSessionsRefreshTimer) return;
+      shadowSessionsRefreshTimer = setTimeout(async () => {
+        shadowSessionsRefreshTimer = null;
+        try {
+          const count = Math.max(80, sessionsCache.length);
+          const sh = await api(`/api/shadow/sessions?limit=${count}&offset=0`);
+          if (sh && sh.sessions && sh.sessions.length) {
+            sessionsCache = sh.sessions;
+            sessionsTotalSynced = sh.total || sessionsCache.length;
+            sessionsTotalRows = sh.total_rows || sessionsTotalSynced;
+            sessionsNextOffset = sessionsCache.length;
+            sessionsHasMore = sessionsNextOffset < Math.max(sessionsTotalSynced, sessionsTotalRows);
+            renderSessions();
+          }
+        } catch (_) {}
+      }, 90);
     }
 
     function getSessionUnreadKind(s) {
@@ -1909,8 +1957,11 @@
       wrap._filtered = filtered;
       const cardsHtml = filtered.map((s, i) => {
         const uk = getSessionUnreadKind(s);
+        const isPinned = !!s.pinned;
+        const nextPinned = i + 1 < filtered.length ? !!filtered[i + 1].pinned : false;
+        const pinnedCls = isPinned ? (nextPinned ? " pinned" : " pinned pinned-last") : "";
         return `
-        <div class="session-card ${s.name === currentChat ? "active" : ""}" data-idx="${i}">
+        <div class="session-card${pinnedCls}${s.name === currentChat ? " active" : ""}" data-idx="${i}">
           <div class="avatar-wrap">
             <div class="avatar" data-sess-name="${esc(s.name)}" style="background:${hashColor(s.name)}">${renderAvatarInner(s.name, s.avatar_rect)}</div>
             ${uk === "dot" ? `<span class="avatar-red-dot" title="免打擾未讀訊息"></span>` : ""}
@@ -1928,8 +1979,11 @@
         </div>
       `;
       }).join("");
+      const syncHint = sessionsTotalRows > sessionsTotalSynced
+        ? `（背景同步中 ${sessionsTotalSynced}/${sessionsTotalRows}）`
+        : "";
       const footerHtml = filtered.length
-        ? `<div class="session-footer-status">${isLoadingMoreSessions ? "正在載入更多會話..." : (sessionsHasMore ? `<span style="cursor:pointer;text-decoration:underline;" onclick="loadSessions(false)">向下捲動或點擊載入更多會話</span>` : `已載入全部 ${sessionsCache.length} 個會話`)}</div>`
+        ? `<div class="session-footer-status">${isLoadingMoreSessions ? "正在載入更多會話..." : (sessionsHasMore ? `<span style="cursor:pointer;text-decoration:underline;" onclick="loadSessions(false)">向下捲動載入更多會話${syncHint}</span>` : `已載入全部 ${sessionsCache.length} 個會話${syncHint}`)}</div>`
         : `<div style="text-align:center;color:var(--text-muted);font-size:12.5px;padding:24px;">沒有符合的會話</div>`;
       wrap.innerHTML = cardsHtml + footerHtml;
       wrap.scrollTop = prevScroll;
@@ -2073,7 +2127,7 @@
       }, delayMs);
     }
 
-    // --- Smooth Optimistic Chat Switch ---
+    // --- CQRS Read-First Chat Switch (Zero WeCom Touch When Clean in Shadow DB!) ---
     async function switchChat(name, rowIndex = null) {
       if (isSwitching) return;
       isSwitching = true;
@@ -2084,41 +2138,54 @@
       const clickedSess = sessionsCache.find(s => s.name === name);
       if (clickedSess) clickedSess.unread = "";
       renderSessions();
-      updateChatHeader(name, "同步最新訊息中...");
+      updateChatHeader(name, "載入中...");
 
-      // Instant 0ms render from RAM cache, or <3ms SQLite Shadow preview while live switch runs
+      // 1. CQRS Read-Side: query local Shadow SQLite first (<3ms)
       let hadCache = !!(messagesByChat[name] && messagesByChat[name].length);
       let prevTailSig = hadCache ? msgSignature(messagesByChat[name][messagesByChat[name].length - 1]) : "";
-      let liveDone = false;
       if (hadCache) {
         currentMessages = messagesByChat[name];
         renderMessages(currentMessages, true);
-      } else {
-        isProgrammaticScroll = true;
-        document.getElementById("messagesList").innerHTML =
-          '<div class="skeleton" style="width:52%;"></div><div class="skeleton" style="width:40%;align-self:flex-end;"></div><div class="skeleton" style="width:62%;"></div>';
-        requestAnimationFrame(() => { isProgrammaticScroll = false; });
-        // Fire <3ms Shadow DB lookup in parallel so persisted chats paint instantaneously
-        api(`/api/shadow/messages?chat=${encodeURIComponent(name)}&limit=35`).then(sh => {
-          if (liveDone || mySeq !== chatLoadSeq || currentChat !== name) return;
-          if (sh && sh.messages && sh.messages.length) {
-            hadCache = true;
-            currentMessages = sh.messages;
-            prevTailSig = msgSignature(sh.messages[sh.messages.length - 1]);
-            messagesByChat[name] = currentMessages;
-            updateChatHeader(name, `${currentMessages.length} 則訊息 · 同步中...`);
-            renderMessages(currentMessages, true);
-          }
-        }).catch(() => {});
       }
 
       try {
-        // Fast initial fetch (25 latest messages) for snappy render; older history lazy-loads seamlessly on scroll
+        const sh = await api(`/api/shadow/messages?chat=${encodeURIComponent(name)}&limit=35`).catch(() => null);
+        if (mySeq !== chatLoadSeq) return;
+        const shMsgs = (sh && sh.messages) || [];
+        const isCleanInShadow = !!(sh && !sh.dirty && shMsgs.length > 0);
+
+        if (shMsgs.length > 0) {
+          const shTailSig = msgSignature(shMsgs[shMsgs.length - 1]);
+          const sameAsRam = hadCache && shMsgs.length === currentMessages.length && shTailSig === prevTailSig;
+          hadCache = true;
+          prevTailSig = shTailSig;
+          currentMessages = shMsgs;
+          messagesByChat[name] = currentMessages;
+          if (!sameAsRam) {
+            renderMessages(currentMessages, true);
+          }
+        } else if (!hadCache) {
+          isProgrammaticScroll = true;
+          document.getElementById("messagesList").innerHTML =
+            '<div class="skeleton" style="width:52%;"></div><div class="skeleton" style="width:40%;align-self:flex-end;"></div><div class="skeleton" style="width:62%;"></div>';
+          requestAnimationFrame(() => { isProgrammaticScroll = false; });
+        }
+
+        // CQRS Pure Read Fast-Path: chat is already clean & up-to-date in Shadow SQLite -> ZERO WeCom UI touch!
+        if (isCleanInShadow) {
+          updateChatHeader(name, `${currentMessages.length} 則訊息 · 本地快取同步`);
+          pickedMentions.clear();
+          clearComposerQuote();
+          closeMentionPopup();
+          return;
+        }
+
+        // On-Demand Hydration: chat is dirty or not yet hydrated in SQLite -> sync once from WeCom into Shadow DB
+        updateChatHeader(name, hadCache ? `${currentMessages.length} 則訊息 · 同步最新中...` : "首次同步此會話...");
         const res = await api("/api/chat/switch", {
           method: "POST",
           body: JSON.stringify({ target: name, exact: false, row_index: rowIndex, include_messages: true, limit: 25 }),
         });
-        liveDone = true;
         if (mySeq !== chatLoadSeq) return;
         currentChat = res.current_chat || name;
         const freshMsgs = res.messages || [];
@@ -2137,7 +2204,6 @@
         prefetchGroupMembers(currentChat);
         scheduleSyncMessageAssets(25, mySeq, 180);
       } catch (e) {
-        liveDone = true;
         toast("切換失敗：" + e.message);
       } finally {
         isSwitching = false;
@@ -2187,7 +2253,7 @@
       try {
         const res = await api("/api/messages/load_more", {
           method: "POST",
-          body: JSON.stringify({ pages: 1, limit: targetLimit }),
+          body: JSON.stringify({ target: chat, pages: 1, limit: targetLimit }),
         });
         if (mySeq !== chatLoadSeq || currentChat !== chat) return;
         const nextMsgs = res.messages || [];
@@ -2561,7 +2627,7 @@
 
     async function openWeComMedia(idx) {
       try {
-        await api("/api/media/open", { method: "POST", body: JSON.stringify({ msg_index: idx }) });
+        await api("/api/media/open", { method: "POST", body: JSON.stringify({ target: currentChat, msg_index: idx }) });
       } catch (e) {
         toast("無法開啟媒體：" + e.message);
       }
@@ -2569,7 +2635,7 @@
 
     async function copyMsg(idx) {
       try {
-        const res = await api("/api/messages/copy", { method: "POST", body: JSON.stringify({ msg_index: idx }) });
+        const res = await api("/api/messages/copy", { method: "POST", body: JSON.stringify({ target: currentChat, msg_index: idx }) });
         if (navigator.clipboard && res.text) navigator.clipboard.writeText(res.text).catch(() => {});
         toast(`已複製：${(res.text || "").slice(0, 36)}`);
       } catch (e) {
@@ -2580,7 +2646,7 @@
     async function transcribeOne(idx) {
       try {
         toast("正在呼叫企業微信語音轉文字...");
-        const res = await api("/api/messages/transcribe", { method: "POST", body: JSON.stringify({ msg_index: idx }) });
+        const res = await api("/api/messages/transcribe", { method: "POST", body: JSON.stringify({ target: currentChat, msg_index: idx }) });
         const target = currentMessages.find(m => m.index === idx);
         if (target) target._transcript = res.text || "(無文字)";
         renderMessages(currentMessages, false);
@@ -2686,12 +2752,12 @@
       if (e.dataTransfer.files && e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files);
     });
 
-    // --- Sending & Draft ---
+    // --- Sending & Draft (CQRS Command Side: always explicit target) ---
     async function saveDraft() {
       const content = document.getElementById("msgInput").value;
       if (!content.trim()) return;
       try {
-        await api("/api/messages/draft", { method: "POST", body: JSON.stringify({ content }) });
+        await api("/api/messages/draft", { method: "POST", body: JSON.stringify({ target: currentChat, content }) });
         toast("已寫入企業微信輸入框草稿");
       } catch (e) {
         toast("寫入草稿失敗：" + e.message);
@@ -2872,15 +2938,15 @@
       sendBody = sendBody.trim();
 
       try {
-        // 1. Send staged multimedia first
+        // 1. Send staged multimedia first (explicit target for CQRS write safety)
         if (stagedFiles.length) {
           const images = stagedFiles.filter(f => f.kind === "image");
           const others = stagedFiles.filter(f => f.kind !== "image");
           for (const img of images) {
-            await api("/api/messages/send_image", { method: "POST", body: JSON.stringify({ image_path: img.path, dry_run }) });
+            await api("/api/messages/send_image", { method: "POST", body: JSON.stringify({ target: currentChat, image_path: img.path, dry_run }) });
           }
           if (others.length) {
-            await api("/api/messages/send_files", { method: "POST", body: JSON.stringify({ filepaths: others.map(o => o.path), dry_run }) });
+            await api("/api/messages/send_files", { method: "POST", body: JSON.stringify({ target: currentChat, filepaths: others.map(o => o.path), dry_run }) });
           }
           if (!dry_run) {
             localSentMedia[currentChat] = (localSentMedia[currentChat] || []).concat(stagedFiles);
@@ -2894,12 +2960,12 @@
           if (activeQuote) {
             await api("/api/messages/quote", {
               method: "POST",
-              body: JSON.stringify({ msg_index: activeQuote.index, content: rawContent, dry_run }),
+              body: JSON.stringify({ target: currentChat, msg_index: activeQuote.index, content: rawContent, dry_run }),
             });
           } else if (at_members.length) {
-            await api("/api/messages/send_at", { method: "POST", body: JSON.stringify({ content: sendBody, at_members, dry_run }) });
+            await api("/api/messages/send_at", { method: "POST", body: JSON.stringify({ target: currentChat, content: sendBody, at_members, dry_run }) });
           } else {
-            await api("/api/messages/send", { method: "POST", body: JSON.stringify({ content: rawContent, dry_run }) });
+            await api("/api/messages/send", { method: "POST", body: JSON.stringify({ target: currentChat, content: rawContent, dry_run }) });
           }
           if (!dry_run) {
             input.value = "";
@@ -3269,25 +3335,12 @@
       const idx = sessionsCache.findIndex(x => x.name === s.name);
       const prevUnread = idx >= 0 ? (sessionsCache[idx].unread || "") : "";
       const nextUnread = ev.chat === currentChat ? "" : (s.unread ?? "");
-      if (idx >= 0) {
-        const merged = {
-          ...sessionsCache[idx],
-          index: typeof s.index === "number" ? s.index : sessionsCache[idx].index,
-          preview: s.preview ?? sessionsCache[idx].preview,
-          time: s.time ?? sessionsCache[idx].time,
-          unread: nextUnread,
-        };
-        sessionsCache.splice(idx, 1);
-        const targetPos = Math.min(Math.max(0, merged.index), sessionsCache.length);
-        sessionsCache.splice(targetPos, 0, merged);
-      } else {
-        const targetPos = Math.min(Math.max(0, s.index || 0), sessionsCache.length);
-        sessionsCache.splice(targetPos, 0, { ...s, unread: nextUnread });
-      }
-      renderSessions();
       if (ev.chat !== currentChat && nextUnread && nextUnread !== prevUnread) {
         toast(`新訊息 · ${ev.chat}：${(s.preview || "").slice(0, 28)}`);
       }
+      // CQRS Read-Model Sync: re-read exact SQLite order (<2ms) so pinned + unpinned order NEVER drifts!
+      scheduleShadowSessionsRefresh();
+
       // Safety net: if the currently open chat updated in sidebar, ensure the chat pane refreshes even if WeCom painted msg_table slightly later
       if (ev.chat === currentChat && !isSwitching) {
         const seenAt = Date.now();
@@ -3366,6 +3419,11 @@
 
           if (ev.type === "session.updated") {
             applySessionUpdatedEvent(ev);
+          } else if (ev.type === "sessions.synced") {
+            sessionsTotalSynced = ev.total_synced || sessionsTotalSynced;
+            sessionsTotalRows = ev.total_rows || sessionsTotalRows;
+            sessionsHasMore = sessionsNextOffset < Math.max(sessionsTotalSynced, sessionsTotalRows);
+            renderSessions();
           } else if (ev.type === "message.created") {
             appendLiveMessageEvent(ev);
           } else {

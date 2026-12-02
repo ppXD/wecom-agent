@@ -65,6 +65,7 @@ class ShadowStore:
                     preview TEXT NOT NULL DEFAULT '',
                     time_str TEXT NOT NULL DEFAULT '',
                     unread TEXT NOT NULL DEFAULT '',
+                    pinned INTEGER NOT NULL DEFAULT 0,
                     dirty INTEGER NOT NULL DEFAULT 1,
                     preview_sig TEXT NOT NULL DEFAULT '',
                     sort_order INTEGER NOT NULL DEFAULT 0,
@@ -109,6 +110,9 @@ class ShadowStore:
             cols = {r[1] for r in cur.execute("PRAGMA table_info(messages)").fetchall()}
             if "reactions_json" not in cols:
                 cur.execute("ALTER TABLE messages ADD COLUMN reactions_json TEXT")
+            scols = {r[1] for r in cur.execute("PRAGMA table_info(sessions)").fetchall()}
+            if "pinned" not in scols:
+                cur.execute("ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
             self._conn.commit()
 
     def close(self) -> None:
@@ -125,9 +129,11 @@ class ShadowStore:
         sessions: Sequence[ChatSession | Dict[str, Any]],
         is_top_slice: bool = False,
     ) -> List[Dict[str, Any]]:
-        """Upsert sessions and return list of sessions whose preview/time/unread changed."""
+        """Upsert sessions in exact WeCom row order and return list of sessions whose preview/time/unread changed."""
         now = time.time()
         changed: List[Dict[str, Any]] = []
+        top_names: set[str] = set()
+        max_top_idx = -1
         with self._lock:
             cur = self._conn.cursor()
             for rank, item in enumerate(sessions):
@@ -139,21 +145,27 @@ class ShadowStore:
                 preview = str(s.get("preview") or "")
                 time_str = str(s.get("time") or "")
                 unread = str(s.get("unread") or "")
+                pinned_val = 1 if s.get("pinned") else 0
                 sig = f"{preview}|{time_str}|{unread}"
-                sort_order = rank if is_top_slice else row_index
+                # Exact 1-to-1 ordering with WeCom's native session_table row_index
+                sort_order = row_index
+                if is_top_slice:
+                    top_names.add(name)
+                    if row_index > max_top_idx:
+                        max_top_idx = row_index
 
                 existing = cur.execute(
-                    "SELECT preview_sig, dirty, last_synced_at FROM sessions WHERE name = ?",
+                    "SELECT preview_sig, dirty, pinned, unread, last_synced_at FROM sessions WHERE name = ?",
                     (name,),
                 ).fetchone()
 
                 if existing is None:
                     cur.execute(
                         """
-                        INSERT INTO sessions (name, row_index, preview, time_str, unread, dirty, preview_sig, sort_order, last_synced_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, 1, ?, ?, 0, ?)
+                        INSERT INTO sessions (name, row_index, preview, time_str, unread, pinned, dirty, preview_sig, sort_order, last_synced_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, 0, ?)
                         """,
-                        (name, row_index, preview, time_str, unread, sig, sort_order, now),
+                        (name, row_index, preview, time_str, unread, pinned_val, sig, sort_order, now),
                     )
                     changed.append(
                         {
@@ -162,6 +174,7 @@ class ShadowStore:
                             "preview": preview,
                             "time": time_str,
                             "unread": unread,
+                            "pinned": bool(pinned_val),
                             "is_new": True,
                         }
                     )
@@ -169,14 +182,18 @@ class ShadowStore:
                     prev_sig = existing["preview_sig"]
                     did_change = prev_sig != sig
                     new_dirty = 1 if did_change else int(existing["dirty"])
+                    # Preserve sticky muted red-dot if still dirty and unread hasn't been explicitly cleared
+                    effective_unread = unread or (existing["unread"] if (existing["unread"] == "•" and not did_change) else "")
+                    # Only overwrite pinned when syncing the top slice (which detects the pinned boundary)
+                    effective_pinned = pinned_val if is_top_slice else (0 if row_index > 40 else int(existing["pinned"]))
                     cur.execute(
                         """
                         UPDATE sessions
-                        SET row_index = ?, preview = ?, time_str = ?, unread = ?,
+                        SET row_index = ?, preview = ?, time_str = ?, unread = ?, pinned = ?,
                             dirty = ?, preview_sig = ?, sort_order = ?, updated_at = ?
                         WHERE name = ?
                         """,
-                        (row_index, preview, time_str, unread, new_dirty, sig, sort_order, now, name),
+                        (row_index, preview, time_str, effective_unread, effective_pinned, new_dirty, sig, sort_order, now, name),
                     )
                     if did_change:
                         changed.append(
@@ -185,10 +202,25 @@ class ShadowStore:
                                 "index": row_index,
                                 "preview": preview,
                                 "time": time_str,
-                                "unread": unread,
+                                "unread": effective_unread,
+                                "pinned": bool(effective_pinned),
                                 "is_new": False,
                             }
                         )
+
+            # Demote displaced rows that used to occupy 0..max_top_idx so top ordering stays 100% exact
+            if is_top_slice and top_names and max_top_idx >= 0:
+                stale_top = cur.execute(
+                    "SELECT name, sort_order FROM sessions WHERE sort_order <= ?",
+                    (max_top_idx,),
+                ).fetchall()
+                for st in stale_top:
+                    if st["name"] not in top_names:
+                        cur.execute(
+                            "UPDATE sessions SET sort_order = ?, pinned = 0 WHERE name = ?",
+                            (max_top_idx + 1000 + int(st["sort_order"]), st["name"]),
+                        )
+
             self._conn.commit()
         return changed
 
@@ -196,7 +228,7 @@ class ShadowStore:
         with self._lock:
             rows = self._conn.execute(
                 """
-                SELECT name, row_index, preview, time_str, unread, dirty, last_synced_at
+                SELECT name, row_index, preview, time_str, unread, pinned, dirty, last_synced_at
                 FROM sessions
                 ORDER BY sort_order ASC, row_index ASC
                 LIMIT ? OFFSET ?
@@ -210,11 +242,65 @@ class ShadowStore:
                     "preview": r["preview"],
                     "time": r["time_str"],
                     "unread": r["unread"],
+                    "pinned": bool(r["pinned"]),
                     "avatar_rect": None,
                     "dirty": bool(r["dirty"]),
                 }
                 for r in rows
             ]
+
+    def get_dirty_unread_sessions(self, limit: int = 5, exclude_chat: str = "") -> List[Dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT name, row_index, preview, time_str, unread, pinned
+                FROM sessions
+                WHERE dirty = 1 AND unread != '' AND name != ?
+                ORDER BY sort_order ASC, row_index ASC
+                LIMIT ?
+                """,
+                (exclude_chat or "", max(1, limit)),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def clear_session_unread(self, chat: str) -> None:
+        if not chat:
+            return
+        with self._lock:
+            self._conn.execute(
+                "UPDATE sessions SET unread = '', updated_at = ? WHERE name = ?",
+                (time.time(), chat),
+            )
+            self._conn.commit()
+
+    def mark_muted_unread(self, chat: str) -> None:
+        if not chat:
+            return
+        with self._lock:
+            self._conn.execute(
+                "UPDATE sessions SET unread = '•', updated_at = ? WHERE name = ? AND unread = ''",
+                (time.time(), chat),
+            )
+            self._conn.commit()
+
+    def mark_pinned(self, chat: str, pinned: bool) -> None:
+        if not chat:
+            return
+        with self._lock:
+            self._conn.execute(
+                "UPDATE sessions SET pinned = ?, updated_at = ? WHERE name = ?",
+                (1 if pinned else 0, time.time(), chat),
+            )
+            self._conn.commit()
+
+    def prune_stale_sessions(self, min_updated_at: float) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM sessions WHERE updated_at > 0 AND updated_at < ?",
+                (min_updated_at,),
+            )
+            self._conn.commit()
+            return int(cur.rowcount)
 
     def mark_dirty(self, chat: str) -> None:
         if not chat:
@@ -520,13 +606,17 @@ class ShadowStore:
     def stats(self) -> Dict[str, Any]:
         with self._lock:
             s_cnt = self._conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+            p_cnt = self._conn.execute("SELECT COUNT(*) FROM sessions WHERE pinned = 1").fetchone()[0]
             d_cnt = self._conn.execute("SELECT COUNT(*) FROM sessions WHERE dirty = 1").fetchone()[0]
+            h_cnt = self._conn.execute("SELECT COUNT(DISTINCT chat) FROM messages").fetchone()[0]
             m_cnt = self._conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
             a_cnt = self._conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
         return {
             "db_path": str(self.db_path),
             "sessions": int(s_cnt),
+            "pinned_sessions": int(p_cnt),
             "dirty_sessions": int(d_cnt),
+            "hydrated_chats": int(h_cnt),
             "messages": int(m_cnt),
             "assets": int(a_cnt),
         }
@@ -577,7 +667,7 @@ def probe_wecom_activity_mtime_ns() -> int:
 
 
 class RealtimeShadowSyncer:
-    """Event-driven + delta background syncer that keeps ShadowStore live with ~150-350ms latency."""
+    """CQRS Read-Model Syncer: fast mtime wakeup + full lazy session sweep + idle dirty-chat hydration."""
 
     def __init__(
         self,
@@ -585,9 +675,13 @@ class RealtimeShadowSyncer:
         store: ShadowStore,
         on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
         mtime_probe: Callable[[], int] = probe_wecom_activity_mtime_ns,
-        top_sessions: int = 15,
+        top_sessions: int = 25,
         wakeup_poll_s: float = 0.18,
         heartbeat_s: float = 2.0,
+        sweep_chunk_size: int = 60,
+        enable_full_sweep: bool = True,
+        enable_idle_hydration: bool = True,
+        idle_hydrate_after_s: float = 45.0,
     ) -> None:
         self.adapter = adapter
         self.store = store
@@ -596,16 +690,33 @@ class RealtimeShadowSyncer:
         self.top_sessions = top_sessions
         self.wakeup_poll_s = wakeup_poll_s
         self.heartbeat_s = heartbeat_s
+        self.sweep_chunk_size = sweep_chunk_size
+        self.enable_full_sweep = enable_full_sweep
+        self.enable_idle_hydration = enable_idle_hydration
+        self.idle_hydrate_after_s = idle_hydrate_after_s
 
         self._stop = threading.Event()
         self._manual_wake = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._last_mtime_ns: int = 0
         self._last_sync_at: float = 0.0
+        self._last_fg_at: float = time.time()
         self._sync_count: int = 0
         self._wakeup_count: int = 0
         self._last_sync_ms: float = 0.0
         self._last_error: str = ""
+        # Full lazy session sweep state
+        self._sweep_offset: int = top_sessions
+        self._sweep_started_at: float = 0.0
+        self._sweep_total_rows: int = 0
+        self._sweep_passes: int = 0
+        # Idle dirty hydration stats
+        self._idle_hydrated_count: int = 0
+        self._last_idle_hydrate_at: float = 0.0
+
+    def note_foreground_activity(self) -> None:
+        """Reset idle hydration timer whenever user/Agent performs an active foreground action."""
+        self._last_fg_at = time.time()
 
     @property
     def running(self) -> bool:
@@ -660,6 +771,7 @@ class RealtimeShadowSyncer:
                     if ch["name"] != active_chat and not ch.get("unread"):
                         ch = dict(ch)
                         ch["unread"] = "•"
+                        self.store.mark_muted_unread(ch["name"])
                     try:
                         self.on_event(
                             {
@@ -711,6 +823,114 @@ class RealtimeShadowSyncer:
             "elapsed_ms": self._last_sync_ms,
         }
 
+    def sweep_next_session_slice(self) -> int:
+        """Lazily sweep the next chunk of deeper sessions (beyond top_sessions) into ShadowStore in exact WeCom order."""
+        if not self.enable_full_sweep or getattr(self.adapter, "_fg_waiting", 0) > 0:
+            return 0
+        try:
+            if self._sweep_offset <= self.top_sessions:
+                self._sweep_started_at = time.time() - 5.0
+                if hasattr(self.adapter, "get_session_total_count"):
+                    self._sweep_total_rows = int(self.adapter.get_session_total_count() or 0)
+            try:
+                batch = self.adapter.list_sessions(limit=self.sweep_chunk_size, offset=self._sweep_offset, _bg=True)
+            except TypeError:
+                batch = self.adapter.list_sessions(limit=self.sweep_chunk_size, offset=self._sweep_offset)
+            if not batch:
+                # Reached the end of WeCom's session_table — wrap around cleanly
+                if self._sweep_passes >= 0 and self._sweep_started_at > 0 and self._sweep_offset > self.top_sessions:
+                    self.store.prune_stale_sessions(self._sweep_started_at)
+                self._sweep_offset = self.top_sessions
+                self._sweep_passes += 1
+                return 0
+            self.store.upsert_sessions(batch, is_top_slice=False)
+            max_idx = max(int(s.index) for s in batch)
+            self._sweep_offset = max_idx + 1
+            if self.on_event:
+                try:
+                    self.on_event(
+                        {
+                            "type": "sessions.synced",
+                            "total_synced": self.store.stats()["sessions"],
+                            "total_rows": self._sweep_total_rows,
+                            "sweep_offset": self._sweep_offset,
+                            "timestamp": time.time(),
+                        }
+                    )
+                except Exception:
+                    pass
+            return len(batch)
+        except Exception:
+            return 0
+
+    def idle_hydrate_one(self) -> Optional[str]:
+        """When the user is idle, silently hydrate 1 dirty unread background chat into ShadowStore and restore active chat."""
+        if not self.enable_idle_hydration or getattr(self.adapter, "_fg_waiting", 0) > 0:
+            return None
+        now = time.time()
+        if (now - self._last_idle_hydrate_at) < 4.0:
+            return None
+        fg_idle = now - self._last_fg_at
+        os_idle = fg_idle
+        if hasattr(self.adapter, "get_user_idle_seconds"):
+            try:
+                os_idle = float(self.adapter.get_user_idle_seconds())
+            except Exception:
+                os_idle = fg_idle
+        effective_idle = min(fg_idle, os_idle)
+        if effective_idle < self.idle_hydrate_after_s:
+            return None
+
+        orig_chat = ""
+        try:
+            orig_chat = (self.adapter.get_current_chat() or "").strip()
+            candidates = self.store.get_dirty_unread_sessions(limit=3, exclude_chat=orig_chat)
+            if not candidates:
+                return None
+            target = candidates[0]
+            t_name = str(target["name"])
+            t_idx = int(target["row_index"])
+            if getattr(self.adapter, "_fg_waiting", 0) > 0:
+                return None
+            switched = self.adapter.switch_chat(t_name, exact=True, row_index=t_idx)
+            if not switched:
+                return None
+            try:
+                live_msgs = self.adapter.get_messages(limit=25, _bg=True)
+            except TypeError:
+                live_msgs = self.adapter.get_messages(limit=25)
+            after = (self.adapter.get_current_chat() or "").strip()
+            if after == t_name and live_msgs:
+                new_msgs = self.store.replace_chat_messages(t_name, live_msgs, mark_clean=True)
+                self._idle_hydrated_count += 1
+                self._last_idle_hydrate_at = time.time()
+                if new_msgs and self.on_event:
+                    for nm in new_msgs:
+                        try:
+                            self.on_event(
+                                {
+                                    "type": "message.created",
+                                    "chat": t_name,
+                                    "message": nm,
+                                    "hydrated_idle": True,
+                                    "timestamp": time.time(),
+                                }
+                            )
+                        except Exception:
+                            pass
+                return t_name
+            return None
+        except Exception:
+            return None
+        finally:
+            if orig_chat:
+                try:
+                    cur_now = (self.adapter.get_current_chat() or "").strip()
+                    if cur_now != orig_chat:
+                        self.adapter.switch_chat(orig_chat, exact=True)
+                except Exception:
+                    pass
+
     def _loop(self) -> None:
         # Initial warm sync right on startup
         self.sync_once(force_active=True)
@@ -735,6 +955,12 @@ class RealtimeShadowSyncer:
                 self.sync_once(force_active=True)
             elif (now - self._last_sync_at) >= self.heartbeat_s:
                 self.sync_once(force_active=False)
+                # Lazily sweep the next slice of deeper sessions so all 600+ rows stay synced in exact order
+                if not self._stop.is_set() and getattr(self.adapter, "_fg_waiting", 0) == 0:
+                    self.sweep_next_session_slice()
+                # During true user idle, hydrate 1 dirty unread background chat and restore original chat
+                if not self._stop.is_set() and getattr(self.adapter, "_fg_waiting", 0) == 0:
+                    self.idle_hydrate_one()
 
     def status(self) -> Dict[str, Any]:
         return {
@@ -744,5 +970,10 @@ class RealtimeShadowSyncer:
             "last_sync_ms": self._last_sync_ms,
             "last_sync_age_ms": round((time.time() - self._last_sync_at) * 1000.0, 1) if self._last_sync_at else None,
             "last_error": self._last_error,
+            "sweep_offset": self._sweep_offset,
+            "sweep_total_rows": self._sweep_total_rows,
+            "sweep_passes": self._sweep_passes,
+            "idle_hydrated_count": self._idle_hydrated_count,
+            "idle_hydrate_after_s": self.idle_hydrate_after_s,
             "store": self.store.stats(),
         }

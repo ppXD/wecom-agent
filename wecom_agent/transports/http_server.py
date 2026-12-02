@@ -254,7 +254,20 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                 limit = int(qs.get("limit", ["60"])[0])
                 offset = int(qs.get("offset", ["0"])[0])
                 sessions = bus.shadow.list_sessions(limit=limit, offset=offset) if bus.shadow else []
-                self._send_json({"ok": True, "data": {"sessions": sessions, "count": len(sessions), "source": "shadow"}})
+                total = bus.shadow.stats()["sessions"] if bus.shadow else 0
+                total_rows = int(getattr(bus.syncer, "_sweep_total_rows", 0) or 0) if bus.syncer else total
+                self._send_json(
+                    {
+                        "ok": True,
+                        "data": {
+                            "sessions": sessions,
+                            "count": len(sessions),
+                            "total": total,
+                            "total_rows": max(total, total_rows),
+                            "source": "shadow",
+                        },
+                    }
+                )
                 return
 
             if path in ("/api/shadow/messages", "/v1/shadow/messages"):
@@ -534,6 +547,8 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                         return
                 try:
                     with bus._exec_lock:
+                        if chat_key and bus.adapter.get_current_chat() != chat_key:
+                            bus.adapter.switch_chat(chat_key)
                         info = bus.adapter.extract_message_media(int(msg_index), str(UPLOAD_DIR))
                     res_data = dict(info)
                     if info.get("stored_name"):

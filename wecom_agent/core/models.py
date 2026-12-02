@@ -19,6 +19,7 @@ class ChatSession:
     time: str = ""
     unread: str = ""
     avatar_rect: Optional[Dict[str, int]] = None
+    pinned: bool = False
 
 
 @dataclass

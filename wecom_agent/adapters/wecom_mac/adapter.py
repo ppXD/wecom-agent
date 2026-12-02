@@ -408,6 +408,8 @@ class WeComMacAdapter(BaseIMAdapter):
             ("listener.remove", "mutate_local"),
             ("listener.start", "mutate_local"),
             ("listener.stop", "mutate_local"),
+            ("shadow.search", "read"),
+            ("shadow.status", "read"),
         ]
         entries = [CapabilityEntry(a, "available", r) for a, r in available]
         entries.append(
@@ -568,9 +570,45 @@ class WeComMacAdapter(BaseIMAdapter):
                         )
                     )
                 if len(results) >= min(limit, max(1, len(rows) - offset - 2)) or attempt == 1:
+                    if offset == 0 and len(results) >= 2:
+                        self._mark_pinned_prefix(results)
                     return results
                 time.sleep(0.12)
+            if offset == 0 and len(results) >= 2:
+                self._mark_pinned_prefix(results)
             return results
+
+    @staticmethod
+    def _mark_pinned_prefix(sessions: List[ChatSession]) -> None:
+        """Detect WeCom's pinned-chats prefix via the timestamp monotonicity break (pinned desc | unpinned desc)."""
+        from ...core.timeparse import parse_wecom_timestamp
+        from datetime import datetime, timedelta
+
+        now = datetime.now()
+        parsed = [parse_wecom_timestamp(s.time, now=now) for s in sessions]
+        split_idx = -1
+        for i in range(1, len(parsed)):
+            cur_dt = parsed[i]
+            prev_dt = parsed[i - 1]
+            if cur_dt is not None and prev_dt is not None:
+                if cur_dt > prev_dt + timedelta(minutes=2):
+                    split_idx = i
+                    break
+        if split_idx > 0:
+            for i in range(split_idx):
+                sessions[i].pinned = True
+
+    def get_session_total_count(self) -> int:
+        """Fast count of total rows in WeCom's session_table without scrolling."""
+        with self._ui_lock:
+            panes = self._locate_panes()
+            table = panes.get("session_table")
+            if not table:
+                return 0
+            return len(ax.get_rows(table))
+
+    def get_user_idle_seconds(self) -> float:
+        return ax.get_user_idle_seconds()
 
     def list_unread_sessions(self, limit: int = 50, include_muted: bool = True) -> List[ChatSession]:
         with self._ui_lock:
