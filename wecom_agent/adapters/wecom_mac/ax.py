@@ -527,17 +527,40 @@ ObjC.import("Foundation");
 var pb = $.NSPasteboard.generalPasteboard;
 var out = {{kind: "none", files: [], image_saved: false, text: ""}};
 try {{
-  var urls = pb.readObjectsForClasses_options_($([$.NSURL]), $.NSDictionary.dictionary);
-  if (urls && urls.count > 0) {{
-    for (var i = 0; i < urls.count; i++) {{
-      var u = urls.objectAtIndex(i);
-      if (u.isFileURL) {{
-        var p = ObjC.unwrap(u.path);
-        if (p) out.files.push(p);
-      }}
+  var fnames = pb.propertyListForType("NSFilenamesPboardType");
+  if (fnames && fnames.count > 0) {{
+    for (var i = 0; i < fnames.count; i++) {{
+      var fp = ObjC.unwrap(fnames.objectAtIndex(i));
+      if (fp) out.files.push(fp);
     }}
   }}
 }} catch (e) {{}}
+if (out.files.length === 0) {{
+  try {{
+    var furl = pb.stringForType("public.file-url");
+    if (furl) {{
+      var uObj = $.NSURL.URLWithString(furl);
+      if (uObj && uObj.isFileURL) {{
+        var fp2 = ObjC.unwrap(uObj.path);
+        if (fp2) out.files.push(fp2);
+      }}
+    }}
+  }} catch (e) {{}}
+}}
+if (out.files.length === 0) {{
+  try {{
+    var urls = pb.readObjectsForClasses_options_($([$.NSURL]), $.NSDictionary.dictionary);
+    if (urls && urls.count > 0) {{
+      for (var i = 0; i < urls.count; i++) {{
+        var u = urls.objectAtIndex(i);
+        if (u.isFileURL) {{
+          var p = ObjC.unwrap(u.path);
+          if (p) out.files.push(p);
+        }}
+      }}
+    }}
+  }} catch (e) {{}}
+}}
 if (out.files.length === 0) {{
   try {{
     var pngData = pb.dataForType("public.png");

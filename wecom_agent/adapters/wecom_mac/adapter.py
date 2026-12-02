@@ -1960,7 +1960,7 @@ class WeComMacAdapter(BaseIMAdapter):
                     ax.clear_clipboard()
                     chosen = ax.click_context_menu_at(self._app, pt[0], pt[1], ["复制", "複製", "Copy"], pid=self.pid)
                     if chosen:
-                        time.sleep(0.28)
+                        time.sleep(0.45)
                         extracted = ax.read_clipboard_media(out_dir)
 
                 if extracted.get("kind") in ("video", "image", "audio", "file"):
