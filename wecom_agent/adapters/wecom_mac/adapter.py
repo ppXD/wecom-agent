@@ -216,26 +216,33 @@ class WeComMacAdapter(BaseIMAdapter):
         if not table:
             return None
         rows = ax.get_rows(table)
-        if row_index is not None and 0 <= row_index < len(rows):
-            row = rows[row_index]
-            cells = ax.get_children(row)
-            if cells:
-                for ch in ax.get_children(cells[0]):
-                    if ax.get_str(ch, "AXRole") == "AXStaticText":
-                        name = (ax.get_str(ch, "AXValue") or "").strip()
-                        if name and (name == target or (not exact and target in name)):
-                            return row
-                        break
-        for row in rows[:250]:
-            cells = ax.get_children(row)
+        total = len(rows)
+
+        def _row_matches(r: int) -> bool:
+            cells = ax.get_children(r)
             if not cells:
-                continue
+                return False
             for ch in ax.get_children(cells[0]):
                 if ax.get_str(ch, "AXRole") == "AXStaticText":
                     name = (ax.get_str(ch, "AXValue") or "").strip()
-                    if name and ((exact and name == target) or (not exact and (name == target or target in name))):
-                        return row
-                    break
+                    return bool(name) and ((exact and name == target) or (not exact and (name == target or target in name)))
+            return False
+
+        # 1. Exact index hit + tight ±4 neighborhood (handles 1-4 row shift in <15ms!)
+        checked: set[int] = set()
+        if row_index is not None and 0 <= row_index < total:
+            for d in (0, -1, 1, -2, 2, -3, 3, -4, 4):
+                idx = row_index + d
+                if 0 <= idx < total and idx not in checked:
+                    checked.add(idx)
+                    if _row_matches(rows[idx]):
+                        return rows[idx]
+        # 2. Fallback linear scan
+        for idx in range(min(total, 250)):
+            if idx in checked:
+                continue
+            if _row_matches(rows[idx]):
+                return rows[idx]
         return None
 
     def _get_msg_row(self, msg_index: int) -> int:
@@ -524,6 +531,14 @@ class WeComMacAdapter(BaseIMAdapter):
     def has_foreground_waiters(self) -> bool:
         return self._fg_waiting > 0
 
+    def begin_foreground_wait(self) -> None:
+        with self._fg_counter_lock:
+            self._fg_waiting += 1
+
+    def end_foreground_wait(self) -> None:
+        with self._fg_counter_lock:
+            self._fg_waiting = max(0, self._fg_waiting - 1)
+
     def list_sessions_background(self, limit: int = 30, offset: int = 0) -> List[ChatSession]:
         return self.list_sessions(limit=limit, offset=offset, _bg=True)
 
@@ -542,6 +557,8 @@ class WeComMacAdapter(BaseIMAdapter):
                 rows = ax.get_rows(table)
                 results: List[ChatSession] = []
                 for idx, row in enumerate(rows[offset:], start=offset):
+                    if _bg and self._fg_waiting > 0:
+                        return []
                     if len(results) >= limit:
                         break
                     cells = ax.get_children(row)
@@ -703,38 +720,61 @@ class WeComMacAdapter(BaseIMAdapter):
     ) -> bool:
         with self._fg_lock():
             panes = self._locate_panes()
+            title_field = panes.get("chat_title_field")
+            # Ultra-fast no-op if already on the exact requested chat
+            if title_field:
+                cur_fast = (ax.get_str(title_field, "AXValue") or "").strip()
+                if cur_fast and ((exact and cur_fast == target) or (not exact and cur_fast == target)):
+                    return True
             target_row = self._find_session_row(target, exact=exact, row_index=row_index)
             if target_row is not None:
                 err = ax.set_bool(target_row, "AXSelected", True)
                 if err == 0:
-                    self._invalidate_panes_cache()
                     matched = False
-                    for _ in range(12):
-                        time.sleep(0.04)
-                        self._invalidate_panes_cache()
-                        cur = (self.get_current_chat() or "").strip()
+                    sess_table = panes.get("session_table")
+                    # Poll lightweight title_field + AXSelectedRows directly (~1-2ms) without re-walking the window tree!
+                    for _ in range(10):
+                        time.sleep(0.025)
+                        cur = (ax.get_str(title_field, "AXValue") or "").strip() if title_field else ""
+                        if not cur and sess_table:
+                            sel = ax.get_array(sess_table, "AXSelectedRows")
+                            if sel:
+                                scells = ax.get_children(sel[0])
+                                if scells:
+                                    for sch in ax.get_children(scells[0]):
+                                        if ax.get_str(sch, "AXRole") == "AXStaticText":
+                                            cur = (ax.get_str(sch, "AXValue") or "").strip()
+                                            if cur:
+                                                break
                         if cur and ((exact and cur == target) or (not exact and (cur == target or target in cur))):
                             matched = True
                             break
                     if exact and not matched:
-                        return False
-                    # Anchor switched chat at bottom (latest messages) and allow brief layout settle
-                    panes_after = self._locate_panes(force_refresh=True)
-                    sb_after = panes_after.get("msg_scrollbar")
+                        self._invalidate_panes_cache()
+                        cur = (self.get_current_chat() or "").strip()
+                        if cur != target:
+                            return False
+                    # Anchor switched chat at bottom (latest messages) using existing msg_scrollbar ref when valid
+                    sb_after = panes.get("msg_scrollbar")
+                    if not sb_after:
+                        panes_after = self._locate_panes(force_refresh=True)
+                        sb_after = panes_after.get("msg_scrollbar")
                     if sb_after:
-                        ax.set_float(sb_after, "AXValue", 1.0)
-                        time.sleep(0.08)
+                        cur_sb = ax.get_float(sb_after, "AXValue")
+                        if cur_sb is None or cur_sb < 0.99:
+                            ax.set_float(sb_after, "AXValue", 1.0)
+                            time.sleep(0.03)
                     return True
 
             sf = panes.get("search_field")
             if not sf:
                 return False
             ax.set_bool(sf, "AXFocused", True)
-            time.sleep(0.08)
+            time.sleep(0.06)
             ax.set_str(sf, "AXValue", target)
-            time.sleep(0.5)
+            time.sleep(0.45)
             ax.send_key_to_pid(self.pid, ax.KEYCODE_RETURN)
-            time.sleep(0.35)
+            time.sleep(0.28)
             self._invalidate_panes_cache()
             cur_after = (self.get_current_chat() or "").strip()
             return (cur_after == target) if exact else (bool(cur_after) and target in cur_after)
@@ -839,6 +879,8 @@ class WeComMacAdapter(BaseIMAdapter):
             # Pass 1: collect raw AX signals and message classification for every row
             parsed_rows: List[Dict[str, Any]] = []
             for offset, row in enumerate(sliced):
+                if _bg and self._fg_waiting > 0:
+                    return []
                 orig_idx = start_idx + offset
                 cells = ax.get_children(row)
                 if not cells:

@@ -1739,6 +1739,8 @@
     let sessionFilterMode = "all";
     let isListening = false;
     let isSwitching = false;
+    let switchAbortController = null;
+    let switchHydrateTimer = null;
     let screenCaptureEnabled = false;
     let stagedFiles = []; // [{name, path, url, mime, kind, size}]
     let localSentMedia = {}; // chat -> [{...local media preview}]
@@ -2286,9 +2288,18 @@
 
     // --- CQRS Read-First Chat Switch (Zero WeCom Touch When Clean in Shadow DB!) ---
     async function switchChat(name, rowIndex = null) {
-      if (isSwitching) return;
-      isSwitching = true;
+      // Never block user from switching to another session while a previous session is still loading!
+      if (switchHydrateTimer) {
+        clearTimeout(switchHydrateTimer);
+        switchHydrateTimer = null;
+      }
+      if (switchAbortController) {
+        try { switchAbortController.abort(); } catch (_) {}
+      }
+      const ctrl = new AbortController();
+      switchAbortController = ctrl;
       const mySeq = ++chatLoadSeq;
+      isSwitching = true;
       currentChat = name;
       hasMoreHistory = true;
       isLoadingHistory = false;
@@ -2297,7 +2308,7 @@
       renderSessions();
       updateChatHeader(name, "載入中...");
 
-      // 1. CQRS Read-Side: query local Shadow SQLite first (<3ms)
+      // 1. CQRS Read-Side: instant RAM cache + local Shadow SQLite (<3ms)
       let hadCache = !!(messagesByChat[name] && messagesByChat[name].length);
       let prevTailSig = hadCache ? msgSignature(messagesByChat[name][messagesByChat[name].length - 1]) : "";
       if (hadCache) {
@@ -2306,7 +2317,7 @@
       }
 
       try {
-        const sh = await api(`/api/shadow/messages?chat=${encodeURIComponent(name)}&limit=35`).catch(() => null);
+        const sh = await api(`/api/shadow/messages?chat=${encodeURIComponent(name)}&limit=35`, { signal: ctrl.signal }).catch(() => null);
         if (mySeq !== chatLoadSeq) return;
         const shMsgs = (sh && sh.messages) || [];
         const isCleanInShadow = !!(sh && !sh.dirty && shMsgs.length > 0);
@@ -2337,10 +2348,20 @@
           return;
         }
 
-        // On-Demand Hydration: chat is dirty or not yet hydrated in SQLite -> sync once from WeCom into Shadow DB
-        updateChatHeader(name, hadCache ? `${currentMessages.length} 則訊息 · 同步最新中...` : "首次同步此會話...");
+        // Brief 55ms coalescing window: if user clicks rapidly through multiple sessions, skip intermediate WeCom switches!
+        updateChatHeader(name, hadCache ? `${currentMessages.length} 則訊息 · 同步最新中...` : "同步此會話中...");
+        await new Promise((resolve) => {
+          switchHydrateTimer = setTimeout(() => {
+            switchHydrateTimer = null;
+            resolve();
+          }, 55);
+        });
+        if (mySeq !== chatLoadSeq || ctrl.signal.aborted) return;
+
+        // On-Demand Hydration: sync once from WeCom into Shadow DB (abortable if user clicks another session!)
         const res = await api("/api/chat/switch", {
           method: "POST",
+          signal: ctrl.signal,
           body: JSON.stringify({ target: name, exact: false, row_index: rowIndex, include_messages: true, limit: 25 }),
         });
         if (mySeq !== chatLoadSeq) return;
@@ -2358,12 +2379,21 @@
         pickedMentions.clear();
         clearComposerQuote();
         closeMentionPopup();
-        prefetchGroupMembers(currentChat);
-        scheduleSyncMessageAssets(25, mySeq, 180);
+        // Defer non-critical group member prefetch so rapid session switching never contends on AX
+        const chatForPrefetch = currentChat;
+        setTimeout(() => {
+          if (mySeq === chatLoadSeq && currentChat === chatForPrefetch) {
+            prefetchGroupMembers(chatForPrefetch);
+          }
+        }, 1200);
+        scheduleSyncMessageAssets(25, mySeq, 280);
       } catch (e) {
+        if ((e && e.name === "AbortError") || mySeq !== chatLoadSeq) return;
         toast("切換失敗：" + e.message);
       } finally {
-        isSwitching = false;
+        if (mySeq === chatLoadSeq) {
+          isSwitching = false;
+        }
       }
     }
 

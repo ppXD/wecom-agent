@@ -785,8 +785,8 @@ class RealtimeShadowSyncer:
         mtime_probe: Optional[Callable[[], int]] = None,
         top_sessions: int = 25,
         wakeup_poll_s: float = 0.18,
-        heartbeat_s: float = 2.0,
-        sweep_chunk_size: int = 60,
+        heartbeat_s: float = 3.0,
+        sweep_chunk_size: int = 20,
         enable_full_sweep: bool = True,
         enable_idle_hydration: bool = False,
         idle_hydrate_after_s: float = 45.0,
@@ -825,6 +825,7 @@ class RealtimeShadowSyncer:
         self._sweep_started_at: float = 0.0
         self._sweep_total_rows: int = 0
         self._sweep_passes: int = 0
+        self._last_sweep_pass_done_at: float = 0.0
         # Idle dirty hydration stats
         self._idle_hydrated_count: int = 0
         self._last_idle_hydrate_at: float = 0.0
@@ -983,6 +984,7 @@ class RealtimeShadowSyncer:
                     self.store.prune_stale_sessions(self._sweep_started_at)
                 self._sweep_offset = self.top_sessions
                 self._sweep_passes += 1
+                self._last_sweep_pass_done_at = time.time()
                 return 0
             self.store.upsert_sessions(batch, is_top_slice=False)
             max_idx = max(int(s.index) for s in batch)
@@ -1103,11 +1105,18 @@ class RealtimeShadowSyncer:
                 self.sync_once(force_active=True)
             elif (now - self._last_sync_at) >= self.heartbeat_s:
                 self.sync_once(force_active=False)
-                # Lazily sweep the next slice of deeper sessions so all 600+ rows stay synced in exact order
-                if not self._stop.is_set() and getattr(self.adapter, "_fg_waiting", 0) == 0:
+                # Lazily sweep deeper sessions ONLY when user is not actively switching/clicking (5s quiet),
+                # and once initial full pass finishes, throttle re-sweeps to once every 5 minutes (300s).
+                sweep_cooldown_ok = (self._sweep_passes == 0) or ((now - self._last_sweep_pass_done_at) >= 300.0)
+                if (
+                    not self._stop.is_set()
+                    and not self._has_fg_waiters()
+                    and sweep_cooldown_ok
+                    and (now - self._last_fg_at) >= 4.0
+                ):
                     self.sweep_next_session_slice()
-                # During true user idle, hydrate 1 dirty unread background chat and restore original chat
-                if not self._stop.is_set() and getattr(self.adapter, "_fg_waiting", 0) == 0:
+                # Opt-in idle dirty-chat hydration (default disabled)
+                if not self._stop.is_set() and not self._has_fg_waiters():
                     self.idle_hydrate_one()
 
     def status(self) -> Dict[str, Any]:

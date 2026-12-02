@@ -186,22 +186,47 @@ class CommandBus:
             if self.syncer is not None and action_id not in ("shadow.status", "shadow.search"):
                 self.syncer.note_foreground_activity()
 
+            # Fast lock-free CQRS read path for pure Shadow SQLite queries (never blocks behind AX!)
+            is_pure_shadow_read = (
+                self.shadow is not None
+                and (
+                    action_id == "shadow.status"
+                    or (action_id == "shadow.search" and not raw_params.get("hydrate_if_empty", False))
+                    or (action_id == "session.list" and str(raw_params.get("freshness", "auto")).lower() == "cache")
+                    or (
+                        action_id == "message.list"
+                        and str(raw_params.get("freshness", "auto")).lower() == "cache"
+                        and bool(raw_params.get("target"))
+                    )
+                )
+            )
+
             # Long-waiting `message.wait_reply` runs OUTSIDE `_exec_lock` so it NEVER starves
             # concurrent HTTP / MCP / Web requests while waiting for a reply.
-            if action_id == "message.wait_reply":
+            if is_pure_shadow_read:
+                checked = self.policy.check(action_id, raw_params)
+                data, summary = self._dispatch(action_id, checked)
+            elif action_id == "message.wait_reply":
                 checked = self.policy.check(action_id, raw_params)
                 data, summary = self._handle_wait_reply_nonblocking(checked)
             else:
-                with self._exec_lock:
-                    resolved_target = None
-                    if action_id.startswith("message.") and not raw_params.get("target") and not raw_params.get("targets"):
-                        try:
-                            resolved_target = self.adapter.get_current_chat()
-                        except Exception:
-                            resolved_target = None
+                has_fg_hooks = hasattr(self.adapter, "begin_foreground_wait") and hasattr(self.adapter, "end_foreground_wait")
+                if has_fg_hooks:
+                    self.adapter.begin_foreground_wait()  # type: ignore[attr-defined]
+                try:
+                    with self._exec_lock:
+                        resolved_target = None
+                        if action_id.startswith("message.") and not raw_params.get("target") and not raw_params.get("targets"):
+                            try:
+                                resolved_target = self.adapter.get_current_chat()
+                            except Exception:
+                                resolved_target = None
 
-                    checked = self.policy.check(action_id, raw_params, resolved_target=resolved_target)
-                    data, summary = self._dispatch(action_id, checked)
+                        checked = self.policy.check(action_id, raw_params, resolved_target=resolved_target)
+                        data, summary = self._dispatch(action_id, checked)
+                finally:
+                    if has_fg_hooks:
+                        self.adapter.end_foreground_wait()  # type: ignore[attr-defined]
 
             elapsed = (time.perf_counter() - t0) * 1000
             self._record_audit(req_id, action_id, source, True, elapsed, summary)
