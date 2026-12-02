@@ -4,7 +4,7 @@
 
 # wecom-agent
 
-<img src="assets/logo.png" alt="wecom-agent logo" width="220">
+<img src="assets/logo.svg" alt="wecom-agent logo" width="148">
 
 ### One local-first automation core for WeCom across SDKs, apps, and AI agents.
 

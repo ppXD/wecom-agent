@@ -4,7 +4,7 @@
 
 # wecom-agent
 
-<img src="assets/logo.png" alt="wecom-agent logo" width="220">
+<img src="assets/logo.svg" alt="wecom-agent logo" width="148">
 
 ### 一套本機優先的企業微信底層自動化核心，貫通 SDK、應用與各大 AI Agent。
 
