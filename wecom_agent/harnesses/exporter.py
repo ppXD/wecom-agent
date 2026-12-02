@@ -299,6 +299,30 @@ def init_plugin(plugin_type: str, out_dir: str, name: Optional[str] = None) -> D
         )
         created = [str(cfg)]
 
+    elif plugin_type == "deepseek_harness":
+        patch_dir = dest / "profiles" / "web"
+        patch_dir.mkdir(parents=True, exist_ok=True)
+        patch_yml = patch_dir / "cordis.patch.yml"
+        patch_yml.write_text(
+            "# BEGIN wecom-agent\n"
+            "- insert:\n"
+            "  - id: mcp-wecom-agent\n"
+            "    name: '@deepseek-ai/dsh-mcp-client'\n"
+            "    config:\n"
+            "      serverName: wecom_agent\n"
+            "      transport: stdio\n"
+            '      command: "wecom-agent"\n'
+            "      args:\n"
+            '        - "mcp"\n'
+            "# END wecom-agent\n",
+            encoding="utf-8",
+        )
+        skill_dir = dest / "skills" / pkg_name
+        skill_dir.mkdir(parents=True, exist_ok=True)
+        if SKILL_SRC.is_file():
+            shutil.copy2(SKILL_SRC, skill_dir / "SKILL.md")
+        created = [str(patch_yml), str(skill_dir / "SKILL.md")]
+
     elif plugin_type == "custom_bot":
         bot_py = dest / "bot.py"
         bot_py.write_text(
@@ -351,7 +375,7 @@ def init_plugin(plugin_type: str, out_dir: str, name: Optional[str] = None) -> D
 
     else:
         raise ValueError(
-            f"Unsupported plugin_type '{plugin_type}'. Choose: antigravity, claude_code, cursor, codex, gemini_cli, windsurf, opencode, vscode_copilot, zed, custom_bot, custom_adapter."
+            f"Unsupported plugin_type '{plugin_type}'. Choose: antigravity, claude_code, cursor, codex, gemini_cli, windsurf, opencode, vscode_copilot, zed, deepseek_harness, custom_bot, custom_adapter."
         )
 
     return {"plugin_type": plugin_type, "out_dir": str(dest), "created_files": created}

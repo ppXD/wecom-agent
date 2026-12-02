@@ -1,4 +1,4 @@
-# Multi-Harness Integration Packages (13 AI Agents)
+# Multi-Harness Integration Packages (14 AI Agents)
 
 Every harness shares the same **48 generic IM actions** via `wecom-agent mcp` (proxying to the single-writer local `wecom-agent daemon` with automatic `0600` Bearer token authentication, or standalone mode via `--standalone`).
 
@@ -32,9 +32,10 @@ wecom-agent doctor
 | `vscode_copilot` | VS Code / GitHub Copilot | [`vscode-copilot/`](vscode-copilot/) | `.vscode/mcp.json` (`servers`, `type: stdio`) | — |
 | `roo_code` | Roo Code (VS Code) | [`roo-code/`](roo-code/) | `mcp_settings.json` (`mcpServers`) | — |
 | `zed` | Zed Editor | [`zed/`](zed/) | `settings.json` (`context_servers`) | — |
+| `deepseek_harness` | DeepSeek Harness (`dsh`) | [`deepseek-harness/`](deepseek-harness/) | `profiles/web/cordis.patch.yml` (`@deepseek-ai/dsh-mcp-client`) | `skills/wecom-agent/SKILL.md` |
 
 ## Scaffolding Custom Plugins
 
 ```bash
-wecom-agent init-plugin --type <antigravity|claude_code|cursor|codex|gemini_cli|windsurf|opencode|vscode_copilot|zed|custom_bot|custom_adapter> --out ./my-wecom-plugin
+wecom-agent init-plugin --type <antigravity|claude_code|cursor|codex|gemini_cli|windsurf|opencode|vscode_copilot|zed|deepseek_harness|custom_bot|custom_adapter> --out ./my-wecom-plugin
 ```

@@ -125,6 +125,7 @@ def main(argv: list[str] | None = None) -> int:
             "opencode",
             "vscode_copilot",
             "zed",
+            "deepseek_harness",
             "custom_bot",
             "custom_adapter",
         ],

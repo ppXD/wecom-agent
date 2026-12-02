@@ -1,4 +1,4 @@
-"""Pattern 2 Rigorous Tests: All 13 Harnesses Idempotency/Rollback & Real Subprocess MCP + Daemon Proxy."""
+"""Pattern 2 Rigorous Tests: All 14 Harnesses Idempotency/Rollback & Real Subprocess MCP + Daemon Proxy."""
 
 from __future__ import annotations
 
@@ -40,9 +40,9 @@ def _mcp_rpc(proc: subprocess.Popen, payload: dict) -> dict:
 
 
 class TestPattern2HarnessesAndMCP(unittest.TestCase):
-    def test_all_13_harnesses_idempotent_setup_backup_doctor_uninstall(self) -> None:
+    def test_all_14_harnesses_idempotent_setup_backup_doctor_uninstall(self) -> None:
         all_clients = list(get_harness_registry().keys())
-        self.assertEqual(len(all_clients), 13)
+        self.assertEqual(len(all_clients), 14)
 
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -53,6 +53,8 @@ class TestPattern2HarnessesAndMCP(unittest.TestCase):
                 spec.mcp_config.parent.mkdir(parents=True, exist_ok=True)
                 if spec.config_format == "toml_codex":
                     spec.mcp_config.write_text('model = "gpt-5"\n[mcp_servers.existing]\ncommand = "echo"\n', encoding="utf-8")
+                elif spec.config_format == "yaml_dsh_cordis":
+                    spec.mcp_config.write_text("- insert:\n  - id: existing\n    name: '@deepseek-ai/dsh-mcp-client'\n", encoding="utf-8")
                 elif spec.config_format == "json_opencode":
                     spec.mcp_config.write_text(json.dumps({"mcp": {"existing": {"type": "local", "command": ["echo"]}}}), encoding="utf-8")
                 elif spec.config_format == "json_vscode_servers":
@@ -66,10 +68,16 @@ class TestPattern2HarnessesAndMCP(unittest.TestCase):
             setup_harnesses(all_clients, dry_run=False, home_override=home)
             setup_harnesses(all_clients, dry_run=False, home_override=home)
 
-            # Codex TOML must contain exactly ONE wecom-agent table and preserve existing config
+            # Codex TOML & DeepSeek Harness Cordis YAML must contain exactly ONE block and preserve existing config
             codex_text = reg["codex"].mcp_config.read_text(encoding="utf-8")
             self.assertEqual(codex_text.count("[mcp_servers.wecom-agent]"), 1)
             self.assertIn("[mcp_servers.existing]", codex_text)
+
+            dsh_text = reg["deepseek_harness"].mcp_config.read_text(encoding="utf-8")
+            self.assertEqual(dsh_text.count("id: mcp-wecom-agent"), 1)
+            self.assertIn("id: existing", dsh_text)
+            self.assertIn("@deepseek-ai/dsh-mcp-client", dsh_text)
+            self.assertTrue((reg["deepseek_harness"].skill_dir / "SKILL.md").is_file())
 
             # VS Code Copilot & Zed schemas must use their native top-level keys
             vsc_data = json.loads(reg["vscode_copilot"].mcp_config.read_text(encoding="utf-8"))
@@ -79,14 +87,14 @@ class TestPattern2HarnessesAndMCP(unittest.TestCase):
             self.assertIn("wecom-agent", zed_data["context_servers"])
             self.assertIn("path", zed_data["context_servers"]["wecom-agent"]["command"])
 
-            # Doctor must report ALL 13 clients aligned
+            # Doctor must report ALL 14 clients aligned
             doc = run_doctor(client_filter=all_clients, daemon_url="http://127.0.0.1:1", home_override=home)
             for r in doc["registrations"]:
                 self.assertEqual(r["state"], "aligned", f"Harness {r['client']} not aligned: {r}")
 
-            # Uninstall ALL 13 cleanly and verify unrelated configs survive untouched
+            # Uninstall ALL 14 cleanly and verify unrelated configs survive untouched
             un = uninstall_harnesses(all_clients, dry_run=False, home_override=home)
-            self.assertEqual(len(un["clients"]), 13)
+            self.assertEqual(len(un["clients"]), 14)
             for cid, spec in reg.items():
                 raw = spec.mcp_config.read_text(encoding="utf-8")
                 self.assertNotIn("wecom-agent", raw, f"wecom-agent leftover in {cid}")

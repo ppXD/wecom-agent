@@ -24,7 +24,7 @@
 `wecom-agent` 透過作業系統原生 Accessibility API 驅動本機桌面端企業微信——無需修改二進位檔、不進程注入、不依賴雲端金鑰。
 
 - **Python SDK** — 不綁定 Web UI，內建 Middleware、事件鉤子與外掛式驅動註冊，可直接嵌入自定義機器人或產品。
-- **全平台 AI Harness** — 一鍵安裝 MCP 與 `SKILL.md` 至 13 大 Agent 平台（含 [harnesses/](harnesses/README.md) 開箱即用設定包），並支援權限範圍裁切。
+- **全平台 AI Harness** — 一鍵安裝 MCP 與 `SKILL.md` 至 14 大 Agent 平台（含 [harnesses/](harnesses/README.md) 開箱即用設定包），並支援權限範圍裁切。
 - **跨框架匯出與腳手架** — 匯出 OpenAI、Gemini、Anthropic、MCP 與 OpenAPI 工具描述，或一鍵生成自定義外掛模板。
 - **選用式 Daemon 與 Web 控制台** — 可執行純 REST/SSE 背景服務共用單一 UI 鎖，或選用開啟官方 Web 控制台。
 
@@ -103,7 +103,7 @@ wecom-agent setup --client cursor --tool-families read
 wecom-agent uninstall --client cursor
 ```
 
-**支援的 Harness（13 個）**：`antigravity`、`claude_code`、`claude_desktop`、`cursor`、`codex`、`gemini_cli`、`windsurf`、`cline_vscode`、`opencode`、`trae`、`vscode_copilot`、`roo_code`、`zed` — 開箱即用設定檔見 [harnesses/](harnesses/README.md)。
+**支援的 Harness（14 個）**：`antigravity`、`claude_code`、`claude_desktop`、`cursor`、`codex`、`gemini_cli`、`windsurf`、`cline_vscode`、`opencode`、`trae`、`vscode_copilot`、`roo_code`、`zed`、`deepseek_harness` — 開箱即用設定檔見 [harnesses/](harnesses/README.md)。
 
 ### 3. 跨框架 Schema 匯出與外掛腳手架
 

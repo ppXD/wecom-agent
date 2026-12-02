@@ -20,7 +20,7 @@ SERVER_NAME = "wecom-agent"
 class HarnessSpec:
     id: str
     display_name: str
-    config_format: str  # json_mcp_servers | json_opencode | json_vscode_servers | json_zed | toml_codex
+    config_format: str  # json_mcp_servers | json_opencode | json_vscode_servers | json_zed | toml_codex | yaml_dsh_cordis
     mcp_config: Path
     skill_dir: Optional[Path] = None
     detect_dir: Optional[Path] = None
@@ -39,10 +39,11 @@ def _app_support() -> Path:
 
 
 def get_harness_registry(home_override: Optional[Path] = None) -> Dict[str, HarnessSpec]:
-    """Return all 10 supported AI Agent harness specifications."""
+    """Return all 14 supported AI Agent harness specifications."""
     h = home_override or _home()
     app_sup = (home_override / "Library" / "Application Support") if home_override else _app_support()
     xdg = (home_override / ".config") if home_override else Path(os.environ.get("XDG_CONFIG_HOME", str(h / ".config")))
+    dsh_home = (home_override / ".dsh") if home_override else Path(os.environ.get("DSH_HOME", str(h / ".dsh")))
 
     specs = [
         HarnessSpec(
@@ -149,6 +150,14 @@ def get_harness_registry(home_override: Optional[Path] = None) -> Dict[str, Harn
             skill_dir=None,
             detect_dir=xdg / "zed",
         ),
+        HarnessSpec(
+            id="deepseek_harness",
+            display_name="DeepSeek Harness (dsh)",
+            config_format="yaml_dsh_cordis",
+            mcp_config=dsh_home / "profiles" / "web" / "cordis.patch.yml",
+            skill_dir=dsh_home / "skills" / SERVER_NAME,
+            detect_dir=dsh_home,
+        ),
     ]
     return {s.id: s for s in specs}
 
@@ -189,6 +198,28 @@ def _remove_toml_block(content: str) -> str:
     return content.strip() + ("\n" if content.strip() else "")
 
 
+def _format_dsh_cordis_block(command: str, args: List[str]) -> str:
+    args_lines = "\n".join(f"        - {json.dumps(a)}" for a in args)
+    return (
+        f"\n# BEGIN wecom-agent\n"
+        f"- insert:\n"
+        f"  - id: mcp-{SERVER_NAME}\n"
+        f"    name: '@deepseek-ai/dsh-mcp-client'\n"
+        f"    config:\n"
+        f"      serverName: wecom_agent\n"
+        f"      transport: stdio\n"
+        f"      command: {json.dumps(command)}\n"
+        f"      args:\n"
+        f"{args_lines}\n"
+        f"# END wecom-agent\n"
+    )
+
+
+def _remove_dsh_cordis_block(content: str) -> str:
+    content = re.sub(r"\n?# BEGIN wecom-agent.*?# END wecom-agent\n?", "\n", content, flags=re.S)
+    return content.strip() + ("\n" if content.strip() else "")
+
+
 def _detect_installed(spec: HarnessSpec) -> bool:
     if spec.mcp_config.is_file():
         return True
@@ -207,6 +238,9 @@ def _inspect_registration(spec: HarnessSpec, expected_cmd: str, expected_args: L
             raw = spec.mcp_config.read_text(encoding="utf-8")
             if spec.config_format == "toml_codex":
                 if f"[mcp_servers.{SERVER_NAME}]" in raw:
+                    state = "aligned" if json.dumps(expected_cmd) in raw else "config_drift"
+            elif spec.config_format == "yaml_dsh_cordis":
+                if f"id: mcp-{SERVER_NAME}" in raw:
                     state = "aligned" if json.dumps(expected_cmd) in raw else "config_drift"
             else:
                 data = json.loads(raw)
@@ -302,6 +336,10 @@ def setup_harnesses(
             existing = spec.mcp_config.read_text(encoding="utf-8") if spec.mcp_config.is_file() else ""
             cleaned = _remove_toml_block(existing)
             spec.mcp_config.write_text(cleaned + _format_toml_block(cmd, args), encoding="utf-8")
+        elif spec.config_format == "yaml_dsh_cordis":
+            existing = spec.mcp_config.read_text(encoding="utf-8") if spec.mcp_config.is_file() else ""
+            cleaned = _remove_dsh_cordis_block(existing)
+            spec.mcp_config.write_text(cleaned + _format_dsh_cordis_block(cmd, args), encoding="utf-8")
         elif spec.config_format == "json_opencode":
             data = json.loads(spec.mcp_config.read_text(encoding="utf-8")) if (spec.mcp_config.is_file() and spec.mcp_config.stat().st_size > 0) else {}
             data.setdefault("mcp", {})[SERVER_NAME] = {
@@ -362,6 +400,11 @@ def uninstall_harnesses(
                     raw = spec.mcp_config.read_text(encoding="utf-8")
                     if SERVER_NAME in raw:
                         spec.mcp_config.write_text(_remove_toml_block(raw), encoding="utf-8")
+                        removed_mcp = True
+                elif spec.config_format == "yaml_dsh_cordis":
+                    raw = spec.mcp_config.read_text(encoding="utf-8")
+                    if f"mcp-{SERVER_NAME}" in raw or "# BEGIN wecom-agent" in raw:
+                        spec.mcp_config.write_text(_remove_dsh_cordis_block(raw), encoding="utf-8")
                         removed_mcp = True
                 else:
                     data = json.loads(spec.mcp_config.read_text(encoding="utf-8"))

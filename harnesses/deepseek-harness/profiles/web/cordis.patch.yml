@@ -1,0 +1,11 @@
+# BEGIN wecom-agent
+- insert:
+  - id: mcp-wecom-agent
+    name: '@deepseek-ai/dsh-mcp-client'
+    config:
+      serverName: wecom_agent
+      transport: stdio
+      command: "wecom-agent"
+      args:
+        - "mcp"
+# END wecom-agent

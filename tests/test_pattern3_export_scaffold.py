@@ -120,6 +120,10 @@ class TestPattern3ExportAndScaffold(unittest.TestCase):
             init_plugin("zed", str(root / "zed-plug"))
             self.assertIn("wecom-agent", json.loads((root / "zed-plug" / "settings.json").read_text())["context_servers"])
 
+            init_plugin("deepseek_harness", str(root / "dsh-plug"), name="dsh-wecom")
+            self.assertIn("@deepseek-ai/dsh-mcp-client", (root / "dsh-plug" / "profiles" / "web" / "cordis.patch.yml").read_text(encoding="utf-8"))
+            self.assertTrue((root / "dsh-plug" / "skills" / "dsh-wecom" / "SKILL.md").is_file())
+
             # 5. Custom bot: verify valid Python AST
             init_plugin("custom_bot", str(root / "my-bot"))
             bot_src = (root / "my-bot" / "bot.py").read_text(encoding="utf-8")
@@ -152,6 +156,7 @@ class TestPattern3ExportAndScaffold(unittest.TestCase):
             "vscode-copilot",
             "roo-code",
             "zed",
+            "deepseek-harness",
         }
         actual_dirs = {p.name for p in harnesses_dir.iterdir() if p.is_dir()}
         self.assertTrue(expected_dirs.issubset(actual_dirs), f"Missing harness dirs: {expected_dirs - actual_dirs}")
@@ -165,6 +170,11 @@ class TestPattern3ExportAndScaffold(unittest.TestCase):
 
         codex_toml = (harnesses_dir / "codex" / "config.toml").read_text(encoding="utf-8")
         self.assertIn("[mcp_servers.wecom-agent]", codex_toml)
+
+        dsh_patch = (harnesses_dir / "deepseek-harness" / "profiles" / "web" / "cordis.patch.yml").read_text(encoding="utf-8")
+        self.assertIn("id: mcp-wecom-agent", dsh_patch)
+        self.assertIn("@deepseek-ai/dsh-mcp-client", dsh_patch)
+        self.assertTrue((harnesses_dir / "deepseek-harness" / "skills" / "wecom-agent" / "SKILL.md").is_file())
 
 
 if __name__ == "__main__":

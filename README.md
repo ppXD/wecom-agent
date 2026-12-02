@@ -24,7 +24,7 @@
 `wecom-agent` drives your local desktop WeCom client through native OS Accessibility APIs—no binary patching, no process injection, and no cloud credentials required.
 
 - **Python SDK** — Embed directly into bots or products with middleware, event hooks, and custom adapters.
-- **Universal AI Harnesses** — One-command MCP and `SKILL.md` setup across 13 agent harnesses with drop-in configs in [harnesses/](harnesses/README.md) and permission scoping.
+- **Universal AI Harnesses** — One-command MCP and `SKILL.md` setup across 14 agent harnesses with drop-in configs in [harnesses/](harnesses/README.md) and permission scoping.
 - **Cross-Framework Exports** — Export tool definitions for OpenAI, Gemini, Anthropic, MCP, and OpenAPI, or scaffold custom plugins.
 - **Optional Daemon & Web Console** — Run a headless REST/SSE daemon to share one UI lock, or start the official Web console.
 
@@ -103,7 +103,7 @@ wecom-agent setup --client cursor --tool-families read
 wecom-agent uninstall --client cursor
 ```
 
-**Supported harnesses (13):** `antigravity`, `claude_code`, `claude_desktop`, `cursor`, `codex`, `gemini_cli`, `windsurf`, `cline_vscode`, `opencode`, `trae`, `vscode_copilot`, `roo_code`, `zed` — ready-to-use configs live under [harnesses/](harnesses/README.md).
+**Supported harnesses (14):** `antigravity`, `claude_code`, `claude_desktop`, `cursor`, `codex`, `gemini_cli`, `windsurf`, `cline_vscode`, `opencode`, `trae`, `vscode_copilot`, `roo_code`, `zed`, `deepseek_harness` — ready-to-use configs live under [harnesses/](harnesses/README.md).
 
 ### 3. Schema Export & Plugin Scaffolding
 
