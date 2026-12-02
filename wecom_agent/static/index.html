@@ -885,6 +885,57 @@
       box-shadow: 0 0 0 3px var(--accent-soft);
       background: var(--bg-surface);
     }
+    .composer-quote-bar {
+      display: none;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 7px 10px;
+      margin-bottom: 8px;
+      border-radius: 10px;
+      background: var(--bg-surface-hover);
+      border-left: 3px solid var(--accent);
+      animation: mentionIn 0.14s var(--ease) both;
+    }
+    .composer-quote-bar.show { display: flex; }
+    .composer-quote-meta {
+      min-width: 0;
+      flex: 1;
+      font-size: 12.5px;
+      line-height: 1.4;
+    }
+    .composer-quote-author {
+      font-weight: 600;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .composer-quote-text {
+      color: var(--text-muted);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      word-break: break-word;
+    }
+    .composer-quote-close {
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 15px;
+      line-height: 1;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      transition: background 0.12s, color 0.12s;
+    }
+    .composer-quote-close:hover { background: var(--border); color: var(--text-primary); }
     .composer-box textarea {
       width: 100%;
       border: none;
@@ -1297,6 +1348,13 @@
 
         <div class="composer-box">
           <div id="mentionPopup" class="mention-popup" role="listbox"></div>
+          <div id="composerQuoteBar" class="composer-quote-bar">
+            <div class="composer-quote-meta">
+              <div id="composerQuoteAuthor" class="composer-quote-author"></div>
+              <div id="composerQuoteText" class="composer-quote-text"></div>
+            </div>
+            <button class="composer-quote-close" title="取消引用 (Esc)" onclick="clearComposerQuote()">×</button>
+          </div>
           <textarea id="msgInput" rows="2" placeholder="輸入訊息…（輸入 @ 選擇成員，支援拖曳圖片 / 影片 / 檔案，Cmd + Enter 發送）"></textarea>
           <div class="composer-footer">
             <div class="composer-tools">
@@ -1933,6 +1991,7 @@
           renderMessages(currentMessages, true);
         }
         pickedMentions.clear();
+        clearComposerQuote();
         closeMentionPopup();
         prefetchGroupMembers(currentChat);
         scheduleSyncMessageAssets(25, mySeq, 180);
@@ -2363,17 +2422,33 @@
       }
     }
 
-    async function quotePrompt(idx) {
-      const content = window.prompt(`引用訊息 #${idx} 回覆內容：`);
-      if (!content || !content.trim()) return;
-      const dry_run = document.getElementById("dryRunToggle").checked;
-      try {
-        await api("/api/messages/quote", { method: "POST", body: JSON.stringify({ msg_index: idx, content, dry_run }) });
-        toast(dry_run ? "Dry-Run 引用驗證成功" : "已引用回覆");
-        if (!dry_run) setTimeout(loadMessages, 400);
-      } catch (e) {
-        toast("引用回覆失敗：" + e.message);
+    let activeQuote = null; // { index, author, text, sender }
+
+    function clearComposerQuote() {
+      activeQuote = null;
+      const bar = document.getElementById("composerQuoteBar");
+      if (bar) bar.classList.remove("show");
+    }
+
+    function quotePrompt(idx) {
+      const m = (currentMessages || []).find(x => x.index === idx);
+      const author = m ? (m.is_self ? "我" : (m.sender || currentChat || "對方")) : `訊息 #${idx}`;
+      const snippet = m ? (m.content || "[媒體訊息]").replace(/\s+/g, " ").trim() : "";
+      const sender = (m && !m.is_self && m.sender) ? m.sender.trim() : "";
+      activeQuote = { index: idx, author, text: snippet, sender };
+      document.getElementById("composerQuoteAuthor").textContent = `${author}:`;
+      document.getElementById("composerQuoteText").textContent = snippet;
+      document.getElementById("composerQuoteBar").classList.add("show");
+
+      const input = document.getElementById("msgInput");
+      // Match WeCom native UX: prefill @Sender in group chats when quoting someone else (atomic backspace supported!)
+      if (sender && !input.value.startsWith(`@${sender}`)) {
+        input.value = `@${sender} ` + input.value.replace(/^\s+/, "");
+        pickedMentions.add(sender);
       }
+      input.focus();
+      const endPos = input.value.length;
+      input.setSelectionRange(endPos, endPos);
     }
 
     // --- Multimedia Upload & Drag-and-Drop ---
@@ -2646,9 +2721,14 @@
           }
         }
 
-        // 2. Send text or @mention
+        // 2. Send quote reply, @mention, or normal text
         if (rawContent.trim()) {
-          if (at_members.length) {
+          if (activeQuote) {
+            await api("/api/messages/quote", {
+              method: "POST",
+              body: JSON.stringify({ msg_index: activeQuote.index, content: rawContent, dry_run }),
+            });
+          } else if (at_members.length) {
             await api("/api/messages/send_at", { method: "POST", body: JSON.stringify({ content: sendBody, at_members, dry_run }) });
           } else {
             await api("/api/messages/send", { method: "POST", body: JSON.stringify({ content: rawContent, dry_run }) });
@@ -2656,6 +2736,7 @@
           if (!dry_run) {
             input.value = "";
             pickedMentions.clear();
+            clearComposerQuote();
             closeMentionPopup();
           }
         }
@@ -2731,6 +2812,11 @@
           closeMentionPopup();
           return;
         }
+      }
+      if (e.key === "Escape" && activeQuote && !mentionState.open) {
+        e.preventDefault();
+        clearComposerQuote();
+        return;
       }
       if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
         e.preventDefault();

@@ -1593,7 +1593,7 @@ class WeComMacAdapter(BaseIMAdapter):
     def quote_reply(
         self, msg_index: int, content: str, dry_run: bool = False
     ) -> SendResult:
-        with self._ui_lock:
+        with self._fg_lock():
             self._get_msg_row(msg_index)
             resolved_target = self.get_current_chat()
             if dry_run:
@@ -1606,7 +1606,22 @@ class WeComMacAdapter(BaseIMAdapter):
             chosen = ax.click_context_menu_at(self._app, pt[0], pt[1], ["引用", "Quote"], pid=self.pid)
             if not chosen:
                 raise IMAdapterError(f"訊息列 {msg_index} 找不到「引用」選單項。", code="ACTION_UNAVAILABLE")
-            time.sleep(0.15)
+            time.sleep(0.18)
+            panes = self._locate_panes()
+            input_area = panes.get("input_area")
+            if input_area:
+                pre_val = (ax.get_str(input_area, "AXValue") or "").replace("\u2060", "").strip()
+                # If WeCom auto-inserted "@Author" into the composer and user kept that prefix,
+                # type only the remaining reply text so WeCom keeps its real native @mention pill!
+                if pre_val.startswith("@") and content.strip().startswith(pre_val):
+                    rest = content.strip()[len(pre_val):].lstrip()
+                    ax.set_bool(input_area, "AXFocused", True)
+                    time.sleep(0.05)
+                    if rest:
+                        ax.type_unicode_text(self.pid, rest)
+                        time.sleep(0.08)
+                    self._commit_send(input_area, expected_clear_text=content)
+                    return SendResult(ok=True, target=resolved_target, content=content, dry_run=False, detail="Sent native quote reply")
             return self.send_message(content=content, dry_run=False)
 
     def forward_message(
