@@ -707,7 +707,9 @@ class WeComMacAdapter(BaseIMAdapter):
     ) -> List[ChatMessage]:
         with self._fg_lock():
             if target:
-                self.switch_chat(target)
+                cur_chat = self.get_current_chat()
+                if cur_chat != target:
+                    self.switch_chat(target)
             panes = self._locate_panes()
             table = panes.get("msg_table")
             if not table:

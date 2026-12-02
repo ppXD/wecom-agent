@@ -1959,9 +1959,10 @@
       renderSessions();
       updateChatHeader(name, "同步最新訊息中...");
 
-      // Instant 0ms render from local cache if available, otherwise crisp shimmer skeleton
-      const hadCache = !!(messagesByChat[name] && messagesByChat[name].length);
-      const prevTailSig = hadCache ? msgSignature(messagesByChat[name][messagesByChat[name].length - 1]) : "";
+      // Instant 0ms render from RAM cache, or <3ms SQLite Shadow preview while live switch runs
+      let hadCache = !!(messagesByChat[name] && messagesByChat[name].length);
+      let prevTailSig = hadCache ? msgSignature(messagesByChat[name][messagesByChat[name].length - 1]) : "";
+      let liveDone = false;
       if (hadCache) {
         currentMessages = messagesByChat[name];
         renderMessages(currentMessages, true);
@@ -1970,6 +1971,18 @@
         document.getElementById("messagesList").innerHTML =
           '<div class="skeleton" style="width:52%;"></div><div class="skeleton" style="width:40%;align-self:flex-end;"></div><div class="skeleton" style="width:62%;"></div>';
         requestAnimationFrame(() => { isProgrammaticScroll = false; });
+        // Fire <3ms Shadow DB lookup in parallel so persisted chats paint instantaneously
+        api(`/api/shadow/messages?chat=${encodeURIComponent(name)}&limit=35`).then(sh => {
+          if (liveDone || mySeq !== chatLoadSeq || currentChat !== name) return;
+          if (sh && sh.messages && sh.messages.length) {
+            hadCache = true;
+            currentMessages = sh.messages;
+            prevTailSig = msgSignature(sh.messages[sh.messages.length - 1]);
+            messagesByChat[name] = currentMessages;
+            updateChatHeader(name, `${currentMessages.length} 則訊息 · 同步中...`);
+            renderMessages(currentMessages, true);
+          }
+        }).catch(() => {});
       }
 
       try {
@@ -1978,6 +1991,7 @@
           method: "POST",
           body: JSON.stringify({ target: name, exact: false, row_index: rowIndex, include_messages: true, limit: 25 }),
         });
+        liveDone = true;
         if (mySeq !== chatLoadSeq) return;
         currentChat = res.current_chat || name;
         const freshMsgs = res.messages || [];
@@ -1996,24 +2010,34 @@
         prefetchGroupMembers(currentChat);
         scheduleSyncMessageAssets(25, mySeq, 180);
       } catch (e) {
+        liveDone = true;
         toast("切換失敗：" + e.message);
       } finally {
         isSwitching = false;
       }
     }
 
-    async function loadMessages() {
+    async function loadMessages(forceRender = false) {
       const mySeq = ++chatLoadSeq;
       try {
         const res = await api("/api/messages?limit=25");
         if (mySeq !== chatLoadSeq) return;
-        currentChat = res.chat || currentChat;
-        currentMessages = res.messages || [];
+        const nextChat = res.chat || currentChat;
+        const nextMsgs = res.messages || [];
+        const sameChat = nextChat === currentChat;
+        const prevTail = currentMessages.length ? msgSignature(currentMessages[currentMessages.length - 1]) : "";
+        const nextTail = nextMsgs.length ? msgSignature(nextMsgs[nextMsgs.length - 1]) : "";
+        const unchanged = !forceRender && sameChat && currentMessages.length === nextMsgs.length && prevTail === nextTail && nextMsgs.length > 0;
+
+        currentChat = nextChat;
+        currentMessages = nextMsgs;
         hasMoreHistory = true;
         isLoadingHistory = false;
         if (currentChat) messagesByChat[currentChat] = currentMessages;
         updateChatHeader(currentChat, `${currentMessages.length} 則近期訊息`);
-        renderMessages(currentMessages, true);
+        if (!unchanged) {
+          renderMessages(currentMessages, true);
+        }
         scheduleSyncMessageAssets(25, mySeq, 180);
       } catch (e) {
         toast("讀取訊息失敗：" + e.message);
@@ -3054,7 +3078,70 @@
       } catch (_) {}
     }
 
-    // --- Real-Time SSE Subscription ---
+    // --- Real-Time SSE Subscription (Shadow Delta + Listener Events) ---
+    function applySessionUpdatedEvent(ev) {
+      const s = ev.session;
+      if (!s || !s.name) return;
+      const idx = sessionsCache.findIndex(x => x.name === s.name);
+      const prevUnread = idx >= 0 ? (sessionsCache[idx].unread || "") : "";
+      if (idx >= 0) {
+        const merged = {
+          ...sessionsCache[idx],
+          index: typeof s.index === "number" ? s.index : sessionsCache[idx].index,
+          preview: s.preview ?? sessionsCache[idx].preview,
+          time: s.time ?? sessionsCache[idx].time,
+          unread: s.unread ?? "",
+        };
+        sessionsCache.splice(idx, 1);
+        const targetPos = Math.min(Math.max(0, merged.index), sessionsCache.length);
+        sessionsCache.splice(targetPos, 0, merged);
+      } else {
+        const targetPos = Math.min(Math.max(0, s.index || 0), sessionsCache.length);
+        sessionsCache.splice(targetPos, 0, s);
+      }
+      renderSessions();
+      if (ev.chat !== currentChat && s.unread && s.unread !== prevUnread) {
+        toast(`新訊息 · ${ev.chat}：${(s.preview || "").slice(0, 28)}`);
+      }
+    }
+
+    function appendLiveMessageEvent(ev) {
+      const msg = ev.message;
+      const chat = ev.chat;
+      if (!msg || !chat) return;
+      const sig = msgSignature(msg);
+
+      // Keep in-memory cache fresh for non-active chats too
+      if (messagesByChat[chat]) {
+        const tail = messagesByChat[chat].slice(-8);
+        if (!tail.some(m => msgSignature(m) === sig)) {
+          messagesByChat[chat].push(msg);
+        }
+      }
+
+      if (chat !== currentChat || isSwitching) return;
+      const recentTail = currentMessages.slice(-8);
+      if (recentTail.some(m => msgSignature(m) === sig)) return;
+
+      const wrap = document.getElementById("messagesList");
+      const wasNearBottom = (wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight) < 160;
+      currentMessages.push(msg);
+      messagesByChat[chat] = currentMessages;
+      updateChatHeader(currentChat, `${currentMessages.length} 則近期訊息`);
+
+      const fragHtml = buildMessagesHtmlFragment([msg], currentMessages, false);
+      const tpl = document.createElement("template");
+      tpl.innerHTML = fragHtml;
+      wrap.appendChild(tpl.content);
+      if (wasNearBottom) {
+        setMsgScrollTop(wrap.scrollHeight);
+      }
+      updateScrollBottomBtn();
+      if (["image", "video", "media", "attachment"].includes(msg.msg_type)) {
+        scheduleSyncMessageAssets(15, chatLoadSeq, 220);
+      }
+    }
+
     function connectSSE() {
       const es = new EventSource("/v1/events/stream");
       const eventsBox = document.getElementById("sseEventsList");
@@ -3063,21 +3150,56 @@
         try {
           const ev = JSON.parse(e.data);
           received.unshift(ev);
-          eventsBox.innerHTML = received.slice(0, 12).map(x => `
-            <div class="log-row">
-              <strong>${esc(x.chat)}</strong> <span style="color:var(--text-muted);">${esc(x.timestamp)}</span>
-              <div style="margin-top:3px;">${esc(x.message?.content || "")}</div>
-            </div>
-          `).join("");
-          toast(`新訊息 · ${ev.chat}`);
-          if (ev.chat === currentChat) loadMessages();
+          const tsLabel = typeof ev.timestamp === "number"
+            ? new Date(ev.timestamp * 1000).toLocaleTimeString()
+            : (ev.timestamp || "");
+          const evBody = ev.message?.content || ev.session?.preview || "";
+          eventsBox.innerHTML = received.slice(0, 15).map(x => {
+            const t = typeof x.timestamp === "number" ? new Date(x.timestamp * 1000).toLocaleTimeString() : (x.timestamp || "");
+            const body = x.message?.content || x.session?.preview || "";
+            return `
+              <div class="log-row">
+                <strong>${esc(x.chat || "")}</strong> <span style="color:var(--accent);font-size:10px;">${esc(x.type || "event")}</span> <span style="color:var(--text-muted);">${esc(t)}</span>
+                <div style="margin-top:3px;">${esc(body)}</div>
+              </div>
+            `;
+          }).join("");
+
+          if (ev.type === "session.updated") {
+            applySessionUpdatedEvent(ev);
+          } else if (ev.type === "message.created") {
+            appendLiveMessageEvent(ev);
+          } else {
+            toast(`新訊息 · ${ev.chat}`);
+            if (ev.chat === currentChat) loadMessages();
+          }
         } catch (_) {}
       });
     }
 
     async function refreshAll() {
-      await loadStatus();
-      await loadSessions();
+      // Phase 1 (<30ms): Load status + instant Shadow SQLite sessions in parallel
+      const [_, shadowSess] = await Promise.all([
+        loadStatus(),
+        api("/api/shadow/sessions?limit=80").catch(() => null),
+      ]);
+      if (shadowSess && shadowSess.sessions && shadowSess.sessions.length && !sessionsCache.length) {
+        sessionsCache = shadowSess.sessions;
+        renderSessions();
+        if (currentChat) updateChatHeader(currentChat);
+      }
+      // Instant Shadow paint for active chat if available
+      if (currentChat && !currentMessages.length) {
+        const shadowMsgs = await api(`/api/shadow/messages?chat=${encodeURIComponent(currentChat)}&limit=35`).catch(() => null);
+        if (shadowMsgs && shadowMsgs.messages && shadowMsgs.messages.length && !currentMessages.length) {
+          currentMessages = shadowMsgs.messages;
+          messagesByChat[currentChat] = currentMessages;
+          updateChatHeader(currentChat, `${currentMessages.length} 則近期訊息`);
+          renderMessages(currentMessages, true);
+        }
+      }
+      // Phase 2: Reconcile with live WeCom AX (fast auto-freshness if syncer is already up to date)
+      await loadSessions(true);
       await loadMessages();
     }
 

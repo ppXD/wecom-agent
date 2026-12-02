@@ -223,7 +223,8 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
             if path in ("/api/sessions", "/v1/sessions"):
                 limit = int(qs.get("limit", ["30"])[0])
                 offset = int(qs.get("offset", ["0"])[0])
-                self._respond_action("session.list", {"limit": limit, "offset": offset})
+                freshness = (qs.get("freshness", ["auto"])[0] or "auto").strip()
+                self._respond_action("session.list", {"limit": limit, "offset": offset, "freshness": freshness})
                 return
 
             if path in ("/api/sessions/unread", "/v1/sessions/unread"):
@@ -235,7 +236,52 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
             if path in ("/api/messages", "/v1/messages"):
                 target = qs.get("target", [None])[0] or None
                 limit = int(qs.get("limit", ["30"])[0])
-                self._respond_action("message.list", {"target": target, "limit": limit})
+                freshness = (qs.get("freshness", ["auto"])[0] or "auto").strip()
+                self._respond_action("message.list", {"target": target, "limit": limit, "freshness": freshness})
+                return
+
+            if path in ("/api/shadow/stats", "/v1/shadow/stats"):
+                if bus.syncer:
+                    data = bus.syncer.status()
+                elif bus.shadow:
+                    data = {"running": False, "store": bus.shadow.stats()}
+                else:
+                    data = {"running": False, "store": None}
+                self._send_json({"ok": True, "data": data})
+                return
+
+            if path in ("/api/shadow/sessions", "/v1/shadow/sessions"):
+                limit = int(qs.get("limit", ["60"])[0])
+                offset = int(qs.get("offset", ["0"])[0])
+                sessions = bus.shadow.list_sessions(limit=limit, offset=offset) if bus.shadow else []
+                self._send_json({"ok": True, "data": {"sessions": sessions, "count": len(sessions), "source": "shadow"}})
+                return
+
+            if path in ("/api/shadow/messages", "/v1/shadow/messages"):
+                chat = (qs.get("chat", [""])[0] or qs.get("target", [""])[0] or "").strip()
+                limit = int(qs.get("limit", ["35"])[0])
+                msgs = bus.shadow.get_messages(chat, limit=limit) if (bus.shadow and chat) else []
+                state = bus.shadow.get_session_state(chat) if (bus.shadow and chat) else None
+                self._send_json(
+                    {
+                        "ok": True,
+                        "data": {
+                            "chat": chat,
+                            "messages": msgs,
+                            "dirty": bool(state["dirty"]) if state else True,
+                            "last_synced_at": state["last_synced_at"] if state else 0.0,
+                            "source": "shadow",
+                        },
+                    }
+                )
+                return
+
+            if path in ("/api/shadow/search", "/v1/shadow/search"):
+                q = (qs.get("q", [""])[0] or "").strip()
+                chat = (qs.get("chat", [""])[0] or "").strip() or None
+                limit = int(qs.get("limit", ["30"])[0])
+                hits = bus.shadow.search_messages(q, chat=chat, limit=limit) if (bus.shadow and q) else []
+                self._send_json({"ok": True, "data": {"query": q, "chat": chat, "results": hits, "count": len(hits)}})
                 return
 
             if path in ("/api/group/members", "/v1/group/members"):
@@ -303,6 +349,15 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                         hit = _MEDIA_CACHE.get(cache_key)
                         if hit and (now - hit[0] < _MEDIA_CACHE_TTL):
                             png = hit[1]
+                    if png is None and bus.shadow:
+                        disk_hit = bus.shadow.get_asset(cache_key)
+                        if disk_hit:
+                            png = disk_hit[0]
+                            with _MEDIA_CACHE_LOCK:
+                                if len(_MEDIA_CACHE) >= _MEDIA_CACHE_MAX:
+                                    oldest = min(_MEDIA_CACHE.items(), key=lambda kv: kv[1][0])[0]
+                                    _MEDIA_CACHE.pop(oldest, None)
+                                _MEDIA_CACHE[cache_key] = (now, png)
                 if png is None and w > 0 and h > 0:
                     png = bus.adapter.capture_media_thumbnail(x, y, w, h)
                     if png and cache_key:
@@ -311,6 +366,8 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                                 oldest = min(_MEDIA_CACHE.items(), key=lambda kv: kv[1][0])[0]
                                 _MEDIA_CACHE.pop(oldest, None)
                             _MEDIA_CACHE[cache_key] = (time.time(), png)
+                        if bus.shadow:
+                            bus.shadow.put_asset(cache_key, png)
                 if not png:
                     self.send_error(HTTPStatus.FORBIDDEN, "Screen recording permission required or unsupported")
                     return
@@ -340,19 +397,30 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                 now = time.time()
                 media_prefix = f"mthumb:{chat_name}:"
                 with _MEDIA_CACHE_LOCK:
-                    cached_keys = [
+                    cached_key_set = {
                         k[4:]
                         for k, (ts, _) in _MEDIA_CACHE.items()
                         if k.startswith("msg:") and (now - ts < _MEDIA_CACHE_TTL)
-                    ]
-                    cached_media_indices = []
+                    }
+                    cached_media_set = set()
                     if chat_name:
                         for k, (ts, _) in _MEDIA_CACHE.items():
                             if k.startswith(media_prefix) and (now - ts < _MEDIA_CACHE_TTL):
                                 try:
-                                    cached_media_indices.append(int(k[len(media_prefix):]))
+                                    cached_media_set.add(int(k[len(media_prefix):]))
                                 except ValueError:
                                     pass
+                if bus.shadow:
+                    for k in bus.shadow.list_asset_keys("msg:"):
+                        cached_key_set.add(k[4:])
+                    if chat_name:
+                        for k in bus.shadow.list_asset_keys(media_prefix):
+                            try:
+                                cached_media_set.add(int(k[len(media_prefix):]))
+                            except ValueError:
+                                pass
+                cached_keys = list(cached_key_set)
+                cached_media_indices = list(cached_media_set)
                 try:
                     # Do NOT hold bus._exec_lock: adapter._ui_lock serializes AX safely and yields immediately to foreground requests
                     assets = bus.adapter.capture_message_assets(
@@ -374,6 +442,11 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                                 oldest = min(_MEDIA_CACHE.items(), key=lambda kv: kv[1][0])[0]
                                 _MEDIA_CACHE.pop(oldest, None)
                             _MEDIA_CACHE[f"mthumb:{chat_name}:{midx}"] = (ts_now, png)
+                    if bus.shadow:
+                        for key, png in av_map.items():
+                            bus.shadow.put_asset(f"msg:{key}", png)
+                        for midx, png in med_map.items():
+                            bus.shadow.put_asset(f"mthumb:{chat_name}:{midx}", png)
                     self._send_json(
                         {
                             "ok": True,
@@ -400,11 +473,15 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                 limit = min(80, max(1, int(payload.get("limit", 40))))
                 now = time.time()
                 with _MEDIA_CACHE_LOCK:
-                    cached_names = [
+                    cached_name_set = {
                         k[5:]
                         for k, (ts, _) in _MEDIA_CACHE.items()
                         if k.startswith("sess:") and (now - ts < _MEDIA_CACHE_TTL)
-                    ]
+                    }
+                if bus.shadow:
+                    for k in bus.shadow.list_asset_keys("sess:"):
+                        cached_name_set.add(k[5:])
+                cached_names = list(cached_name_set)
                 try:
                     # Do NOT hold bus._exec_lock: adapter._ui_lock yields immediately when user clicks/switches chat
                     captured = bus.adapter.capture_session_avatars(
@@ -417,6 +494,9 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                                 oldest = min(_MEDIA_CACHE.items(), key=lambda kv: kv[1][0])[0]
                                 _MEDIA_CACHE.pop(oldest, None)
                             _MEDIA_CACHE[f"sess:{nm}"] = (ts_now, png)
+                    if bus.shadow:
+                        for nm, png in captured.items():
+                            bus.shadow.put_asset(f"sess:{nm}", png)
                     self._send_json(
                         {"ok": True, "data": {"synced": len(captured), "names": list(captured.keys())}}
                     )

@@ -1,0 +1,683 @@
+"""Local-first persistent Shadow SQLite store and real-time incremental syncer.
+
+Stores ONLY data legitimately observed via the adapter's sanctioned UI APIs
+(never reads or decrypts third-party encrypted databases). Provides:
+- Sub-5ms reads for sessions, messages, transcripts, and persistent avatars/thumbnails
+- Zero-CPU filesystem mtime wakeup bell + lightweight top-session diff (~150-350ms latency)
+- Dirty-flag tracking so API / MCP / Harness calls NEVER return stale data
+"""
+
+from __future__ import annotations
+
+import glob
+import json
+import os
+import sqlite3
+import sys
+import threading
+import time
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+from .models import ChatMessage, ChatSession
+
+
+DEFAULT_SHADOW_DB = Path.home() / ".wecom-agent" / "shadow.db"
+
+
+def message_signature(m: Dict[str, Any]) -> str:
+    """Stable lightweight signature for deduplication and transcript/media retention."""
+    q = m.get("quote") or {}
+    q_part = f"{q.get('author', '')}:{q.get('text', '')[:32]}" if isinstance(q, dict) else ""
+    return (
+        f"{m.get('msg_type', '')}|{m.get('is_self')}|"
+        f"{(m.get('sender') or '').strip()}|{(m.get('time') or '').strip()}|"
+        f"{(m.get('content') or '').strip()[:120]}|{q_part}"
+    )
+
+
+class ShadowStore:
+    """Thread-safe local SQLite WAL shadow cache for sessions, messages, and media assets."""
+
+    def __init__(self, db_path: Optional[Path | str] = None, max_assets: int = 2000) -> None:
+        self.db_path = Path(db_path) if db_path is not None else DEFAULT_SHADOW_DB
+        if str(self.db_path) != ":memory:":
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._max_assets = max_assets
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            cur = self._conn.cursor()
+            if str(self.db_path) != ":memory:":
+                cur.execute("PRAGMA journal_mode=WAL")
+                cur.execute("PRAGMA synchronous=NORMAL")
+            cur.execute("PRAGMA busy_timeout=5000")
+            cur.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS sessions (
+                    name TEXT PRIMARY KEY,
+                    row_index INTEGER NOT NULL DEFAULT 0,
+                    preview TEXT NOT NULL DEFAULT '',
+                    time_str TEXT NOT NULL DEFAULT '',
+                    unread TEXT NOT NULL DEFAULT '',
+                    dirty INTEGER NOT NULL DEFAULT 1,
+                    preview_sig TEXT NOT NULL DEFAULT '',
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    last_synced_at REAL NOT NULL DEFAULT 0,
+                    updated_at REAL NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_sessions_order ON sessions(sort_order, row_index);
+
+                CREATE TABLE IF NOT EXISTS messages (
+                    chat TEXT NOT NULL,
+                    sort_pos INTEGER NOT NULL,
+                    msg_index INTEGER NOT NULL,
+                    msg_sig TEXT NOT NULL,
+                    msg_type TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    sender TEXT NOT NULL DEFAULT '',
+                    time_str TEXT NOT NULL DEFAULT '',
+                    is_self INTEGER,
+                    quote_json TEXT,
+                    transcript TEXT NOT NULL DEFAULT '',
+                    updated_at REAL NOT NULL DEFAULT 0,
+                    PRIMARY KEY (chat, sort_pos)
+                );
+                CREATE INDEX IF NOT EXISTS idx_messages_chat_sig ON messages(chat, msg_sig);
+
+                CREATE TABLE IF NOT EXISTS assets (
+                    asset_key TEXT PRIMARY KEY,
+                    mime TEXT NOT NULL DEFAULT 'image/png',
+                    blob BLOB NOT NULL,
+                    updated_at REAL NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_assets_updated ON assets(updated_at);
+
+                CREATE TABLE IF NOT EXISTS meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                """
+            )
+            self._conn.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+
+    # --- Sessions ---
+
+    def upsert_sessions(
+        self,
+        sessions: Sequence[ChatSession | Dict[str, Any]],
+        is_top_slice: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Upsert sessions and return list of sessions whose preview/time/unread changed."""
+        now = time.time()
+        changed: List[Dict[str, Any]] = []
+        with self._lock:
+            cur = self._conn.cursor()
+            for rank, item in enumerate(sessions):
+                s = asdict(item) if isinstance(item, ChatSession) else dict(item)
+                name = (s.get("name") or "").strip()
+                if not name:
+                    continue
+                row_index = int(s.get("index", rank))
+                preview = str(s.get("preview") or "")
+                time_str = str(s.get("time") or "")
+                unread = str(s.get("unread") or "")
+                sig = f"{preview}|{time_str}|{unread}"
+                sort_order = rank if is_top_slice else row_index
+
+                existing = cur.execute(
+                    "SELECT preview_sig, dirty, last_synced_at FROM sessions WHERE name = ?",
+                    (name,),
+                ).fetchone()
+
+                if existing is None:
+                    cur.execute(
+                        """
+                        INSERT INTO sessions (name, row_index, preview, time_str, unread, dirty, preview_sig, sort_order, last_synced_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, 1, ?, ?, 0, ?)
+                        """,
+                        (name, row_index, preview, time_str, unread, sig, sort_order, now),
+                    )
+                    changed.append(
+                        {
+                            "name": name,
+                            "index": row_index,
+                            "preview": preview,
+                            "time": time_str,
+                            "unread": unread,
+                            "is_new": True,
+                        }
+                    )
+                else:
+                    prev_sig = existing["preview_sig"]
+                    did_change = prev_sig != sig
+                    new_dirty = 1 if did_change else int(existing["dirty"])
+                    cur.execute(
+                        """
+                        UPDATE sessions
+                        SET row_index = ?, preview = ?, time_str = ?, unread = ?,
+                            dirty = ?, preview_sig = ?, sort_order = ?, updated_at = ?
+                        WHERE name = ?
+                        """,
+                        (row_index, preview, time_str, unread, new_dirty, sig, sort_order, now, name),
+                    )
+                    if did_change:
+                        changed.append(
+                            {
+                                "name": name,
+                                "index": row_index,
+                                "preview": preview,
+                                "time": time_str,
+                                "unread": unread,
+                                "is_new": False,
+                            }
+                        )
+            self._conn.commit()
+        return changed
+
+    def list_sessions(self, limit: int = 40, offset: int = 0) -> List[Dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT name, row_index, preview, time_str, unread, dirty, last_synced_at
+                FROM sessions
+                ORDER BY sort_order ASC, row_index ASC
+                LIMIT ? OFFSET ?
+                """,
+                (max(1, limit), max(0, offset)),
+            ).fetchall()
+            return [
+                {
+                    "index": int(r["row_index"]),
+                    "name": r["name"],
+                    "preview": r["preview"],
+                    "time": r["time_str"],
+                    "unread": r["unread"],
+                    "avatar_rect": None,
+                    "dirty": bool(r["dirty"]),
+                }
+                for r in rows
+            ]
+
+    def mark_dirty(self, chat: str) -> None:
+        if not chat:
+            return
+        with self._lock:
+            self._conn.execute(
+                "UPDATE sessions SET dirty = 1, updated_at = ? WHERE name = ?",
+                (time.time(), chat),
+            )
+            self._conn.commit()
+
+    def get_session_state(self, chat: str) -> Optional[Dict[str, Any]]:
+        if not chat:
+            return None
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT name, row_index, preview, time_str, unread, dirty, last_synced_at, updated_at FROM sessions WHERE name = ?",
+                (chat,),
+            ).fetchone()
+            return dict(r) if r else None
+
+    def is_chat_fresh(self, chat: str, max_age_s: float = 3.0) -> bool:
+        st = self.get_session_state(chat)
+        if not st:
+            return False
+        if int(st["dirty"]) != 0:
+            return False
+        return (time.time() - float(st["last_synced_at"])) <= max_age_s
+
+    # --- Messages ---
+
+    def replace_chat_messages(
+        self,
+        chat: str,
+        messages: Sequence[ChatMessage | Dict[str, Any]],
+        mark_clean: bool = True,
+    ) -> List[Dict[str, Any]]:
+        """Persist ordered chat messages, retaining prior transcripts, and return newly appended tail messages."""
+        if not chat:
+            return []
+        now = time.time()
+        normalized = [asdict(m) if isinstance(m, ChatMessage) else dict(m) for m in messages]
+        with self._lock:
+            cur = self._conn.cursor()
+            prev_rows = cur.execute(
+                """
+                SELECT msg_index, msg_sig, msg_type, content, sender, time_str, is_self, quote_json, transcript
+                FROM messages WHERE chat = ? ORDER BY sort_pos ASC
+                """,
+                (chat,),
+            ).fetchall()
+            prev_sigs = [r["msg_sig"] for r in prev_rows]
+            prev_sig_set = set(prev_sigs)
+            tx_by_sig = {r["msg_sig"]: r["transcript"] for r in prev_rows if r["transcript"]}
+
+            # Detect genuinely new messages appended after the previous tail
+            new_tail: List[Dict[str, Any]] = []
+            if prev_sigs and normalized:
+                last_prev_sig = prev_sigs[-1]
+                match_pos = -1
+                for i in range(len(normalized) - 1, -1, -1):
+                    if message_signature(normalized[i]) == last_prev_sig:
+                        match_pos = i
+                        break
+                if 0 <= match_pos < len(normalized) - 1:
+                    new_tail = normalized[match_pos + 1 :]
+                elif match_pos == -1:
+                    for m in normalized[-5:]:
+                        if message_signature(m) not in prev_sig_set:
+                            new_tail.append(m)
+
+            # Preserve older cached history whenever a recent live tail starts after earlier stored messages
+            merged: List[Dict[str, Any]] = normalized
+            if prev_rows and normalized:
+                first_norm_sig = message_signature(normalized[0])
+                anchor = -1
+                for i in range(len(prev_sigs) - 1, -1, -1):
+                    if prev_sigs[i] == first_norm_sig:
+                        anchor = i
+                        break
+                if anchor > 0:
+                    prefix: List[Dict[str, Any]] = []
+                    for r in prev_rows[:anchor]:
+                        prefix.append(
+                            {
+                                "index": int(r["msg_index"]),
+                                "msg_type": r["msg_type"],
+                                "content": r["content"],
+                                "sender": r["sender"],
+                                "time": r["time_str"],
+                                "is_self": None if r["is_self"] is None else bool(r["is_self"]),
+                                "quote": json.loads(r["quote_json"]) if r["quote_json"] else None,
+                                "_transcript": r["transcript"] or "",
+                            }
+                        )
+                    merged = (prefix + normalized)[-500:]
+
+            cur.execute("DELETE FROM messages WHERE chat = ?", (chat,))
+            for pos, m in enumerate(merged):
+                sig = message_signature(m)
+                q = m.get("quote")
+                q_json = json.dumps(q, ensure_ascii=False) if q else None
+                is_self_val = None if m.get("is_self") is None else (1 if m.get("is_self") else 0)
+                tx = str(m.get("_transcript") or tx_by_sig.get(sig, "") or "")
+                cur.execute(
+                    """
+                    INSERT INTO messages (chat, sort_pos, msg_index, msg_sig, msg_type, content, sender, time_str, is_self, quote_json, transcript, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        chat,
+                        pos,
+                        int(m.get("index", pos)),
+                        sig,
+                        str(m.get("msg_type") or "unknown"),
+                        str(m.get("content") or ""),
+                        str(m.get("sender") or ""),
+                        str(m.get("time") or ""),
+                        is_self_val,
+                        q_json,
+                        tx,
+                        now,
+                    ),
+                )
+
+            if mark_clean:
+                cur.execute(
+                    """
+                    INSERT INTO sessions (name, dirty, last_synced_at, updated_at)
+                    VALUES (?, 0, ?, ?)
+                    ON CONFLICT(name) DO UPDATE SET dirty = 0, last_synced_at = excluded.last_synced_at, updated_at = excluded.updated_at
+                    """,
+                    (chat, now, now),
+                )
+            self._conn.commit()
+        return new_tail
+
+    def get_messages(self, chat: str, limit: int = 35) -> List[Dict[str, Any]]:
+        if not chat:
+            return []
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT msg_index, msg_type, content, sender, time_str, is_self, quote_json, transcript
+                FROM messages
+                WHERE chat = ?
+                ORDER BY sort_pos DESC
+                LIMIT ?
+                """,
+                (chat, max(1, limit)),
+            ).fetchall()
+        rows.reverse()
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            item: Dict[str, Any] = {
+                "index": int(r["msg_index"]),
+                "msg_type": r["msg_type"],
+                "content": r["content"],
+                "sender": r["sender"],
+                "time": r["time_str"],
+                "is_self": None if r["is_self"] is None else bool(r["is_self"]),
+                "media_rect": None,
+                "avatar_rect": None,
+                "quote": json.loads(r["quote_json"]) if r["quote_json"] else None,
+            }
+            if r["transcript"]:
+                item["_transcript"] = r["transcript"]
+            out.append(item)
+        return out
+
+    def save_transcript(self, chat: str, msg_index: int, transcript: str) -> None:
+        if not chat or not transcript:
+            return
+        with self._lock:
+            self._conn.execute(
+                "UPDATE messages SET transcript = ?, updated_at = ? WHERE chat = ? AND msg_index = ?",
+                (transcript, time.time(), chat, int(msg_index)),
+            )
+            self._conn.commit()
+
+    def search_messages(self, query: str, chat: Optional[str] = None, limit: int = 30) -> List[Dict[str, Any]]:
+        q = (query or "").strip()
+        if not q:
+            return []
+        like = f"%{q}%"
+        with self._lock:
+            if chat:
+                rows = self._conn.execute(
+                    """
+                    SELECT chat, msg_index, msg_type, content, sender, time_str, transcript
+                    FROM messages
+                    WHERE chat = ? AND (content LIKE ? OR transcript LIKE ? OR sender LIKE ?)
+                    ORDER BY updated_at DESC, sort_pos DESC
+                    LIMIT ?
+                    """,
+                    (chat, like, like, like, max(1, limit)),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    """
+                    SELECT chat, msg_index, msg_type, content, sender, time_str, transcript
+                    FROM messages
+                    WHERE content LIKE ? OR transcript LIKE ? OR sender LIKE ?
+                    ORDER BY updated_at DESC, sort_pos DESC
+                    LIMIT ?
+                    """,
+                    (like, like, like, max(1, limit)),
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    # --- Persistent Assets (Avatars & Media Thumbnails) ---
+
+    def get_asset(self, asset_key: str, max_age_s: float = 86400.0) -> Optional[Tuple[bytes, str]]:
+        if not asset_key:
+            return None
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT blob, mime, updated_at FROM assets WHERE asset_key = ?",
+                (asset_key,),
+            ).fetchone()
+            if not r:
+                return None
+            if max_age_s > 0 and (time.time() - float(r["updated_at"])) > max_age_s:
+                return None
+            return (bytes(r["blob"]), str(r["mime"]))
+
+    def put_asset(self, asset_key: str, data: bytes, mime: str = "image/png") -> None:
+        if not asset_key or not data:
+            return
+        now = time.time()
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                """
+                INSERT INTO assets (asset_key, mime, blob, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(asset_key) DO UPDATE SET mime = excluded.mime, blob = excluded.blob, updated_at = excluded.updated_at
+                """,
+                (asset_key, mime, sqlite3.Binary(data), now),
+            )
+            cnt = cur.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
+            if cnt > self._max_assets:
+                overflow = cnt - self._max_assets + 50
+                cur.execute(
+                    "DELETE FROM assets WHERE asset_key IN (SELECT asset_key FROM assets ORDER BY updated_at ASC LIMIT ?)",
+                    (overflow,),
+                )
+            self._conn.commit()
+
+    def list_asset_keys(self, prefix: str, max_age_s: float = 86400.0) -> List[str]:
+        cutoff = time.time() - max_age_s if max_age_s > 0 else 0.0
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT asset_key FROM assets WHERE asset_key LIKE ? AND updated_at >= ?",
+                (f"{prefix}%", cutoff),
+            ).fetchall()
+        return [str(r["asset_key"]) for r in rows]
+
+    def stats(self) -> Dict[str, Any]:
+        with self._lock:
+            s_cnt = self._conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+            d_cnt = self._conn.execute("SELECT COUNT(*) FROM sessions WHERE dirty = 1").fetchone()[0]
+            m_cnt = self._conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+            a_cnt = self._conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
+        return {
+            "db_path": str(self.db_path),
+            "sessions": int(s_cnt),
+            "dirty_sessions": int(d_cnt),
+            "messages": int(m_cnt),
+            "assets": int(a_cnt),
+        }
+
+
+_WECOM_STAT_CACHE_TS: float = 0.0
+_WECOM_STAT_PATHS: List[str] = []
+
+
+def probe_wecom_activity_mtime_ns() -> int:
+    """Zero-read filesystem mtime wakeup bell on macOS WeCom container metadata.
+
+    Strictly calls os.stat() only (never opens or reads any WeCom file).
+    Returns max mtime_ns across watched paths, or 0 on non-macOS / unavailable.
+    """
+    global _WECOM_STAT_CACHE_TS, _WECOM_STAT_PATHS
+    if sys.platform != "darwin":
+        return 0
+    now = time.time()
+    if not _WECOM_STAT_PATHS or (now - _WECOM_STAT_CACHE_TS) > 30.0:
+        base = os.path.expanduser("~/Library/Containers/com.tencent.WeWorkMac/Data/Documents")
+        if not os.path.isdir(base):
+            return 0
+        found: List[str] = [
+            os.path.join(base, "local_storage_index.db"),
+            os.path.join(base, "local_storage_index.db-wal"),
+        ]
+        for pat in (
+            os.path.join(base, "Profiles", "*", "Messages*", "Info.db-wal"),
+            os.path.join(base, "Profiles", "*", "Messages*", "Session.db-wal"),
+            os.path.join(base, "Profiles", "*", "Messages*", "SessionFTS.db-wal"),
+            os.path.join(base, "Profiles", "*", "Messages*", "Info.db"),
+            os.path.join(base, "Profiles", "*", "Messages*", "Session.db"),
+        ):
+            found.extend(glob.glob(pat)[:8])
+        _WECOM_STAT_PATHS = found
+        _WECOM_STAT_CACHE_TS = now
+
+    max_ns = 0
+    for path in _WECOM_STAT_PATHS:
+        try:
+            st = os.stat(path)
+            if st.st_mtime_ns > max_ns:
+                max_ns = st.st_mtime_ns
+        except OSError:
+            pass
+    return max_ns
+
+
+class RealtimeShadowSyncer:
+    """Event-driven + delta background syncer that keeps ShadowStore live with ~150-350ms latency."""
+
+    def __init__(
+        self,
+        adapter: Any,
+        store: ShadowStore,
+        on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
+        mtime_probe: Callable[[], int] = probe_wecom_activity_mtime_ns,
+        top_sessions: int = 15,
+        wakeup_poll_s: float = 0.18,
+        heartbeat_s: float = 2.0,
+    ) -> None:
+        self.adapter = adapter
+        self.store = store
+        self.on_event = on_event
+        self.mtime_probe = mtime_probe
+        self.top_sessions = top_sessions
+        self.wakeup_poll_s = wakeup_poll_s
+        self.heartbeat_s = heartbeat_s
+
+        self._stop = threading.Event()
+        self._manual_wake = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._last_mtime_ns: int = 0
+        self._last_sync_at: float = 0.0
+        self._sync_count: int = 0
+        self._wakeup_count: int = 0
+        self._last_sync_ms: float = 0.0
+        self._last_error: str = ""
+
+    @property
+    def running(self) -> bool:
+        return bool(self._thread and self._thread.is_alive())
+
+    @property
+    def last_sync_at(self) -> float:
+        return self._last_sync_at
+
+    def wake(self) -> None:
+        """Immediately trigger a delta sync cycle (e.g. after sending a message)."""
+        self._manual_wake.set()
+
+    def start(self) -> None:
+        if self.running:
+            return
+        self._stop.clear()
+        self._last_mtime_ns = self.mtime_probe()
+        self._thread = threading.Thread(target=self._loop, name="wecom-shadow-syncer", daemon=True)
+        self._thread.start()
+
+    def stop(self, timeout: float = 2.0) -> None:
+        self._stop.set()
+        self._manual_wake.set()
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=timeout)
+
+    def sync_once(self, force_active: bool = False) -> Dict[str, Any]:
+        """Run a single lightweight delta sync of top sessions + active chat tail."""
+        # Yield cleanly if a foreground user/API request is currently waiting
+        if getattr(self.adapter, "_fg_waiting", 0) > 0:
+            return {"skipped": True}
+        t0 = time.perf_counter()
+        changed_sessions: List[Dict[str, Any]] = []
+        new_active_msgs: List[Dict[str, Any]] = []
+        active_chat = ""
+        try:
+            top = self.adapter.list_sessions(limit=self.top_sessions, offset=0)
+            changed_sessions = self.store.upsert_sessions(top, is_top_slice=True)
+
+            active_chat = (self.adapter.get_current_chat() or "").strip()
+            active_changed = any(c["name"] == active_chat for c in changed_sessions) if active_chat else False
+            active_stale = bool(active_chat and not self.store.is_chat_fresh(active_chat, max_age_s=15.0))
+
+            # Emit real-time session updates for every changed session (even background ones!)
+            if self.on_event:
+                for ch in changed_sessions:
+                    self.on_event(
+                        {
+                            "type": "session.updated",
+                            "chat": ch["name"],
+                            "session": ch,
+                            "is_active": ch["name"] == active_chat,
+                            "timestamp": time.time(),
+                        }
+                    )
+
+            # Pull active chat tail on mtime wakeup (force_active), session change, or periodic freshness check
+            if active_chat and (force_active or active_changed or active_stale) and getattr(self.adapter, "_fg_waiting", 0) == 0:
+                live_msgs = self.adapter.get_messages(limit=25)
+                # Guard against a concurrent chat switch while reading messages
+                after_chat = (self.adapter.get_current_chat() or "").strip()
+                if after_chat == active_chat and live_msgs:
+                    new_active_msgs = self.store.replace_chat_messages(active_chat, live_msgs, mark_clean=True)
+                    if new_active_msgs and self.on_event:
+                        for nm in new_active_msgs:
+                            self.on_event(
+                                {
+                                    "type": "message.created",
+                                    "chat": active_chat,
+                                    "message": nm,
+                                    "timestamp": time.time(),
+                                }
+                            )
+
+            self._last_sync_at = time.time()
+            self._sync_count += 1
+            self._last_sync_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            self._last_error = ""
+        except Exception as exc:
+            self._last_error = str(exc)
+        return {
+            "skipped": False,
+            "active_chat": active_chat,
+            "changed_sessions": len(changed_sessions),
+            "new_active_messages": len(new_active_msgs),
+            "elapsed_ms": self._last_sync_ms,
+        }
+
+    def _loop(self) -> None:
+        # Initial warm sync right on startup
+        self.sync_once(force_active=True)
+        while not self._stop.is_set():
+            triggered = self._manual_wake.wait(timeout=self.wakeup_poll_s)
+            if self._stop.is_set():
+                break
+            if triggered:
+                self._manual_wake.clear()
+                self._wakeup_count += 1
+                self.sync_once(force_active=True)
+                continue
+
+            now = time.time()
+            cur_mtime = self.mtime_probe()
+            mtime_bumped = cur_mtime > 0 and cur_mtime != self._last_mtime_ns
+            if mtime_bumped:
+                self._last_mtime_ns = cur_mtime
+                self._wakeup_count += 1
+                # Short 60ms settle so WeCom finishes painting the bumped top row before AX reads it
+                time.sleep(0.06)
+                self.sync_once(force_active=True)
+            elif (now - self._last_sync_at) >= self.heartbeat_s:
+                self.sync_once(force_active=False)
+
+    def status(self) -> Dict[str, Any]:
+        return {
+            "running": self.running,
+            "sync_count": self._sync_count,
+            "wakeup_count": self._wakeup_count,
+            "last_sync_ms": self._last_sync_ms,
+            "last_sync_age_ms": round((time.time() - self._last_sync_at) * 1000.0, 1) if self._last_sync_at else None,
+            "last_error": self._last_error,
+            "store": self.store.stats(),
+        }

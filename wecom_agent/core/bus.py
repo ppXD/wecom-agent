@@ -14,6 +14,7 @@ from typing import Any, Deque, Dict, List, Optional
 from .adapter import BaseIMAdapter
 from .models import IMAdapterError, ListenerEvent
 from .policy import PolicyEngine
+from .shadow import RealtimeShadowSyncer, ShadowStore
 from .timeparse import parse_wecom_timestamp
 
 
@@ -59,13 +60,48 @@ class CommandBus:
         adapter: BaseIMAdapter,
         policy: Optional[PolicyEngine] = None,
         event_bus: Optional[EventBus] = None,
+        shadow: Optional[ShadowStore] = None,
     ) -> None:
         self.adapter = adapter
         self.policy = policy or PolicyEngine()
         self.events = event_bus or EventBus()
+        self.shadow: Optional[ShadowStore] = shadow
+        self.syncer: Optional[RealtimeShadowSyncer] = None
         self._exec_lock = threading.RLock()
         self._audit: Deque[Dict[str, Any]] = deque(maxlen=150)
         self._audit_lock = threading.Lock()
+
+    def enable_shadow(
+        self,
+        db_path: Optional[Any] = None,
+        start_syncer: bool = True,
+        **syncer_kwargs: Any,
+    ) -> ShadowStore:
+        if self.shadow is None:
+            self.shadow = ShadowStore(db_path=db_path)
+        if start_syncer and self.syncer is None:
+            self.syncer = RealtimeShadowSyncer(
+                adapter=self.adapter,
+                store=self.shadow,
+                on_event=self.events.publish,
+                **syncer_kwargs,
+            )
+            self.syncer.start()
+        return self.shadow
+
+    def close_shadow(self) -> None:
+        if self.syncer is not None:
+            self.syncer.stop()
+            self.syncer = None
+        if self.shadow is not None:
+            self.shadow.close()
+            self.shadow = None
+
+    def _wake_shadow(self, chat: str = "") -> None:
+        if self.shadow and chat:
+            self.shadow.mark_dirty(chat)
+        if self.syncer and self.syncer.running:
+            self.syncer.wake()
 
     def audit_log(self, limit: int = 60) -> List[Dict[str, Any]]:
         with self._audit_lock:
@@ -178,7 +214,26 @@ class CommandBus:
             return {"chat_name": cur}, f"chat={cur!r}"
         if action_id == "session.list":
             limit, offset = int(p.get("limit", 30)), int(p.get("offset", 0))
+            freshness = str(p.get("freshness", "auto")).lower()
+            if self.shadow and freshness == "cache":
+                items = self.shadow.list_sessions(limit=limit, offset=offset)
+                return items, f"{len(items)} sessions (cache)"
+            if (
+                self.shadow
+                and freshness == "auto"
+                and offset == 0
+                and self.syncer
+                and self.syncer.running
+                and limit <= self.syncer.top_sessions
+                and (time.time() - self.syncer.last_sync_at) < 1.5
+                and self.syncer.mtime_probe() == self.syncer._last_mtime_ns
+            ):
+                items = self.shadow.list_sessions(limit=limit, offset=0)
+                if items:
+                    return items, f"{len(items)} sessions (shadow-fresh)"
             items = [asdict(s) for s in self.adapter.list_sessions(limit=limit, offset=offset)]
+            if self.shadow and items:
+                self.shadow.upsert_sessions(items, is_top_slice=(offset == 0))
             return items, f"{len(items)} sessions"
         if action_id == "session.unread.list":
             limit = int(p.get("limit", 50))
@@ -201,6 +256,8 @@ class CommandBus:
             ok = self.adapter.switch_chat(target=target, exact=exact, row_index=row_index)
             cur = self.adapter.get_current_chat()
             msgs = [asdict(m) for m in self.adapter.get_messages(limit=limit)] if (ok and include_messages) else []
+            if self.shadow and ok and include_messages and msgs:
+                self.shadow.replace_chat_messages(cur or target, msgs, mark_clean=True)
             return {"switched": ok, "current_chat": cur, "messages": msgs}, f"switched={ok} current={cur!r}"
         if action_id == "session.search":
             keyword = str(p.get("keyword", "")).strip()
@@ -243,6 +300,8 @@ class CommandBus:
                 for s in unread:
                     self.adapter.switch_chat(s.name, exact=True, row_index=s.index)
                     msgs = [asdict(m) for m in self.adapter.get_messages(limit=per_chat)]
+                    if self.shadow:
+                        self.shadow.replace_chat_messages(s.name, msgs, mark_clean=True)
                     digests.append(
                         {
                             "chat": s.name,
@@ -264,8 +323,27 @@ class CommandBus:
         if action_id == "message.list":
             target = p.get("target") or None
             limit = int(p.get("limit", 30))
+            freshness = str(p.get("freshness", "auto")).lower()
+            if self.shadow and freshness == "cache":
+                chat_name = target or self.adapter.get_current_chat()
+                cached = self.shadow.get_messages(chat_name, limit=limit)
+                return {"chat": chat_name, "messages": cached, "source": "shadow"}, f"{len(cached)} msgs (cache)"
+            if (
+                self.shadow
+                and freshness == "auto"
+                and self.syncer
+                and self.syncer.running
+                and self.syncer.mtime_probe() == self.syncer._last_mtime_ns
+            ):
+                chat_name = target or self.adapter.get_current_chat()
+                if chat_name and self.shadow.is_chat_fresh(chat_name, max_age_s=18.0):
+                    cached = self.shadow.get_messages(chat_name, limit=limit)
+                    if cached:
+                        return {"chat": chat_name, "messages": cached, "source": "shadow-fresh"}, f"{len(cached)} msgs (shadow-fresh)"
             msgs = [asdict(m) for m in self.adapter.get_messages(target=target, limit=limit)]
             cur = self.adapter.get_current_chat()
+            if self.shadow and (cur or target):
+                self.shadow.replace_chat_messages(cur or target, msgs, mark_clean=True)
             return {"chat": cur, "messages": msgs}, f"{len(msgs)} msgs from {cur!r}"
         if action_id == "message.list_since":
             target = p.get("target") or None
@@ -331,7 +409,10 @@ class CommandBus:
             pages = int(p.get("pages", 1))
             limit = int(p.get("limit", 60))
             msgs = [asdict(m) for m in self.adapter.load_more_history(pages=pages, limit=limit)]
-            return {"chat": self.adapter.get_current_chat(), "messages": msgs}, f"loaded {len(msgs)} msgs ({pages}p)"
+            cur = self.adapter.get_current_chat()
+            if self.shadow and cur and msgs:
+                self.shadow.replace_chat_messages(cur, msgs, mark_clean=True)
+            return {"chat": cur, "messages": msgs}, f"loaded {len(msgs)} msgs ({pages}p)"
         if action_id == "message.scroll_bottom":
             ok = self.adapter.scroll_messages_bottom()
             return {"ok": ok}, "scrolled to bottom"
@@ -342,6 +423,8 @@ class CommandBus:
         if action_id == "message.voice.transcribe":
             idx = int(p["msg_index"])
             text = self.adapter.transcribe_voice_message(msg_index=idx)
+            if self.shadow:
+                self.shadow.save_transcript(self.adapter.get_current_chat(), idx, text)
             return {"msg_index": idx, "text": text}, f"transcribed {len(text)} chars"
         if action_id == "message.voice.transcribe_batch":
             target = p.get("target") or None
@@ -356,13 +439,16 @@ class CommandBus:
             else:
                 indices = [m.index for m in msgs if m.msg_type == "voice"][-max_count:]
             results = []
+            cur_chat = self.adapter.get_current_chat()
             for idx in indices:
                 try:
                     txt = self.adapter.transcribe_voice_message(msg_index=idx)
+                    if self.shadow and cur_chat:
+                        self.shadow.save_transcript(cur_chat, idx, txt)
                     results.append({"msg_index": idx, "ok": True, "text": txt})
                 except Exception as exc:
                     results.append({"msg_index": idx, "ok": False, "error": str(exc)})
-            return {"chat": self.adapter.get_current_chat(), "count": len(results), "results": results}, f"transcribed {len(results)} voices"
+            return {"chat": cur_chat, "count": len(results), "results": results}, f"transcribed {len(results)} voices"
         if action_id == "message.wait_reply":
             target = p.get("target") or None
             timeout_s = float(p.get("timeout_seconds", 30.0))
@@ -404,6 +490,8 @@ class CommandBus:
             if not content:
                 raise IMAdapterError("content is required", code="INVALID_PARAMS")
             res = self.adapter.send_message(content=content, target=p.get("target") or None, dry_run=bool(p.get("dry_run", False)))
+            if not res.dry_run:
+                self._wake_shadow(res.target)
             return asdict(res), f"{'DRY_RUN' if res.dry_run else 'SENT'} -> {res.target!r}"
         if action_id == "message.send_at":
             content = str(p.get("content", ""))
@@ -411,18 +499,24 @@ class CommandBus:
             if not at_members:
                 raise IMAdapterError("at_members is required", code="INVALID_PARAMS")
             res = self.adapter.send_at_message(content=content, at_members=at_members, target=p.get("target") or None, dry_run=bool(p.get("dry_run", False)))
+            if not res.dry_run:
+                self._wake_shadow(res.target)
             return asdict(res), f"AT {at_members} -> {res.target!r}"
         if action_id == "message.send_image":
             image_path = str(p.get("image_path", "")).strip()
             if not image_path:
                 raise IMAdapterError("image_path is required", code="INVALID_PARAMS")
             res = self.adapter.send_image(image_path=image_path, target=p.get("target") or None, dry_run=bool(p.get("dry_run", False)))
+            if not res.dry_run:
+                self._wake_shadow(res.target)
             return asdict(res), f"{'DRY_RUN ' if res.dry_run else ''}IMG -> {res.target!r}"
         if action_id == "message.send_files":
             filepaths = list(p.get("filepaths") or [])
             if not filepaths:
                 raise IMAdapterError("filepaths is required", code="INVALID_PARAMS")
             res = self.adapter.send_files(filepaths=filepaths, target=p.get("target") or None, dry_run=bool(p.get("dry_run", False)))
+            if not res.dry_run:
+                self._wake_shadow(res.target)
             return asdict(res), f"{'DRY_RUN ' if res.dry_run else ''}FILES({len(filepaths)}) -> {res.target!r}"
         if action_id == "message.quote_reply":
             idx = int(p["msg_index"])
@@ -430,6 +524,8 @@ class CommandBus:
             if not content:
                 raise IMAdapterError("content is required", code="INVALID_PARAMS")
             res = self.adapter.quote_reply(msg_index=idx, content=content, dry_run=bool(p.get("dry_run", False)))
+            if not res.dry_run:
+                self._wake_shadow(res.target)
             return asdict(res), f"QUOTE[{idx}] -> {res.target!r}"
         if action_id == "message.forward":
             idx = int(p["msg_index"])
@@ -441,6 +537,8 @@ class CommandBus:
         if action_id == "message.recall":
             idx = int(p["msg_index"])
             ok = self.adapter.recall_message(msg_index=idx, confirm=bool(p.get("confirm", False)))
+            if ok:
+                self._wake_shadow(self.adapter.get_current_chat())
             return {"ok": ok, "msg_index": idx}, f"recalled[{idx}]={ok}"
 
         # --- 5. Group ---

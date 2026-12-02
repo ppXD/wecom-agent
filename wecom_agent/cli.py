@@ -58,11 +58,13 @@ def main(argv: list[str] | None = None) -> int:
     p_daemon.add_argument("--host", default="127.0.0.1")
     p_daemon.add_argument("--port", type=int, default=8765)
     p_daemon.add_argument("--force-dry-run", action="store_true")
+    p_daemon.add_argument("--no-shadow", action="store_true", help="Disable local Shadow SQLite store and realtime background syncer")
 
     p_web = sub.add_parser("web", help="Start optional official Web Console + local daemon")
     p_web.add_argument("--host", default="127.0.0.1")
     p_web.add_argument("--port", type=int, default=8765)
     p_web.add_argument("--force-dry-run", action="store_true")
+    p_web.add_argument("--no-shadow", action="store_true", help="Disable local Shadow SQLite store and realtime background syncer")
 
     # 2. Universal MCP Server (with optional --tool-families scoping)
     p_mcp = sub.add_parser("mcp", help="Run stdio MCP Server for any AI Agent Harness")
@@ -210,13 +212,20 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd in ("daemon", "web"):
         enable_ui = args.cmd == "web"
+        shadow_enabled = (not getattr(args, "no_shadow", False)) and adapter.adapter_id != "mock"
+        if shadow_enabled:
+            bus.enable_shadow(start_syncer=True)
         server = create_http_server(bus, host=args.host, port=args.port, enable_web_ui=enable_ui)
         mode = "Web Console + Daemon" if enable_ui else "Headless Daemon (API/SSE only)"
-        print(f"wecom-agent ({adapter.adapter_id}) [{mode}] running at http://{args.host}:{args.port}", flush=True)
+        shadow_info = f" | Shadow DB: {bus.shadow.db_path}" if bus.shadow else ""
+        print(f"wecom-agent ({adapter.adapter_id}) [{mode}] running at http://{args.host}:{args.port}{shadow_info}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
+            pass
+        finally:
             adapter.stop_listening()
+            bus.close_shadow()
             server.server_close()
         return 0
 
