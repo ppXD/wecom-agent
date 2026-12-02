@@ -332,3 +332,24 @@ class BaseIMAdapter(ABC):
     def get_messages_background(self, limit: int = 30) -> List[ChatMessage]:
         """Background-priority active-chat read (yields to foreground requests on UI-locked adapters)."""
         return self.get_messages(limit=limit)
+
+    # --- 8. Optional Read-Only Plaintext Local Index Hooks (Zero-UI Auxiliary Metadata) ---
+    def plaintext_index_stats(self) -> Dict[str, Any]:
+        """Return PII-free stats for any unencrypted native local SQLite auxiliary indexes."""
+        return {}
+
+    def search_plaintext_conversations(self, keyword: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+        """List/filter conversation metadata from unencrypted local auxiliary indexes (zero UI touch)."""
+        return []
+
+    def find_cached_media(
+        self,
+        *,
+        filename: Optional[str] = None,
+        ext: Optional[str] = None,
+        min_size: int = 0,
+        max_size: Optional[int] = None,
+        limit: int = 30,
+    ) -> List[Dict[str, Any]]:
+        """Query locally cached media/file metadata from unencrypted local indexes (zero UI touch)."""
+        return []

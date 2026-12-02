@@ -893,31 +893,74 @@ _WECOM_STAT_PATHS: List[str] = []
 def probe_wecom_activity_mtime_ns() -> int:
     """Zero-read filesystem mtime wakeup bell on macOS WeCom container metadata.
 
-    Strictly calls os.stat() only (never opens or reads any WeCom file).
+    Strictly calls os.stat() only on WeCom database/WAL paths (reads only tiny
+    `Profiles/setting.json` every 30s to resolve `CurrentProfile` and avoid stat'ing
+    stale historical profile directories).
     Returns max mtime_ns across watched paths, or 0 if unavailable.
     """
     import glob
+    import json
     import os
 
     global _WECOM_STAT_CACHE_TS, _WECOM_STAT_PATHS
     now = time.time()
     if not _WECOM_STAT_PATHS or (now - _WECOM_STAT_CACHE_TS) > 30.0:
-        base = os.path.expanduser("~/Library/Containers/com.tencent.WeWorkMac/Data/Documents")
+        container = os.path.expanduser("~/Library/Containers/com.tencent.WeWorkMac/Data")
+        base = os.path.join(container, "Documents")
         if not os.path.isdir(base):
             return 0
         found: List[str] = [
             os.path.join(base, "local_storage_index.db"),
             os.path.join(base, "local_storage_index.db-wal"),
         ]
+        active_profile = ""
+        setting_path = os.path.join(base, "Profiles", "setting.json")
+        if os.path.isfile(setting_path):
+            try:
+                with open(setting_path, "r", encoding="utf-8") as fh:
+                    raw = json.load(fh)
+                if isinstance(raw, dict):
+                    cand = str(raw.get("CurrentProfile") or "").strip()
+                    if cand and os.path.isdir(os.path.join(base, "Profiles", cand)):
+                        active_profile = cand
+            except Exception:
+                active_profile = ""
+
+        prof_glob = active_profile if active_profile else "*"
         for pat in (
-            os.path.join(base, "Profiles", "*", "Messages*", "Info.db-wal"),
-            os.path.join(base, "Profiles", "*", "Messages*", "Session.db-wal"),
-            os.path.join(base, "Profiles", "*", "Messages*", "SessionFTS.db-wal"),
-            os.path.join(base, "Profiles", "*", "Messages*", "Info.db"),
-            os.path.join(base, "Profiles", "*", "Messages*", "Session.db"),
+            os.path.join(base, "Profiles", prof_glob, "Messages*", "Info.db-wal"),
+            os.path.join(base, "Profiles", prof_glob, "Messages*", "Session.db-wal"),
+            os.path.join(base, "Profiles", prof_glob, "Messages*", "SessionFTS.db-wal"),
+            os.path.join(base, "Profiles", prof_glob, "Messages*", "Info.db"),
+            os.path.join(base, "Profiles", prof_glob, "Messages*", "Session.db"),
+            os.path.join(base, "Profiles", prof_glob, "Contact", "Contact.db-wal"),
+            os.path.join(base, "Profiles", prof_glob, "ai_chunks_embedding.db-wal"),
         ):
             found.extend(glob.glob(pat)[:8])
-        _WECOM_STAT_PATHS = found
+
+        # Also stat the most recently updated WXWork/Data/<vid>/Data/{message,session}.db if present
+        wx_data = os.path.join(container, "Library", "Application Support", "WXWork", "Data")
+        if os.path.isdir(wx_data):
+            best_pair: List[str] = []
+            best_mt = 0
+            for msg_db in glob.glob(os.path.join(wx_data, "*", "Data", "message.db"))[:12]:
+                try:
+                    mt = os.stat(msg_db).st_mtime_ns
+                    if mt > best_mt:
+                        best_mt = mt
+                        data_dir = os.path.dirname(msg_db)
+                        best_pair = [
+                            msg_db,
+                            f"{msg_db}-wal",
+                            os.path.join(data_dir, "session.db"),
+                            os.path.join(data_dir, "session.db-wal"),
+                        ]
+                except OSError:
+                    pass
+            found.extend(best_pair)
+
+        # Deduplicate preserving order
+        _WECOM_STAT_PATHS = list(dict.fromkeys(found))
         _WECOM_STAT_CACHE_TS = now
 
     max_ns = 0

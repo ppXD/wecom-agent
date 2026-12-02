@@ -429,7 +429,59 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True, auth_token: Option
                     data = {"running": False, "store": bus.shadow.stats()}
                 else:
                     data = {"running": False, "store": None}
+                if hasattr(bus.adapter, "plaintext_index_stats"):
+                    try:
+                        pi = bus.adapter.plaintext_index_stats()
+                        if pi:
+                            data["plaintext_index"] = pi
+                    except Exception:
+                        pass
                 self._send_json({"ok": True, "data": data})
+                return
+
+            if path in ("/api/shadow/index/conversations", "/v1/shadow/index/conversations"):
+                q = (qs.get("q", [""])[0] or qs.get("keyword", [""])[0] or "").strip() or None
+                limit = max(1, min(500, int(qs.get("limit", ["50"])[0])))
+                items = (
+                    bus.adapter.search_plaintext_conversations(keyword=q, limit=limit)
+                    if hasattr(bus.adapter, "search_plaintext_conversations")
+                    else []
+                )
+                self._send_json(
+                    {
+                        "ok": True,
+                        "data": {
+                            "keyword": q or "",
+                            "count": len(items),
+                            "conversations": items,
+                            "source": "plaintext_index",
+                        },
+                    }
+                )
+                return
+
+            if path in ("/api/shadow/index/media", "/v1/shadow/index/media"):
+                filename = (qs.get("filename", [""])[0] or qs.get("q", [""])[0] or "").strip() or None
+                ext = (qs.get("ext", [""])[0] or "").strip() or None
+                min_size = max(0, int(qs.get("min_size", ["0"])[0]))
+                limit = max(1, min(200, int(qs.get("limit", ["30"])[0])))
+                items = (
+                    bus.adapter.find_cached_media(filename=filename, ext=ext, min_size=min_size, limit=limit)
+                    if hasattr(bus.adapter, "find_cached_media")
+                    else []
+                )
+                self._send_json(
+                    {
+                        "ok": True,
+                        "data": {
+                            "filename": filename or "",
+                            "ext": ext or "",
+                            "count": len(items),
+                            "media": items,
+                            "source": "plaintext_index",
+                        },
+                    }
+                )
                 return
 
             if path in ("/api/shadow/sessions", "/v1/shadow/sessions"):

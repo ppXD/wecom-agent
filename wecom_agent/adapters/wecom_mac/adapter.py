@@ -64,6 +64,33 @@ class WeComMacAdapter(BaseIMAdapter):
         self._listening = False
         self._panes_cache: Optional[Dict[str, int]] = None
         self._panes_cache_ts: float = 0.0
+        self._local_index: Optional[Any] = None
+
+    def _get_local_index(self) -> Any:
+        if self._local_index is None:
+            from .local_index import WeComPlaintextIndex
+
+            self._local_index = WeComPlaintextIndex()
+        return self._local_index
+
+    def plaintext_index_stats(self) -> Dict[str, Any]:
+        return self._get_local_index().stats()
+
+    def search_plaintext_conversations(self, keyword: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+        return self._get_local_index().list_conversations(keyword=keyword, limit=limit)
+
+    def find_cached_media(
+        self,
+        *,
+        filename: Optional[str] = None,
+        ext: Optional[str] = None,
+        min_size: int = 0,
+        max_size: Optional[int] = None,
+        limit: int = 30,
+    ) -> List[Dict[str, Any]]:
+        return self._get_local_index().find_cached_media(
+            filename=filename, ext=ext, min_size=min_size, max_size=max_size, limit=limit
+        )
 
     @property
     def adapter_id(self) -> str:
@@ -1878,13 +1905,71 @@ class WeComMacAdapter(BaseIMAdapter):
                         pass
         return {"avatars": avatars, "media": media, "ownership": ownership}
 
+    def _try_extract_from_local_index(self, expected_content: Optional[str], out_dir: str) -> Optional[Dict[str, Any]]:
+        """Zero-UI fast path: resolve cached file cards directly from plaintext `local_storage_index.db`."""
+        if not expected_content:
+            return None
+        m = re.match(r"^\s*\[(?:檔案|文件|附件|File)\]\s+(.+?)(?:\s+\(([^()]+)\))?\s*$", str(expected_content))
+        if not m:
+            return None
+        fname = m.group(1).strip()
+        size_label = (m.group(2) or "").strip()
+        if not fname or "/" in fname or "\\" in fname:
+            return None
+
+        import mimetypes
+        import shutil
+        import uuid
+        from pathlib import Path
+        from .local_index import parse_human_size_bytes
+
+        approx_bytes = parse_human_size_bytes(size_label) if size_label else None
+        hit = self._get_local_index().resolve_cached_file(fname, approx_size_bytes=approx_bytes)
+        if not hit:
+            return None
+        src_path = Path(hit["path"])
+        if not src_path.is_file():
+            return None
+        dest_dir = Path(out_dir)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        stored_name = f"idx_{uuid.uuid4().hex[:8]}_{src_path.name}"
+        dest_path = dest_dir / stored_name
+        shutil.copy2(src_path, dest_path)
+        ext = src_path.suffix.lower()
+        kind = "file"
+        if ext in (".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"):
+            kind = "video"
+        elif ext in (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".heic"):
+            kind = "image"
+        elif ext in (".mp3", ".m4a", ".wav", ".aac", ".ogg", ".flac"):
+            kind = "audio"
+        mime = mimetypes.guess_type(str(dest_path))[0] or "application/octet-stream"
+        size_bytes = dest_path.stat().st_size
+        return {
+            "kind": kind,
+            "path": str(dest_path),
+            "stored_name": stored_name,
+            "name": src_path.name,
+            "filename": src_path.name,
+            "mime": mime,
+            "mime_type": mime,
+            "size": size_bytes,
+            "size_bytes": size_bytes,
+            "source": "local_storage_index",
+            "md5": hit.get("md5", ""),
+        }
+
     def extract_message_media(
         self, msg_index: int, out_dir: str, expected_content: Optional[str] = None
     ) -> Dict[str, Any]:
-        """Scroll message row visible and extract full-res image / MP4 video / file via native WeCom Copy, with visual snapshot fallback."""
+        """Extract cached files via plaintext `local_storage_index.db` when possible, falling back to native WeCom Copy + visual snapshot."""
         import mimetypes
         import uuid
         from pathlib import Path
+
+        idx_hit = self._try_extract_from_local_index(expected_content, out_dir)
+        if idx_hit is not None:
+            return idx_hit
 
         with self._fg_lock():
             msg_index = self._resolve_verified_msg_index(msg_index, expected_content)

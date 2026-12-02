@@ -179,6 +179,56 @@ class CommandBus:
                 }
             )
 
+    def _can_serve_shadow_lockfree(self, action_id: str, raw_params: Dict[str, Any]) -> bool:
+        """Return True iff `action_id` can be answered 100% from Shadow SQLite without touching `_exec_lock` or AX."""
+        if self.shadow is None:
+            return False
+        if action_id == "shadow.status":
+            return True
+        if action_id == "shadow.search" and not raw_params.get("hydrate_if_empty", False):
+            return True
+
+        freshness = str(raw_params.get("freshness", "auto")).lower()
+        if freshness == "live":
+            return False
+
+        if freshness == "cache":
+            if action_id in ("session.list", "session.unread.list"):
+                return True
+            if action_id in ("message.list", "message.filter", "message.export", "message.list_since"):
+                return bool(raw_params.get("target") or (self.syncer and self.syncer.last_active_chat))
+            return False
+
+        # freshness == "auto": only lock-free when mtime bell proves zero WeCom DB writes since last sync
+        if freshness == "auto" and self.syncer is not None and self.syncer.is_mtime_clean():
+            max_age = max(18.0, self.syncer.quiet_heartbeat_s + 5.0)
+            if action_id == "session.list":
+                offset = int(raw_params.get("offset", 0))
+                limit = int(raw_params.get("limit", 30))
+                return offset == 0 and limit <= self.syncer.top_sessions and self.shadow.has_sessions()
+            if action_id == "session.unread.list":
+                limit = int(raw_params.get("limit", 50))
+                return limit <= self.syncer.top_sessions and self.shadow.has_sessions()
+            if action_id in ("message.list", "message.filter", "message.export"):
+                chat_name = str(raw_params.get("target") or self.syncer.last_active_chat or "").strip()
+                return bool(
+                    chat_name
+                    and self.shadow.is_chat_fresh(chat_name, max_age_s=max_age)
+                    and self.shadow.has_messages(chat_name)
+                )
+            if action_id == "message.list_since":
+                chat_name = str(raw_params.get("target") or self.syncer.last_active_chat or "").strip()
+                if not chat_name or not self.shadow.is_chat_fresh(chat_name, max_age_s=max_age):
+                    return False
+                days = float(raw_params.get("days", 7.0))
+                now = datetime.now()
+                cutoff = now - timedelta(days=days)
+                msgs, covers = self.shadow.get_messages_since(
+                    chat_name, cutoff, now=now, limit=int(raw_params.get("limit", 200))
+                )
+                return bool(msgs and covers)
+        return False
+
     def execute(
         self,
         action_id: str,
@@ -190,23 +240,11 @@ class CommandBus:
         t0 = time.perf_counter()
 
         try:
-            if self.syncer is not None and action_id not in ("shadow.status", "shadow.search"):
-                self.syncer.note_foreground_activity()
-
             # Fast lock-free CQRS read path for pure Shadow SQLite queries (never blocks behind AX!)
-            is_pure_shadow_read = (
-                self.shadow is not None
-                and (
-                    action_id == "shadow.status"
-                    or (action_id == "shadow.search" and not raw_params.get("hydrate_if_empty", False))
-                    or (action_id == "session.list" and str(raw_params.get("freshness", "auto")).lower() == "cache")
-                    or (
-                        action_id in ("message.list", "message.filter", "message.export")
-                        and str(raw_params.get("freshness", "auto")).lower() == "cache"
-                        and bool(raw_params.get("target"))
-                    )
-                )
-            )
+            is_pure_shadow_read = self._can_serve_shadow_lockfree(action_id, raw_params)
+
+            if self.syncer is not None and not is_pure_shadow_read:
+                self.syncer.note_foreground_activity()
 
             # Long-waiting `message.wait_reply` and `event.poll` run OUTSIDE `_exec_lock` so they NEVER
             # starve concurrent HTTP / MCP / Web requests while waiting for events.
@@ -544,29 +582,49 @@ class CommandBus:
             freshness = str(p.get("freshness", "auto")).lower()
             if self.shadow and freshness == "cache":
                 items = self.shadow.list_sessions(limit=limit, offset=offset)
+                self.shadow.record_cache_hit()
                 return items, f"{len(items)} sessions (cache)"
             if (
                 self.shadow
                 and freshness == "auto"
                 and offset == 0
                 and self.syncer
-                and self.syncer.running
                 and limit <= self.syncer.top_sessions
-                and (time.time() - self.syncer.last_sync_at) < 1.5
-                and self.syncer.mtime_probe() == self.syncer._last_mtime_ns
+                and self.syncer.is_mtime_clean()
             ):
                 items = self.shadow.list_sessions(limit=limit, offset=0)
                 if items:
+                    self.shadow.record_cache_hit()
                     return items, f"{len(items)} sessions (shadow-fresh)"
             items = [asdict(s) for s in self.adapter.list_sessions(limit=limit, offset=offset)]
-            if self.shadow and items:
-                self.shadow.upsert_sessions(items, is_top_slice=(offset == 0))
+            if self.shadow:
+                self.shadow.record_live_fetch()
+                if items:
+                    self.shadow.upsert_sessions(items, is_top_slice=(offset == 0))
             return items, f"{len(items)} sessions"
 
         def h_unread_list(p: Dict[str, Any]) -> tuple[Any, str]:
             limit = int(p.get("limit", 50))
             include_muted = bool(p.get("include_muted", True))
+            freshness = str(p.get("freshness", "auto")).lower()
+            if self.shadow and freshness == "cache":
+                items = self.shadow.list_unread_sessions(limit=limit, include_muted=include_muted)
+                self.shadow.record_cache_hit()
+                return items, f"{len(items)} unread sessions (cache)"
+            if (
+                self.shadow
+                and freshness == "auto"
+                and self.syncer
+                and limit <= self.syncer.top_sessions
+                and self.syncer.is_mtime_clean()
+                and self.shadow.has_sessions()
+            ):
+                items = self.shadow.list_unread_sessions(limit=limit, include_muted=include_muted)
+                self.shadow.record_cache_hit()
+                return items, f"{len(items)} unread sessions (shadow-fresh)"
             items = [asdict(s) for s in self.adapter.list_unread_sessions(limit=limit, include_muted=include_muted)]
+            if self.shadow:
+                self.shadow.record_live_fetch()
             return items, f"{len(items)} unread sessions"
 
         def h_scroll(p: Dict[str, Any]) -> tuple[Any, str]:
@@ -686,25 +744,29 @@ class CommandBus:
             limit = int(p.get("limit", 30))
             freshness = str(p.get("freshness", "auto")).lower()
             if self.shadow and freshness == "cache":
-                chat_name = target or self.adapter.get_current_chat()
+                chat_name = target or (self.syncer.last_active_chat if self.syncer else "") or self.adapter.get_current_chat()
                 cached = self.shadow.get_messages(chat_name, limit=limit)
+                self.shadow.record_cache_hit()
                 return {"chat": chat_name, "messages": cached, "source": "shadow"}, f"{len(cached)} msgs (cache)"
             if (
                 self.shadow
                 and freshness == "auto"
                 and self.syncer
-                and self.syncer.running
-                and self.syncer.mtime_probe() == self.syncer._last_mtime_ns
+                and self.syncer.is_mtime_clean()
             ):
-                chat_name = target or self.adapter.get_current_chat()
-                if chat_name and self.shadow.is_chat_fresh(chat_name, max_age_s=18.0):
+                chat_name = target or self.syncer.last_active_chat or self.adapter.get_current_chat()
+                max_age = max(18.0, self.syncer.quiet_heartbeat_s + 5.0)
+                if chat_name and self.shadow.is_chat_fresh(chat_name, max_age_s=max_age):
                     cached = self.shadow.get_messages(chat_name, limit=limit)
                     if cached:
+                        self.shadow.record_cache_hit()
                         return {"chat": chat_name, "messages": cached, "source": "shadow-fresh"}, f"{len(cached)} msgs (shadow-fresh)"
             msgs = [asdict(m) for m in self.adapter.get_messages(target=target, limit=limit)]
             cur = self.adapter.get_current_chat()
-            if self.shadow and (cur or target):
-                self.shadow.replace_chat_messages(cur or target, msgs, mark_clean=True)
+            if self.shadow:
+                self.shadow.record_live_fetch()
+                if cur or target:
+                    self.shadow.replace_chat_messages(cur or target, msgs, mark_clean=True)
             return {"chat": cur, "messages": msgs}, f"{len(msgs)} msgs from {cur!r}"
 
         def h_msg_list_since(p: Dict[str, Any]) -> tuple[Any, str]:
@@ -713,14 +775,50 @@ class CommandBus:
             max_pages = int(p.get("max_pages", 8))
             limit = int(p.get("limit", 200))
             restore_chat = bool(p.get("restore_chat", False))
+            freshness = str(p.get("freshness", "auto")).lower()
+            now = datetime.now()
+            cutoff = now - timedelta(days=days)
+
+            # Fast zero-AX Shadow SQLite path when cached history already covers the requested window
+            if self.shadow and freshness == "cache":
+                chat_name = target or (self.syncer.last_active_chat if self.syncer else "") or self.adapter.get_current_chat()
+                filtered, covers = self.shadow.get_messages_since(chat_name, cutoff, now=now, limit=limit)
+                self.shadow.record_cache_hit()
+                return {
+                    "chat": chat_name,
+                    "days": days,
+                    "cutoff_iso": cutoff.isoformat(timespec="seconds"),
+                    "pages_scrolled": 0,
+                    "reached_cutoff": covers,
+                    "total_scanned": len(filtered),
+                    "source": "shadow",
+                    "messages": filtered,
+                }, f"{len(filtered)} msgs in last {days}d (cache)"
+
+            if self.shadow and freshness == "auto" and self.syncer and self.syncer.is_mtime_clean():
+                chat_name = target or self.syncer.last_active_chat
+                max_age = max(18.0, self.syncer.quiet_heartbeat_s + 5.0)
+                if chat_name and self.shadow.is_chat_fresh(chat_name, max_age_s=max_age):
+                    filtered, covers = self.shadow.get_messages_since(chat_name, cutoff, now=now, limit=limit)
+                    if filtered and covers:
+                        self.shadow.record_cache_hit()
+                        return {
+                            "chat": chat_name,
+                            "days": days,
+                            "cutoff_iso": cutoff.isoformat(timespec="seconds"),
+                            "pages_scrolled": 0,
+                            "reached_cutoff": True,
+                            "total_scanned": len(filtered),
+                            "source": "shadow-fresh",
+                            "messages": filtered,
+                        }, f"{len(filtered)} msgs in last {days}d (shadow-fresh)"
+
             original_chat = ""
             if restore_chat:
                 try:
                     original_chat = self.adapter.get_current_chat()
                 except Exception:
                     original_chat = ""
-            now = datetime.now()
-            cutoff = now - timedelta(days=days)
             try:
                 if target:
                     if not self.adapter.switch_chat(target):
@@ -742,15 +840,20 @@ class CommandBus:
                     pages_scrolled += 1
                     if len(msgs) <= prev_count:
                         break
+                msg_dicts = [asdict(m) for m in msgs]
+                if self.shadow:
+                    self.shadow.record_live_fetch()
+                    if cur_chat and msg_dicts:
+                        self.shadow.replace_chat_messages(cur_chat, msg_dicts, mark_clean=True)
                 filtered = []
                 last_dt: Optional[datetime] = None
-                for m in msgs:
-                    if m.time:
-                        dt = parse_wecom_timestamp(m.time, now=now)
+                for m_obj, m_dict in zip(msgs, msg_dicts):
+                    if m_obj.time:
+                        dt = parse_wecom_timestamp(m_obj.time, now=now)
                         if dt is not None:
                             last_dt = dt
                     if last_dt is None or last_dt >= cutoff:
-                        filtered.append(asdict(m))
+                        filtered.append(m_dict)
                 return {
                     "chat": cur_chat,
                     "days": days,
@@ -1141,6 +1244,13 @@ class CommandBus:
                 st = {"running": False, "store": self.shadow.stats()}
             else:
                 st = {"running": False, "store": None}
+            if hasattr(self.adapter, "plaintext_index_stats"):
+                try:
+                    pi = self.adapter.plaintext_index_stats()
+                    if pi:
+                        st["plaintext_index"] = pi
+                except Exception:
+                    pass
             s_cnt = (st.get("store") or {}).get("sessions", 0)
             m_cnt = (st.get("store") or {}).get("messages", 0)
             return st, f"shadow running={st.get('running')} sessions={s_cnt} msgs={m_cnt}"
@@ -1153,6 +1263,8 @@ class CommandBus:
             limit = int(p.get("limit", 30))
             hydrate_if_empty = bool(p.get("hydrate_if_empty", False))
             hits = self.shadow.search_messages(q, chat=chat, limit=limit) if self.shadow else []
+            if self.shadow:
+                self.shadow.record_cache_hit()
             hydrated = False
             if not hits and hydrate_if_empty and chat and self.shadow:
                 orig = ""
@@ -1174,13 +1286,22 @@ class CommandBus:
                             self.adapter.switch_chat(orig, exact=True)
                         except Exception:
                             pass
-            return {
+            indexed_convs: List[Dict[str, Any]] = []
+            if hasattr(self.adapter, "search_plaintext_conversations"):
+                try:
+                    indexed_convs = list(self.adapter.search_plaintext_conversations(keyword=q, limit=min(10, limit)) or [])
+                except Exception:
+                    indexed_convs = []
+            payload: Dict[str, Any] = {
                 "query": q,
                 "chat": chat,
                 "hydrated": hydrated,
                 "count": len(hits),
                 "results": hits,
-            }, f"{len(hits)} hits for {q!r}"
+            }
+            if indexed_convs:
+                payload["indexed_conversations"] = indexed_convs
+            return payload, f"{len(hits)} hits for {q!r}"
 
         self._handlers.update(
             {

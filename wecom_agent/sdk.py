@@ -132,17 +132,17 @@ class WeComAgent:
     def capabilities(self) -> Dict[str, Any]:
         return self.call("system.capabilities")
 
-    def sessions(self, limit: int = 30, offset: int = 0) -> Dict[str, Any]:
-        return self.call("session.list", {"limit": limit, "offset": offset})
+    def sessions(self, limit: int = 30, offset: int = 0, freshness: str = "auto") -> Dict[str, Any]:
+        return self.call("session.list", {"limit": limit, "offset": offset, "freshness": freshness})
 
-    def unread_sessions(self, limit: int = 50, include_muted: bool = True) -> Dict[str, Any]:
-        return self.call("session.unread.list", {"limit": limit, "include_muted": include_muted})
+    def unread_sessions(self, limit: int = 50, include_muted: bool = True, freshness: str = "auto") -> Dict[str, Any]:
+        return self.call("session.unread.list", {"limit": limit, "include_muted": include_muted, "freshness": freshness})
 
     def switch(self, target: str, exact: bool = False, row_index: Optional[int] = None) -> Dict[str, Any]:
         return self.call("session.switch", {"target": target, "exact": exact, "row_index": row_index})
 
-    def messages(self, target: Optional[str] = None, limit: int = 30) -> Dict[str, Any]:
-        return self.call("message.list", {"target": target, "limit": limit})
+    def messages(self, target: Optional[str] = None, limit: int = 30, freshness: str = "auto") -> Dict[str, Any]:
+        return self.call("message.list", {"target": target, "limit": limit, "freshness": freshness})
 
     def filter_messages(
         self,
@@ -227,8 +227,55 @@ class WeComAgent:
     def load_more_history(self, pages: int = 1, limit: int = 60) -> Dict[str, Any]:
         return self.call("message.history.load_more", {"pages": pages, "limit": limit})
 
-    def messages_since(self, target: Optional[str] = None, days: float = 7.0, max_pages: int = 8, limit: int = 200, restore_chat: bool = False) -> Dict[str, Any]:
-        return self.call("message.list_since", {"target": target, "days": days, "max_pages": max_pages, "limit": limit, "restore_chat": restore_chat})
+    def messages_since(
+        self,
+        target: Optional[str] = None,
+        days: float = 7.0,
+        max_pages: int = 8,
+        limit: int = 200,
+        restore_chat: bool = False,
+        freshness: str = "auto",
+    ) -> Dict[str, Any]:
+        return self.call(
+            "message.list_since",
+            {
+                "target": target,
+                "days": days,
+                "max_pages": max_pages,
+                "limit": limit,
+                "restore_chat": restore_chat,
+                "freshness": freshness,
+            },
+        )
+
+    def shadow_status(self) -> Dict[str, Any]:
+        return self.call("shadow.status")
+
+    def search_history(
+        self, query: str, chat: Optional[str] = None, limit: int = 30, hydrate_if_empty: bool = False
+    ) -> Dict[str, Any]:
+        return self.call(
+            "shadow.search",
+            {"query": query, "chat": chat, "limit": limit, "hydrate_if_empty": hydrate_if_empty},
+        )
+
+    def local_conversations(self, keyword: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+        """Read-only lookup over unencrypted native WeCom conversation metadata index (zero UI touch)."""
+        return self.adapter.search_plaintext_conversations(keyword=keyword, limit=limit)
+
+    def local_media(
+        self,
+        *,
+        filename: Optional[str] = None,
+        ext: Optional[str] = None,
+        min_size: int = 0,
+        max_size: Optional[int] = None,
+        limit: int = 30,
+    ) -> List[Dict[str, Any]]:
+        """Read-only lookup over unencrypted native WeCom `local_storage_index.db` (zero UI touch)."""
+        return self.adapter.find_cached_media(
+            filename=filename, ext=ext, min_size=min_size, max_size=max_size, limit=limit
+        )
 
     def unread_digest(self, max_chats: int = 8, messages_per_chat: int = 10, include_muted: bool = False, restore_chat: bool = True) -> Dict[str, Any]:
         return self.call("session.digest", {"max_chats": max_chats, "messages_per_chat": messages_per_chat, "include_muted": include_muted, "restore_chat": restore_chat})

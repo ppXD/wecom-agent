@@ -17,10 +17,12 @@ import sys
 import threading
 import time
 from dataclasses import asdict
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .models import ChatMessage, ChatSession
+from .timeparse import parse_wecom_timestamp
 
 
 DEFAULT_SHADOW_DB = Path.home() / ".wecom-agent" / "shadow.db"
@@ -46,9 +48,21 @@ class ShadowStore:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._max_assets = max_assets
         self._lock = threading.RLock()
+        self._cache_hits = 0
+        self._live_fetches = 0
+        self._incremental_appends = 0
+        self._full_rewrites = 0
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
+
+    def record_cache_hit(self) -> None:
+        with self._lock:
+            self._cache_hits += 1
+
+    def record_live_fetch(self) -> None:
+        with self._lock:
+            self._live_fetches += 1
 
     def _init_schema(self) -> None:
         self._has_fts5 = False
@@ -291,6 +305,76 @@ class ShadowStore:
                 for r in rows
             ]
 
+    def list_unread_sessions(self, limit: int = 50, include_muted: bool = True) -> List[Dict[str, Any]]:
+        """List cached sessions with unread badges (or muted '•' indicator when include_muted=True)."""
+        with self._lock:
+            if include_muted:
+                rows = self._conn.execute(
+                    """
+                    SELECT name, row_index, preview, time_str, unread, pinned, dirty, last_synced_at
+                    FROM sessions
+                    WHERE unread != ''
+                    ORDER BY sort_order ASC, row_index ASC
+                    LIMIT ?
+                    """,
+                    (max(1, limit),),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    """
+                    SELECT name, row_index, preview, time_str, unread, pinned, dirty, last_synced_at
+                    FROM sessions
+                    WHERE unread != '' AND unread != '•'
+                    ORDER BY sort_order ASC, row_index ASC
+                    LIMIT ?
+                    """,
+                    (max(1, limit),),
+                ).fetchall()
+            return [
+                {
+                    "index": int(r["row_index"]),
+                    "name": r["name"],
+                    "preview": r["preview"],
+                    "time": r["time_str"],
+                    "unread": r["unread"],
+                    "pinned": bool(r["pinned"]),
+                    "avatar_rect": None,
+                    "dirty": bool(r["dirty"]),
+                }
+                for r in rows
+            ]
+
+    def search_sessions(self, keyword: str, limit: int = 30) -> List[Dict[str, Any]]:
+        """Fast SQLite session search over cached session names and previews."""
+        q = (keyword or "").strip()
+        if not q:
+            return []
+        like = f"%{q}%"
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT name, row_index, preview, time_str, unread, pinned, dirty, last_synced_at
+                FROM sessions
+                WHERE name LIKE ? OR preview LIKE ?
+                ORDER BY sort_order ASC, row_index ASC
+                LIMIT ?
+                """,
+                (like, like, max(1, limit)),
+            ).fetchall()
+            return [
+                {
+                    "index": int(r["row_index"]),
+                    "name": r["name"],
+                    "preview": r["preview"],
+                    "time": r["time_str"],
+                    "unread": r["unread"],
+                    "pinned": bool(r["pinned"]),
+                    "avatar_rect": None,
+                    "dirty": bool(r["dirty"]),
+                }
+                for r in rows
+            ]
+
     def get_dirty_unread_sessions(self, limit: int = 5, exclude_chat: str = "") -> List[Dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(
@@ -363,6 +447,16 @@ class ShadowStore:
                 (chat,),
             ).fetchone()
             return dict(r) if r else None
+
+    def has_sessions(self) -> bool:
+        with self._lock:
+            return self._conn.execute("SELECT 1 FROM sessions LIMIT 1").fetchone() is not None
+
+    def has_messages(self, chat: str) -> bool:
+        if not chat:
+            return False
+        with self._lock:
+            return self._conn.execute("SELECT 1 FROM messages WHERE chat = ? LIMIT 1", (chat,)).fetchone() is not None
 
     def is_chat_fresh(self, chat: str, max_age_s: float = 3.0) -> bool:
         st = self.get_session_state(chat)
@@ -461,6 +555,7 @@ class ShadowStore:
 
             # Preserve older cached history whenever a recent live tail starts after earlier stored messages
             merged: List[Dict[str, Any]] = normalized
+            append_only_rows: Optional[List[Dict[str, Any]]] = None
             if prev_rows and normalized:
                 first_norm_sig = message_signature(normalized[0])
                 anchor = -1
@@ -468,7 +563,31 @@ class ShadowStore:
                     if prev_sigs[i] == first_norm_sig:
                         anchor = i
                         break
-                if anchor > 0:
+                if anchor >= 0:
+                    overlap_len = len(prev_rows) - anchor
+                    if 0 < overlap_len < len(normalized):
+                        # Check whether the overlapping suffix is 100% identical (including indices & JSON payloads).
+                        # If so, do an O(k) incremental append instead of deleting & re-indexing all N rows in FTS5!
+                        overlap_matches = True
+                        for off in range(overlap_len):
+                            pr = prev_rows[anchor + off]
+                            nm = normalized[off]
+                            if (
+                                int(nm.get("index", -1)) != int(pr["msg_index"])
+                                or message_signature(nm) != pr["msg_sig"]
+                            ):
+                                overlap_matches = False
+                                break
+                            nq = json.dumps(nm.get("quote"), ensure_ascii=False) if nm.get("quote") else None
+                            nr = json.dumps(nm.get("reactions"), ensure_ascii=False) if nm.get("reactions") else None
+                            nc = json.dumps(nm.get("card"), ensure_ascii=False) if nm.get("card") else None
+                            if nq != pr["quote_json"] or nr != pr["reactions_json"] or nc != pr["card_json"]:
+                                overlap_matches = False
+                                break
+                        if overlap_matches:
+                            append_only_rows = normalized[overlap_len:]
+
+                if append_only_rows is None and anchor > 0:
                     prefix: List[Dict[str, Any]] = []
                     for r in prev_rows[:anchor]:
                         prefix.append(
@@ -487,41 +606,81 @@ class ShadowStore:
                         )
                     merged = prefix + normalized
 
-            cur.execute("DELETE FROM messages WHERE chat = ?", (chat,))
-            for pos, m in enumerate(merged):
-                sig = message_signature(m)
-                q = m.get("quote")
-                q_json = json.dumps(q, ensure_ascii=False) if q else None
-                rx = m.get("reactions")
-                rx_json = json.dumps(rx, ensure_ascii=False) if rx else None
-                cd = m.get("card")
-                cd_json = json.dumps(cd, ensure_ascii=False) if cd else None
-                is_self_val = None if m.get("is_self") is None else (1 if m.get("is_self") else 0)
-                tx = str(m.get("_transcript") or tx_by_sig.get(sig, "") or "")
-                cur.execute(
-                    """
-                    INSERT INTO messages (chat, sort_pos, msg_index, msg_sig, msg_type, content, sender, time_str, is_self, quote_json, reactions_json, card_json, transcript, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        chat,
-                        pos,
-                        int(m.get("index", pos)),
-                        sig,
-                        str(m.get("msg_type") or "unknown"),
-                        str(m.get("content") or ""),
-                        str(m.get("sender") or ""),
-                        str(m.get("time") or ""),
-                        is_self_val,
-                        q_json,
-                        rx_json,
-                        cd_json,
-                        tx,
-                        now,
-                    ),
-                )
+            if append_only_rows is not None:
+                base_pos = len(prev_rows)
+                for off, m in enumerate(append_only_rows):
+                    pos = base_pos + off
+                    sig = message_signature(m)
+                    q = m.get("quote")
+                    q_json = json.dumps(q, ensure_ascii=False) if q else None
+                    rx = m.get("reactions")
+                    rx_json = json.dumps(rx, ensure_ascii=False) if rx else None
+                    cd = m.get("card")
+                    cd_json = json.dumps(cd, ensure_ascii=False) if cd else None
+                    is_self_val = None if m.get("is_self") is None else (1 if m.get("is_self") else 0)
+                    tx = str(m.get("_transcript") or tx_by_sig.get(sig, "") or "")
+                    cur.execute(
+                        """
+                        INSERT INTO messages (chat, sort_pos, msg_index, msg_sig, msg_type, content, sender, time_str, is_self, quote_json, reactions_json, card_json, transcript, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            chat,
+                            pos,
+                            int(m.get("index", pos)),
+                            sig,
+                            str(m.get("msg_type") or "unknown"),
+                            str(m.get("content") or ""),
+                            str(m.get("sender") or ""),
+                            str(m.get("time") or ""),
+                            is_self_val,
+                            q_json,
+                            rx_json,
+                            cd_json,
+                            tx,
+                            now,
+                        ),
+                    )
+                self._incremental_appends += 1
+                total_after = base_pos + len(append_only_rows)
+            else:
+                cur.execute("DELETE FROM messages WHERE chat = ?", (chat,))
+                for pos, m in enumerate(merged):
+                    sig = message_signature(m)
+                    q = m.get("quote")
+                    q_json = json.dumps(q, ensure_ascii=False) if q else None
+                    rx = m.get("reactions")
+                    rx_json = json.dumps(rx, ensure_ascii=False) if rx else None
+                    cd = m.get("card")
+                    cd_json = json.dumps(cd, ensure_ascii=False) if cd else None
+                    is_self_val = None if m.get("is_self") is None else (1 if m.get("is_self") else 0)
+                    tx = str(m.get("_transcript") or tx_by_sig.get(sig, "") or "")
+                    cur.execute(
+                        """
+                        INSERT INTO messages (chat, sort_pos, msg_index, msg_sig, msg_type, content, sender, time_str, is_self, quote_json, reactions_json, card_json, transcript, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            chat,
+                            pos,
+                            int(m.get("index", pos)),
+                            sig,
+                            str(m.get("msg_type") or "unknown"),
+                            str(m.get("content") or ""),
+                            str(m.get("sender") or ""),
+                            str(m.get("time") or ""),
+                            is_self_val,
+                            q_json,
+                            rx_json,
+                            cd_json,
+                            tx,
+                            now,
+                        ),
+                    )
+                self._full_rewrites += 1
+                total_after = len(merged)
 
-            if new_tail or len(merged) != len(prev_rows):
+            if new_tail or total_after != len(prev_rows):
                 # Purge index-keyed media thumbnails whenever rows shifted (new msg or history pagination)
                 cur.execute("DELETE FROM assets WHERE asset_key LIKE ?", (f"mthumb:{chat}:%",))
 
@@ -571,6 +730,38 @@ class ShadowStore:
                 item["_transcript"] = r["transcript"]
             out.append(item)
         return out
+
+    def get_messages_since(
+        self,
+        chat: str,
+        cutoff: datetime,
+        *,
+        now: Optional[datetime] = None,
+        limit: int = 500,
+    ) -> Tuple[List[Dict[str, Any]], bool]:
+        """Return `(filtered_messages, covers_cutoff)` from cached Shadow history for `chat`."""
+        if not chat:
+            return [], False
+        ref_now = now or datetime.now()
+        cached = self.get_messages(chat, limit=max(limit, 500))
+        if not cached:
+            return [], False
+        parsed_dates = [
+            dt
+            for m in cached
+            if m.get("time") and (dt := parse_wecom_timestamp(str(m["time"]), now=ref_now)) is not None
+        ]
+        covers_cutoff = bool(parsed_dates and min(parsed_dates) <= cutoff)
+        filtered: List[Dict[str, Any]] = []
+        last_dt: Optional[datetime] = None
+        for m in cached:
+            if m.get("time"):
+                dt = parse_wecom_timestamp(str(m["time"]), now=ref_now)
+                if dt is not None:
+                    last_dt = dt
+            if last_dt is None or last_dt >= cutoff:
+                filtered.append(m)
+        return filtered[-max(1, limit) :], covers_cutoff
 
     def save_transcript(self, chat: str, msg_index: int, transcript: str) -> None:
         if not chat or not transcript:
@@ -760,6 +951,10 @@ class ShadowStore:
             "hydrated_chats": int(h_cnt),
             "messages": int(m_cnt),
             "assets": int(a_cnt),
+            "cache_hits": int(self._cache_hits),
+            "live_fetches": int(self._live_fetches),
+            "incremental_appends": int(self._incremental_appends),
+            "full_rewrites": int(self._full_rewrites),
         }
 
 
@@ -786,6 +981,7 @@ class RealtimeShadowSyncer:
         top_sessions: int = 25,
         wakeup_poll_s: float = 0.18,
         heartbeat_s: float = 3.0,
+        quiet_heartbeat_s: Optional[float] = None,
         sweep_chunk_size: int = 20,
         enable_full_sweep: bool = True,
         enable_idle_hydration: bool = False,
@@ -805,6 +1001,7 @@ class RealtimeShadowSyncer:
         self.top_sessions = top_sessions
         self.wakeup_poll_s = wakeup_poll_s
         self.heartbeat_s = heartbeat_s
+        self.quiet_heartbeat_s = float(quiet_heartbeat_s) if quiet_heartbeat_s is not None else max(float(heartbeat_s), 15.0)
         self.sweep_chunk_size = sweep_chunk_size
         self.enable_full_sweep = enable_full_sweep
         self.enable_idle_hydration = enable_idle_hydration
@@ -814,10 +1011,13 @@ class RealtimeShadowSyncer:
         self._manual_wake = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._last_mtime_ns: int = 0
+        self._last_synced_mtime_ns: int = 0
+        self._last_active_chat: str = ""
         self._last_sync_at: float = 0.0
         self._last_fg_at: float = time.time()
         self._sync_count: int = 0
         self._wakeup_count: int = 0
+        self._ax_heartbeat_skipped: int = 0
         self._last_sync_ms: float = 0.0
         self._last_error: str = ""
         # Full lazy session sweep state
@@ -841,6 +1041,26 @@ class RealtimeShadowSyncer:
     @property
     def last_sync_at(self) -> float:
         return self._last_sync_at
+
+    @property
+    def last_active_chat(self) -> str:
+        return self._last_active_chat
+
+    def is_mtime_clean(self, max_fallback_age_s: float = 1.5) -> bool:
+        """Return True when the shadow store is provably up-to-date with WeCom's on-disk mtime bell.
+
+        When `mtime_probe() > 0` (macOS container WAL stat active), unchanged mtime proves zero DB
+        writes occurred since the last sync, allowing lock-free shadow reads across the full
+        adaptive quiet window without polling AX.
+        """
+        if not self.running or self._sync_count <= 0 or self._last_sync_at <= 0:
+            return False
+        cur_mtime = self.mtime_probe()
+        if self._last_synced_mtime_ns > 0 and cur_mtime > 0:
+            if cur_mtime != self._last_synced_mtime_ns or cur_mtime != self._last_mtime_ns:
+                return False
+            return (time.time() - self._last_sync_at) <= (self.quiet_heartbeat_s + 5.0)
+        return (time.time() - self._last_sync_at) < max_fallback_age_s and cur_mtime == self._last_mtime_ns
 
     def wake(self) -> None:
         """Immediately trigger a delta sync cycle (e.g. after sending a message)."""
@@ -895,6 +1115,7 @@ class RealtimeShadowSyncer:
         if not self._acquire_bus_nonblocking():
             return {"skipped": True}
         t0 = time.perf_counter()
+        pre_sync_mtime = self.mtime_probe()
         changed_sessions: List[Dict[str, Any]] = []
         new_active_msgs: List[Dict[str, Any]] = []
         active_chat = ""
@@ -903,8 +1124,10 @@ class RealtimeShadowSyncer:
             changed_sessions = self.store.upsert_sessions(top, is_top_slice=True)
 
             active_chat = (self.adapter.get_current_chat() or "").strip()
+            if active_chat:
+                self._last_active_chat = active_chat
             active_changed = any(c["name"] == active_chat for c in changed_sessions) if active_chat else False
-            active_stale = bool(active_chat and not self.store.is_chat_fresh(active_chat, max_age_s=15.0))
+            active_stale = bool(active_chat and not self.store.is_chat_fresh(active_chat, max_age_s=max(15.0, self.quiet_heartbeat_s + 2.0)))
 
             # Emit real-time session updates for every changed session (even background ones!)
             if self.on_event:
@@ -949,6 +1172,10 @@ class RealtimeShadowSyncer:
                                 pass
 
             self._last_sync_at = time.time()
+            if pre_sync_mtime > 0:
+                self._last_synced_mtime_ns = pre_sync_mtime
+                if self._last_mtime_ns == 0:
+                    self._last_mtime_ns = pre_sync_mtime
             self._sync_count += 1
             self._last_sync_ms = round((time.perf_counter() - t0) * 1000.0, 1)
             self._last_error = ""
@@ -1104,8 +1331,22 @@ class RealtimeShadowSyncer:
                 time.sleep(0.12)
                 self.sync_once(force_active=True)
             elif (now - self._last_sync_at) >= self.heartbeat_s:
-                self.sync_once(force_active=False)
-                # Lazily sweep deeper sessions ONLY when user is not actively switching/clicking (5s quiet),
+                # Adaptive quiet-heartbeat backoff: when the OS mtime bell is active (> 0), unchanged,
+                # and the active chat is already clean in ShadowStore, skip redundant AX polling until
+                # `quiet_heartbeat_s` elapses (typically 15s instead of 3s -> ~80% fewer idle AX calls).
+                effective_hb = self.heartbeat_s
+                if (
+                    cur_mtime > 0
+                    and cur_mtime == self._last_synced_mtime_ns
+                    and self._sync_count > 0
+                    and (not self._last_active_chat or self.store.is_chat_fresh(self._last_active_chat, max_age_s=self.quiet_heartbeat_s + 2.0))
+                ):
+                    effective_hb = self.quiet_heartbeat_s
+                if (now - self._last_sync_at) >= effective_hb:
+                    self.sync_once(force_active=False)
+                else:
+                    self._ax_heartbeat_skipped += 1
+                # Lazily sweep deeper sessions ONLY when user is not actively switching/clicking (4s quiet),
                 # and once initial full pass finishes, throttle re-sweeps to once every 5 minutes (300s).
                 sweep_cooldown_ok = (self._sweep_passes == 0) or ((now - self._last_sweep_pass_done_at) >= 300.0)
                 if (
@@ -1124,6 +1365,9 @@ class RealtimeShadowSyncer:
             "running": self.running,
             "sync_count": self._sync_count,
             "wakeup_count": self._wakeup_count,
+            "ax_heartbeat_skipped": self._ax_heartbeat_skipped,
+            "quiet_heartbeat_s": self.quiet_heartbeat_s,
+            "last_active_chat": self._last_active_chat,
             "last_sync_ms": self._last_sync_ms,
             "last_sync_age_ms": round((time.time() - self._last_sync_at) * 1000.0, 1) if self._last_sync_at else None,
             "last_error": self._last_error,
