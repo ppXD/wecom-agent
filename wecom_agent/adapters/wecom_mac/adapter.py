@@ -505,8 +505,9 @@ class WeComMacAdapter(BaseIMAdapter):
                 return (pt[1], pt[1] + sz[1])
         return None
 
-    def list_sessions(self, limit: int = 30, offset: int = 0) -> List[ChatSession]:
-        with self._fg_lock():
+    def list_sessions(self, limit: int = 30, offset: int = 0, _bg: bool = False) -> List[ChatSession]:
+        lock_ctx = self._ui_lock if _bg else self._fg_lock()
+        with lock_ctx:
             panes = self._locate_panes()
             table = panes.get("session_table")
             if not table:
@@ -703,9 +704,10 @@ class WeComMacAdapter(BaseIMAdapter):
     # --- 3. Messages: Read & History & Media ---
 
     def get_messages(
-        self, target: Optional[str] = None, limit: int = 30
+        self, target: Optional[str] = None, limit: int = 30, _bg: bool = False
     ) -> List[ChatMessage]:
-        with self._fg_lock():
+        lock_ctx = self._ui_lock if _bg else self._fg_lock()
+        with lock_ctx:
             if target:
                 cur_chat = self.get_current_chat()
                 if cur_chat != target:
@@ -1094,12 +1096,15 @@ class WeComMacAdapter(BaseIMAdapter):
 
             def _scan_visible_slice() -> Tuple[int, int]:
                 """Capture any target rows currently inside vp_y; returns (target_total, remaining_uncached)."""
+                cur_rows = ax.get_rows(table)
+                cur_total = len(cur_rows)
+                cur_end = min(cur_total, end_idx)
                 target_seen = 0
                 remaining = 0
-                for idx in range(offset, end_idx):
+                for idx in range(offset, cur_end):
                     if target_seen >= limit:
                         break
-                    cells = ax.get_children(rows[idx])
+                    cells = ax.get_children(cur_rows[idx])
                     if not cells:
                         continue
                     name = ""
@@ -1112,7 +1117,7 @@ class WeComMacAdapter(BaseIMAdapter):
                             sz = ax.get_size(ch)
                             if sz and 32 <= sz[0] <= 54 and 32 <= sz[1] <= 54:
                                 pt = ax.get_point(ch)
-                                if pt and sa_top <= pt[1] and pt[1] + sz[1] <= sa_bot:
+                                if pt and (sa_top + 4.0) <= pt[1] and (pt[1] + sz[1]) <= (sa_bot - 4.0):
                                     av_rect = (pt[0], pt[1], sz[0], sz[1])
                     if not name:
                         continue
@@ -1141,7 +1146,8 @@ class WeComMacAdapter(BaseIMAdapter):
                             break
                         frac = min(1.0, max(0.0, pos_idx / float(max_scroll_rows)))
                         ax.set_float(sb, "AXValue", frac)
-                        time.sleep(0.05)
+                        # Let AppKit + CoreAnimation finish repainting the scrolled NSTableView before CGWindowListCreateImage
+                        time.sleep(0.14)
                         if self._fg_waiting > 0:
                             break
                         _, rem = _scan_visible_slice()
@@ -1150,6 +1156,7 @@ class WeComMacAdapter(BaseIMAdapter):
                 if sb is not None and orig_scroll is not None:
                     try:
                         ax.set_float(sb, "AXValue", orig_scroll)
+                        time.sleep(0.06)
                     except Exception:
                         pass
         return captured

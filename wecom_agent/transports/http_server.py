@@ -359,7 +359,12 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                                     _MEDIA_CACHE.pop(oldest, None)
                                 _MEDIA_CACHE[cache_key] = (now, png)
                 if png is None and w > 0 and h > 0:
-                    png = bus.adapter.capture_media_thumbnail(x, y, w, h)
+                    ui_lock = getattr(bus.adapter, "_ui_lock", None)
+                    if ui_lock is not None:
+                        with ui_lock:
+                            png = bus.adapter.capture_media_thumbnail(x, y, w, h)
+                    else:
+                        png = bus.adapter.capture_media_thumbnail(x, y, w, h)
                     if png and cache_key:
                         with _MEDIA_CACHE_LOCK:
                             if len(_MEDIA_CACHE) >= _MEDIA_CACHE_MAX:
@@ -369,7 +374,8 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                         if bus.shadow:
                             bus.shadow.put_asset(cache_key, png)
                 if not png:
-                    self.send_error(HTTPStatus.FORBIDDEN, "Screen recording permission required or unsupported")
+                    status_code = HTTPStatus.NOT_FOUND if (cache_key and (w <= 0 or h <= 0)) else HTTPStatus.FORBIDDEN
+                    self.send_error(status_code, "Asset not cached yet" if status_code == HTTPStatus.NOT_FOUND else "Screen recording permission required or unsupported")
                     return
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "image/png")

@@ -91,9 +91,16 @@ class TestRealtimeSyncerAndDirtyBus(unittest.TestCase):
         adapter = MockAdapter()
         bus = CommandBus(adapter)
         mtime = {"val": 100}
-        bus.enable_shadow(db_path=":memory:", start_syncer=False)
-        assert bus.shadow is not None
-        events: list[dict] = []
+        bus.enable_shadow(
+            db_path=":memory:",
+            start_syncer=True,
+            mtime_probe=lambda: mtime["val"],
+            wakeup_poll_s=0.04,
+            heartbeat_s=10.0,
+        )
+        assert bus.shadow is not None and bus.syncer is not None
+        syncer = bus.syncer
+        sub = bus.events.subscribe()
 
         def push_incoming(chat: str, text: str, sender: str = "Teammate") -> None:
             lst = adapter._messages.setdefault(chat, [])
@@ -104,22 +111,23 @@ class TestRealtimeSyncerAndDirtyBus(unittest.TestCase):
                     s.time = "10:05"
                     s.unread = "1"
 
-        syncer = RealtimeShadowSyncer(
-            adapter=adapter,
-            store=bus.shadow,
-            on_event=events.append,
-            mtime_probe=lambda: mtime["val"],
-            wakeup_poll_s=0.04,
-            heartbeat_s=10.0,
-        )
-        bus.syncer = syncer
+        def drain_events() -> list[dict]:
+            out = []
+            while True:
+                try:
+                    out.append(sub.get_nowait())
+                except Exception:
+                    break
+            return out
+
         try:
-            # Initial sync populates shadow cleanly
-            syncer.start()
+            # Initial sync populates shadow cleanly and publishes via real EventBus.publish()
             deadline = time.time() + 2.0
             while syncer._sync_count < 1 and time.time() < deadline:
                 time.sleep(0.02)
             self.assertGreaterEqual(syncer._sync_count, 1)
+            initial_evs = drain_events()
+            self.assertTrue(any(e.get("type") == "session.updated" for e in initial_evs))
 
             # While clean & mtime unchanged, auto freshness serves from shadow (<5ms)
             res_sess = bus.execute("session.list", {"limit": 10, "offset": 0, "freshness": "auto"})
@@ -140,21 +148,34 @@ class TestRealtimeSyncerAndDirtyBus(unittest.TestCase):
             self.assertTrue(res_live["ok"])
             self.assertTrue(any(m["content"] == "realtime hello!" for m in res_live["data"]["messages"]))
 
-            # Inject a second incoming message and let syncer wake via mtime and emit SSE events
-            events.clear()
+            # Inject a second incoming message and let syncer wake via mtime and emit SSE events through EventBus
+            drain_events()
             push_incoming(active_chat, "pushed via sse!")
             mtime["val"] = 300
+            seen: list[dict] = []
             deadline = time.time() + 2.0
-            while not any(e.get("type") == "message.created" for e in events) and time.time() < deadline:
+            while not any(e.get("type") == "message.created" for e in seen) and time.time() < deadline:
+                seen.extend(drain_events())
                 time.sleep(0.02)
-            msg_events = [e for e in events if e.get("type") == "message.created"]
-            self.assertTrue(any(e["message"]["content"] == "pushed via sse!" for e in msg_events))
+            self.assertTrue(any(e.get("type") == "message.created" and e["message"]["content"] == "pushed via sse!" for e in seen))
+
+            # Inject an IDENTICAL duplicate consecutive message ("pushed via sse!" again in same minute)
+            drain_events()
+            push_incoming(active_chat, "pushed via sse!")
+            mtime["val"] = 400
+            seen2: list[dict] = []
+            deadline = time.time() + 2.0
+            while not any(e.get("type") == "message.created" for e in seen2) and time.time() < deadline:
+                seen2.extend(drain_events())
+                time.sleep(0.02)
+            self.assertTrue(any(e.get("type") == "message.created" and e["message"]["content"] == "pushed via sse!" for e in seen2))
 
             # Foreground preemption check: when _fg_waiting > 0, sync_once yields cleanly
             setattr(adapter, "_fg_waiting", 1)
             self.assertTrue(syncer.sync_once()["skipped"])
             setattr(adapter, "_fg_waiting", 0)
         finally:
+            bus.events.unsubscribe(sub)
             bus.close_shadow()
 
 

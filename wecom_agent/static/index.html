@@ -1671,12 +1671,9 @@
     function renderAvatarInner(name, rect) {
       const fallback = `<span>${esc(initials(name))}</span>`;
       if (!screenCaptureEnabled) return fallback;
+      // Always serve session avatars via exact key from serialized sync_avatars / Shadow SQLite
+      // (never pass raw x/y screen rects here, which could race with scrolling and bind the wrong group avatar!)
       const key = encodeURIComponent("sess:" + name);
-      if (rect && rect.w > 0 && rect.h > 0) {
-        const url = `/api/media/crop?x=${rect.x}&y=${rect.y}&w=${rect.w}&h=${rect.h}&key=${key}`;
-        avatarCache[name] = url;
-        return `${fallback}<img src="${url}" loading="lazy" decoding="async" alt="" onerror="this.remove()" />`;
-      }
       const cachedUrl = avatarCache[name] || `/api/media/crop?key=${key}`;
       return `${fallback}<img src="${cachedUrl}" loading="lazy" decoding="async" alt="" onerror="this.remove()" />`;
     }
@@ -1702,6 +1699,27 @@
     let sessionsHasMore = true;
     let isLoadingMoreSessions = false;
     const syncedAvatarVersion = {}; // sessionName -> timestamp version
+    const avatarSyncQueue = [];
+    let isSyncingSessionAvatars = false;
+
+    function queueSessionAvatarSync(offset, limit) {
+      if (!screenCaptureEnabled || limit <= 0) return;
+      avatarSyncQueue.push({ offset, limit });
+      drainSessionAvatarQueue();
+    }
+
+    async function drainSessionAvatarQueue() {
+      if (isSyncingSessionAvatars || !avatarSyncQueue.length) return;
+      isSyncingSessionAvatars = true;
+      try {
+        while (avatarSyncQueue.length) {
+          const job = avatarSyncQueue.shift();
+          await syncSessionAvatars(job.offset, job.limit);
+        }
+      } finally {
+        isSyncingSessionAvatars = false;
+      }
+    }
 
     async function syncSessionAvatars(offset, limit) {
       if (!screenCaptureEnabled || limit <= 0) return;
@@ -1774,8 +1792,8 @@
         renderSessions();
         if (batch && batch.length > 0) {
           const startIdx = Math.min(...batch.map(s => s.index));
-          // Non-blocking background sync of real WeCom avatars (instantly yields if user clicks a chat)
-          setTimeout(() => syncSessionAvatars(startIdx, batch.length), reset ? 120 : 60);
+          // Sequential background sync of real WeCom avatars (serialized so every group gets its exact avatar)
+          setTimeout(() => queueSessionAvatarSync(startIdx, batch.length), reset ? 120 : 60);
           // Immediately prefetch page 2 in background after fast first paint so scrolling feels instantaneous
           if (reset && sessionsHasMore) {
             setTimeout(() => { if (!isLoadingMoreSessions && sessionsHasMore) loadSessions(false); }, 220);
@@ -3114,14 +3132,14 @@
       // Keep in-memory cache fresh for non-active chats too
       if (messagesByChat[chat]) {
         const tail = messagesByChat[chat].slice(-8);
-        if (!tail.some(m => msgSignature(m) === sig)) {
+        if (!tail.some(m => m.index === msg.index && msgSignature(m) === sig)) {
           messagesByChat[chat].push(msg);
         }
       }
 
       if (chat !== currentChat || isSwitching) return;
       const recentTail = currentMessages.slice(-8);
-      if (recentTail.some(m => msgSignature(m) === sig)) return;
+      if (recentTail.some(m => m.index === msg.index && msgSignature(m) === sig)) return;
 
       const wrap = document.getElementById("messagesList");
       const wasNearBottom = (wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight) < 160;

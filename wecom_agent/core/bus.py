@@ -24,8 +24,8 @@ class EventBus:
         self._subscribers: List[queue.Queue] = []
         self._lock = threading.Lock()
 
-    def publish(self, event: ListenerEvent) -> Dict[str, Any]:
-        payload = asdict(event)
+    def publish(self, event: Any) -> Dict[str, Any]:
+        payload = dict(event) if isinstance(event, dict) else asdict(event)
         with self._lock:
             self._history.appendleft(payload)
             dead: List[queue.Queue] = []

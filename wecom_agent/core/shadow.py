@@ -266,20 +266,40 @@ class ShadowStore:
             tx_by_sig = {r["msg_sig"]: r["transcript"] for r in prev_rows if r["transcript"]}
 
             # Detect genuinely new messages appended after the previous tail
+            # Handles both unique messages AND duplicate consecutive messages (e.g. "OK" twice in the same minute)
             new_tail: List[Dict[str, Any]] = []
-            if prev_sigs and normalized:
-                last_prev_sig = prev_sigs[-1]
-                match_pos = -1
-                for i in range(len(normalized) - 1, -1, -1):
-                    if message_signature(normalized[i]) == last_prev_sig:
-                        match_pos = i
-                        break
-                if 0 <= match_pos < len(normalized) - 1:
-                    new_tail = normalized[match_pos + 1 :]
-                elif match_pos == -1:
-                    for m in normalized[-5:]:
-                        if message_signature(m) not in prev_sig_set:
-                            new_tail.append(m)
+            if prev_rows and normalized:
+                prev_last_idx = int(prev_rows[-1]["msg_index"])
+                norm_last_idx = int(normalized[-1].get("index", -1))
+                # Fast & exact path when WeCom's monotonic AXRow index advanced
+                if norm_last_idx > prev_last_idx:
+                    idx_new = [m for m in normalized if int(m.get("index", -1)) > prev_last_idx]
+                    # Sanity check that the item right at prev_last_idx matches prev_sigs[-1] (or didn't completely reset chat)
+                    at_prev = [m for m in normalized if int(m.get("index", -1)) == prev_last_idx]
+                    if idx_new and (not at_prev or message_signature(at_prev[-1]) == prev_sigs[-1]):
+                        new_tail = idx_new
+                if not new_tail:
+                    # Fallback for shifted indices (e.g. after history pagination): match trailing 2-sig suffix first
+                    norm_sigs = [message_signature(m) for m in normalized]
+                    match_pos = -1
+                    if len(prev_sigs) >= 2:
+                        pair = (prev_sigs[-2], prev_sigs[-1])
+                        for i in range(len(norm_sigs) - 1, 0, -1):
+                            if (norm_sigs[i - 1], norm_sigs[i]) == pair:
+                                match_pos = i
+                                break
+                    if match_pos == -1:
+                        last_prev_sig = prev_sigs[-1]
+                        for i in range(len(norm_sigs) - 1, -1, -1):
+                            if norm_sigs[i] == last_prev_sig:
+                                match_pos = i
+                                break
+                    if 0 <= match_pos < len(normalized) - 1:
+                        new_tail = normalized[match_pos + 1 :]
+                    elif match_pos == -1:
+                        for m in normalized[-5:]:
+                            if message_signature(m) not in prev_sig_set:
+                                new_tail.append(m)
 
             # Preserve older cached history whenever a recent live tail starts after earlier stored messages
             merged: List[Dict[str, Any]] = normalized
@@ -594,7 +614,10 @@ class RealtimeShadowSyncer:
         new_active_msgs: List[Dict[str, Any]] = []
         active_chat = ""
         try:
-            top = self.adapter.list_sessions(limit=self.top_sessions, offset=0)
+            try:
+                top = self.adapter.list_sessions(limit=self.top_sessions, offset=0, _bg=True)
+            except TypeError:
+                top = self.adapter.list_sessions(limit=self.top_sessions, offset=0)
             changed_sessions = self.store.upsert_sessions(top, is_top_slice=True)
 
             active_chat = (self.adapter.get_current_chat() or "").strip()
@@ -604,33 +627,42 @@ class RealtimeShadowSyncer:
             # Emit real-time session updates for every changed session (even background ones!)
             if self.on_event:
                 for ch in changed_sessions:
-                    self.on_event(
-                        {
-                            "type": "session.updated",
-                            "chat": ch["name"],
-                            "session": ch,
-                            "is_active": ch["name"] == active_chat,
-                            "timestamp": time.time(),
-                        }
-                    )
+                    try:
+                        self.on_event(
+                            {
+                                "type": "session.updated",
+                                "chat": ch["name"],
+                                "session": ch,
+                                "is_active": ch["name"] == active_chat,
+                                "timestamp": time.time(),
+                            }
+                        )
+                    except Exception:
+                        pass
 
             # Pull active chat tail on mtime wakeup (force_active), session change, or periodic freshness check
             if active_chat and (force_active or active_changed or active_stale) and getattr(self.adapter, "_fg_waiting", 0) == 0:
-                live_msgs = self.adapter.get_messages(limit=25)
+                try:
+                    live_msgs = self.adapter.get_messages(limit=25, _bg=True)
+                except TypeError:
+                    live_msgs = self.adapter.get_messages(limit=25)
                 # Guard against a concurrent chat switch while reading messages
                 after_chat = (self.adapter.get_current_chat() or "").strip()
                 if after_chat == active_chat and live_msgs:
                     new_active_msgs = self.store.replace_chat_messages(active_chat, live_msgs, mark_clean=True)
                     if new_active_msgs and self.on_event:
                         for nm in new_active_msgs:
-                            self.on_event(
-                                {
-                                    "type": "message.created",
-                                    "chat": active_chat,
-                                    "message": nm,
-                                    "timestamp": time.time(),
-                                }
-                            )
+                            try:
+                                self.on_event(
+                                    {
+                                        "type": "message.created",
+                                        "chat": active_chat,
+                                        "message": nm,
+                                        "timestamp": time.time(),
+                                    }
+                                )
+                            except Exception:
+                                pass
 
             self._last_sync_at = time.time()
             self._sync_count += 1
