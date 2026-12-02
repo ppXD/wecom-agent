@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import mimetypes
+import os
 import queue
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -15,9 +18,10 @@ import urllib.request
 import uuid
 from collections import Counter
 from http import HTTPStatus
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
 from ..core.bus import CommandBus
@@ -117,13 +121,148 @@ def _llm_chat_complete(
     return data["choices"][0]["message"]["content"].strip()
 
 
-def make_handler(bus: CommandBus, enable_web_ui: bool = True):
+_LOOPBACK_HOSTS = frozenset(("127.0.0.1", "localhost", "::1", "[::1]"))
+
+
+def default_token_path() -> Path:
+    return Path.home() / ".wecom-agent" / "daemon.token"
+
+
+def ensure_daemon_token(token_path: Optional[Path] = None) -> str:
+    """Load or generate a 256-bit local daemon bearer token stored with 0600 permissions."""
+    env_tok = os.environ.get("WECOM_AGENT_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+    p = token_path or default_token_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(p.parent, 0o700)
+    except OSError:
+        pass
+    if p.is_file():
+        existing = p.read_text(encoding="utf-8").strip()
+        if len(existing) >= 32:
+            try:
+                os.chmod(p, 0o600)
+            except OSError:
+                pass
+            return existing
+    tok = secrets.token_hex(32)
+    fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, (tok + "\n").encode("utf-8"))
+    finally:
+        os.close(fd)
+    try:
+        os.chmod(p, 0o600)
+    except OSError:
+        pass
+    return tok
+
+
+def read_daemon_token(token_path: Optional[Path] = None) -> Optional[str]:
+    """Read local daemon bearer token from WECOM_AGENT_TOKEN env or ~/.wecom-agent/daemon.token."""
+    env_tok = os.environ.get("WECOM_AGENT_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+    p = token_path or default_token_path()
+    if p.is_file():
+        try:
+            tok = p.read_text(encoding="utf-8").strip()
+            return tok or None
+        except OSError:
+            return None
+    return None
+
+
+def make_handler(bus: CommandBus, enable_web_ui: bool = True, auth_token: Optional[str] = None):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         disable_nagle_algorithm = True
 
         def log_message(self, format: str, *args: Any) -> None:
             return
+
+        def _extract_host_name(self, host_hdr: str) -> str:
+            h = (host_hdr or "").strip().lower()
+            if h.startswith("["):
+                return h.split("]", 1)[0] + "]"
+            return h.split(":", 1)[0]
+
+        def _extract_token(self, qs: Optional[Dict[str, Any]] = None) -> str:
+            auth = (self.headers.get("Authorization") or "").strip()
+            if auth.lower().startswith("bearer "):
+                return auth[7:].strip()
+            x_tok = (self.headers.get("X-WeCom-Token") or "").strip()
+            if x_tok:
+                return x_tok
+            if qs:
+                q_tok = (qs.get("token", [""])[0] or "").strip()
+                if q_tok:
+                    return q_tok
+            cookie_hdr = self.headers.get("Cookie") or ""
+            if cookie_hdr:
+                jar: SimpleCookie = SimpleCookie()
+                try:
+                    jar.load(cookie_hdr)
+                    m = jar.get("wecom_agent_token")
+                    if m and m.value:
+                        return m.value.strip()
+                except Exception:
+                    pass
+            return ""
+
+        def _guard_request(self, *, is_write: bool, path: str, qs: Optional[Dict[str, Any]] = None) -> bool:
+            """Enforce loopback Host (anti-DNS-rebinding), Origin/Sec-Fetch-Site/Content-Type (anti-CSRF), and Bearer token."""
+            host_hdr = self.headers.get("Host") or ""
+            if host_hdr:
+                host_only = self._extract_host_name(host_hdr)
+                if host_only not in _LOOPBACK_HOSTS:
+                    self._send_json(
+                        {"ok": False, "error": {"code": "HOST_NOT_ALLOWED", "message": f"Disallowed Host header: {host_hdr}"}},
+                        status=403,
+                    )
+                    return False
+
+            if is_write:
+                sfs = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+                if sfs and sfs not in ("same-origin", "none"):
+                    self._send_json(
+                        {"ok": False, "error": {"code": "CSRF_BLOCKED", "message": f"Cross-site request blocked (Sec-Fetch-Site={sfs})"}},
+                        status=403,
+                    )
+                    return False
+                origin = (self.headers.get("Origin") or "").strip()
+                if origin:
+                    op = urlparse(origin)
+                    srv_port = getattr(self.server, "server_port", None)
+                    origin_host = (op.hostname or "").lower()
+                    if op.scheme != "http" or origin_host not in ("127.0.0.1", "localhost", "::1") or (srv_port and op.port != srv_port):
+                        self._send_json(
+                            {"ok": False, "error": {"code": "CSRF_BLOCKED", "message": f"Cross-origin request blocked (Origin={origin})"}},
+                            status=403,
+                        )
+                        return False
+                    if path != "/api/upload":
+                        ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                        if ctype != "application/json":
+                            self._send_json(
+                                {"ok": False, "error": {"code": "UNSUPPORTED_MEDIA_TYPE", "message": "Browser POST requires Content-Type: application/json"}},
+                                status=415,
+                            )
+                            return False
+
+            if auth_token:
+                public_get = not is_write and path in ("/", "/index.html", "/assets/logo.svg", "/v1/health", "/healthz", "/api/health")
+                if not public_get:
+                    supplied = self._extract_token(qs)
+                    if not supplied or not hmac.compare_digest(supplied, auth_token):
+                        self._send_json(
+                            {"ok": False, "error": {"code": "UNAUTHORIZED", "message": "Missing or invalid daemon bearer token"}},
+                            status=401,
+                        )
+                        return False
+            return True
 
         def _send_json(self, data: Any, status: int = 200) -> None:
             body = json.dumps(data, ensure_ascii=False).encode("utf-8")
@@ -184,20 +323,43 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
             status = 200 if res["ok"] else (400 if err_code == "INVALID_PARAMS" else (403 if err_code == "POLICY_BLOCKED" else 500))
             self._send_json(res, status=status)
 
+        def _send_web_index(self) -> None:
+            idx_path = STATIC_DIR / "index.html"
+            if not idx_path.is_file():
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            html_bytes = idx_path.read_bytes()
+            if auth_token:
+                inject = f"<script>window.__WECOM_AUTH_TOKEN__={json.dumps(auth_token)};</script></head>".encode("utf-8")
+                html_bytes = html_bytes.replace(b"</head>", inject, 1)
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(html_bytes)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            if auth_token:
+                self.send_header("Set-Cookie", f"wecom_agent_token={auth_token}; HttpOnly; SameSite=Strict; Path=/")
+            self.end_headers()
+            self.wfile.write(html_bytes)
+
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
             path = parsed.path
             qs = parse_qs(parsed.query)
+            if not self._guard_request(is_write=False, path=path, qs=qs):
+                return
 
             if path in ("/", "/index.html"):
                 if enable_web_ui:
-                    self._send_file(STATIC_DIR / "index.html", "text/html; charset=utf-8")
+                    self._send_web_index()
                 else:
                     self._send_json(
                         {
                             "ok": True,
                             "mode": "headless_daemon",
                             "adapter": bus.adapter.adapter_id,
+                            "auth_required": bool(auth_token),
                             "endpoints": ["/v1/execute", "/v1/schema", "/v1/events/stream", "/api/status"],
                         }
                     )
@@ -443,6 +605,9 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
         def do_POST(self) -> None:
             parsed = urlparse(self.path)
             path = parsed.path
+            qs = parse_qs(parsed.query)
+            if not self._guard_request(is_write=True, path=path, qs=qs):
+                return
 
             # Silently sync unique speaker avatars AND inline image/sticker/video previews for current chat
             if path == "/api/messages/sync_avatars":
@@ -816,5 +981,9 @@ def create_http_server(
     host: str = "127.0.0.1",
     port: int = 8765,
     enable_web_ui: bool = True,
+    auth_token: Optional[str] = None,
 ) -> ThreadingHTTPServer:
-    return ReusableThreadingHTTPServer((host, port), make_handler(bus, enable_web_ui=enable_web_ui))
+    return ReusableThreadingHTTPServer(
+        (host, port),
+        make_handler(bus, enable_web_ui=enable_web_ui, auth_token=auth_token),
+    )

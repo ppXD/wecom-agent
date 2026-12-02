@@ -1,7 +1,8 @@
-"""Single-writer CommandBus + EventBus dispatching all 38 generic IM actions."""
+"""Single-writer CommandBus (Action Handler Registry) + EventBus dispatching all IM actions."""
 
 from __future__ import annotations
 
+import inspect
 import queue
 import threading
 import time
@@ -9,17 +10,29 @@ import uuid
 from collections import deque
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
-from typing import Any, Deque, Dict, List, Optional
+from typing import Any, Callable, Deque, Dict, List, Optional
 
 from .adapter import BaseIMAdapter
-from .models import IMAdapterError, ListenerEvent
+from .models import IMAdapterError
 from .policy import PolicyEngine
 from .shadow import RealtimeShadowSyncer, ShadowStore
 from .timeparse import parse_wecom_timestamp
 
+ActionHandler = Callable[[Dict[str, Any]], tuple[Any, str]]
+
+
+def _supports_kwarg(fn: Callable[..., Any], name: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+        return name in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+    except Exception:
+        return False
+
 
 class EventBus:
-    def __init__(self, max_history: int = 250) -> None:
+    def __init__(self, max_history: int = 1000) -> None:
         self._history: Deque[Dict[str, Any]] = deque(maxlen=max_history)
         self._subscribers: List[queue.Queue] = []
         self._lock = threading.Lock()
@@ -36,12 +49,25 @@ class EventBus:
                 try:
                     q.put_nowait(payload)
                 except queue.Full:
+                    # Evict oldest item and push an explicit resync_required sentinel before pruning
+                    # so slow SSE clients know they missed frames instead of silently stalling.
+                    try:
+                        q.get_nowait()
+                        q.put_nowait(
+                            {
+                                "type": "resync_required",
+                                "seq": self._seq,
+                                "reason": "subscriber_queue_overflow",
+                            }
+                        )
+                    except Exception:
+                        pass
                     dead.append(q)
             for q in dead:
                 self._subscribers.remove(q)
         return payload
 
-    def since(self, last_seq: int, limit: int = 100) -> List[Dict[str, Any]]:
+    def since(self, last_seq: int, limit: int = 200) -> List[Dict[str, Any]]:
         """Return missed events with seq > last_seq in chronological (oldest -> newest) order."""
         with self._lock:
             missed = [ev for ev in self._history if int(ev.get("seq", 0)) > last_seq]
@@ -80,6 +106,12 @@ class CommandBus:
         self._exec_lock = threading.RLock()
         self._audit: Deque[Dict[str, Any]] = deque(maxlen=150)
         self._audit_lock = threading.Lock()
+        self._handlers: Dict[str, ActionHandler] = {}
+        self._register_builtin_handlers()
+
+    def register_handler(self, action_id: str, handler: ActionHandler) -> None:
+        """Register or override an action handler in the O(1) dispatch table."""
+        self._handlers[action_id] = handler
 
     def enable_shadow(
         self,
@@ -90,6 +122,7 @@ class CommandBus:
         if self.shadow is None:
             self.shadow = ShadowStore(db_path=db_path)
         if start_syncer and self.syncer is None:
+            syncer_kwargs.setdefault("bus_lock", self._exec_lock)
             self.syncer = RealtimeShadowSyncer(
                 adapter=self.adapter,
                 store=self.shadow,
@@ -152,16 +185,23 @@ class CommandBus:
         try:
             if self.syncer is not None and action_id not in ("shadow.status", "shadow.search"):
                 self.syncer.note_foreground_activity()
-            with self._exec_lock:
-                resolved_target = None
-                if action_id.startswith("message.") and not raw_params.get("target") and not raw_params.get("targets"):
-                    try:
-                        resolved_target = self.adapter.get_current_chat()
-                    except Exception:
-                        resolved_target = None
 
-                checked = self.policy.check(action_id, raw_params, resolved_target=resolved_target)
-                data, summary = self._dispatch(action_id, checked)
+            # Long-waiting `message.wait_reply` runs OUTSIDE `_exec_lock` so it NEVER starves
+            # concurrent HTTP / MCP / Web requests while waiting for a reply.
+            if action_id == "message.wait_reply":
+                checked = self.policy.check(action_id, raw_params)
+                data, summary = self._handle_wait_reply_nonblocking(checked)
+            else:
+                with self._exec_lock:
+                    resolved_target = None
+                    if action_id.startswith("message.") and not raw_params.get("target") and not raw_params.get("targets"):
+                        try:
+                            resolved_target = self.adapter.get_current_chat()
+                        except Exception:
+                            resolved_target = None
+
+                    checked = self.policy.check(action_id, raw_params, resolved_target=resolved_target)
+                    data, summary = self._dispatch(action_id, checked)
 
             elapsed = (time.perf_counter() - t0) * 1000
             self._record_audit(req_id, action_id, source, True, elapsed, summary)
@@ -200,31 +240,157 @@ class CommandBus:
             }
 
     def _dispatch(self, action_id: str, p: Dict[str, Any]) -> tuple[Any, str]:
-        # --- 1. System ---
-        if action_id == "system.status":
+        handler = self._handlers.get(action_id)
+        if handler is None:
+            raise IMAdapterError(f"Unknown action: {action_id}", code="UNKNOWN_ACTION")
+        return handler(p)
+
+    # ------------------------------------------------------------------
+    # Shared helpers for exact target switching & post-switch whitelist
+    # ------------------------------------------------------------------
+
+    def _ensure_target(self, target: Optional[str], exact: bool = False) -> str:
+        if target:
+            cur_now = self.adapter.get_current_chat()
+            if cur_now != target:
+                if not self.adapter.switch_chat(target, exact=exact):
+                    raise IMAdapterError(f"無法切換到聊天對象：{target}", code="TARGET_NOT_FOUND")
+            actual = self.adapter.get_current_chat()
+            if exact and actual != target:
+                raise IMAdapterError(
+                    f"目標核對失敗：預期 '{target}'，實際開啟 '{actual}'，已中止操作。",
+                    code="TARGET_MISMATCH",
+                )
+            return actual
+        return self.adapter.get_current_chat()
+
+    def _prepare_write_target(self, action_id: str, target: Optional[str], dry_run: bool) -> str:
+        """Strictly switch (exact=True) and verify actual opened chat against policy whitelist BEFORE sending."""
+        if target:
+            actual = self._ensure_target(target, exact=True)
+        else:
+            actual = self.adapter.get_current_chat()
+        self.policy.verify_resolved_target(action_id, actual, dry_run=dry_run)
+        return actual
+
+    # ------------------------------------------------------------------
+    # Non-blocking wait_reply (never holds _exec_lock while waiting!)
+    # ------------------------------------------------------------------
+
+    def _handle_wait_reply_nonblocking(self, p: Dict[str, Any]) -> tuple[Any, str]:
+        target = p.get("target") or None
+        timeout_s = float(p.get("timeout_seconds", 30.0))
+        poll_s = max(0.05, float(p.get("poll_interval", 1.5)))
+
+        with self._exec_lock:
+            if target:
+                if not self.adapter.switch_chat(target):
+                    raise IMAdapterError(f"無法切換到聊天對象：{target}", code="TARGET_NOT_FOUND")
+            cur_chat = self.adapter.get_current_chat()
+            baseline = self.adapter.get_messages(limit=50)
+            base_len = len(baseline)
+            base_last = baseline[-1].content if baseline else ""
+
+        deadline = time.perf_counter() + timeout_s
+        sub_q = self.events.subscribe()
+        try:
+            while time.perf_counter() < deadline:
+                # 1. Fast path: wake immediately if an EventBus message arrives for cur_chat
+                remaining = deadline - time.perf_counter()
+                if remaining <= 0:
+                    break
+                wait_slice = min(poll_s, remaining)
+                got_event = False
+                try:
+                    ev = sub_q.get(timeout=wait_slice)
+                    if ev.get("type") in ("message.created", "message.received") and ev.get("chat") == cur_chat:
+                        msg = ev.get("message")
+                        if isinstance(msg, dict) and msg.get("is_self") is not True:
+                            return {"chat": cur_chat, "timed_out": False, "replies": [msg]}, "received 1 reply (event)"
+                        got_event = True
+                except queue.Empty:
+                    pass
+
+                # 2. Brief locked poll snapshot (immediately releases _exec_lock!)
+                with self._exec_lock:
+                    if self.adapter.get_current_chat() != cur_chat:
+                        if self.shadow:
+                            cached = self.shadow.get_messages(cur_chat, limit=50)
+                            if len(cached) > base_len or (cached and cached[-1].get("content") != base_last):
+                                new_c = cached[base_len:] if len(cached) > base_len else [cached[-1]]
+                                incoming_c = [m for m in new_c if m.get("is_self") is not True]
+                                if incoming_c:
+                                    return {"chat": cur_chat, "timed_out": False, "replies": incoming_c}, f"received {len(incoming_c)} replies"
+                                base_len = len(cached)
+                                base_last = cached[-1].get("content", "") if cached else ""
+                        continue
+                    cur_msgs = self.adapter.get_messages(limit=50)
+                if len(cur_msgs) > base_len or (cur_msgs and cur_msgs[-1].content != base_last):
+                    new_msgs = cur_msgs[base_len:] if len(cur_msgs) > base_len else [cur_msgs[-1]]
+                    incoming = [asdict(m) for m in new_msgs if m.is_self is not True]
+                    if incoming:
+                        return {"chat": cur_chat, "timed_out": False, "replies": incoming}, f"received {len(incoming)} replies"
+                    base_len = len(cur_msgs)
+                    base_last = cur_msgs[-1].content if cur_msgs else ""
+                elif got_event:
+                    continue
+            return {"chat": cur_chat, "timed_out": True, "replies": []}, f"timeout after {timeout_s}s"
+        finally:
+            self.events.unsubscribe(sub_q)
+
+    # ------------------------------------------------------------------
+    # Declarative Domain Handler Registration
+    # ------------------------------------------------------------------
+
+    def _register_builtin_handlers(self) -> None:
+        self._register_system_handlers()
+        self._register_session_handlers()
+        self._register_message_read_handlers()
+        self._register_message_write_handlers()
+        self._register_group_handlers()
+        self._register_listener_handlers()
+        self._register_shadow_handlers()
+
+    def _register_system_handlers(self) -> None:
+        def h_status(_p: Dict[str, Any]) -> tuple[Any, str]:
             st = self.adapter.status()
             return asdict(st), f"connected={st.connected} chat={st.current_chat!r}"
-        if action_id == "system.capabilities":
+
+        def h_capabilities(_p: Dict[str, Any]) -> tuple[Any, str]:
             cap = self.adapter.capabilities()
             return asdict(cap), f"{len(cap.capabilities)} actions"
-        if action_id == "system.window.activate":
+
+        def h_activate(_p: Dict[str, Any]) -> tuple[Any, str]:
             ok = self.adapter.activate_window()
             return {"ok": ok}, f"activated={ok}"
-        if action_id == "system.window.minimize":
+
+        def h_minimize(_p: Dict[str, Any]) -> tuple[Any, str]:
             ok = self.adapter.minimize_window()
             return {"ok": ok}, f"minimized={ok}"
-        if action_id == "system.nav.switch":
+
+        def h_nav_switch(p: Dict[str, Any]) -> tuple[Any, str]:
             tab = p.get("tab")
             if tab is None:
                 raise IMAdapterError("tab is required", code="INVALID_PARAMS")
             ok = self.adapter.switch_nav_tab(tab)
             return {"ok": ok, "tab": tab}, f"nav={tab!r} ok={ok}"
 
-        # --- 2. Sessions ---
-        if action_id == "session.current":
+        self._handlers.update(
+            {
+                "system.status": h_status,
+                "system.capabilities": h_capabilities,
+                "system.window.activate": h_activate,
+                "system.window.minimize": h_minimize,
+                "system.nav.switch": h_nav_switch,
+            }
+        )
+
+    def _register_session_handlers(self) -> None:
+        def h_current(_p: Dict[str, Any]) -> tuple[Any, str]:
             cur = self.adapter.get_current_chat()
             return {"chat_name": cur}, f"chat={cur!r}"
-        if action_id == "session.list":
+
+        def h_list(p: Dict[str, Any]) -> tuple[Any, str]:
             limit, offset = int(p.get("limit", 30)), int(p.get("offset", 0))
             freshness = str(p.get("freshness", "auto")).lower()
             if self.shadow and freshness == "cache":
@@ -247,17 +413,20 @@ class CommandBus:
             if self.shadow and items:
                 self.shadow.upsert_sessions(items, is_top_slice=(offset == 0))
             return items, f"{len(items)} sessions"
-        if action_id == "session.unread.list":
+
+        def h_unread_list(p: Dict[str, Any]) -> tuple[Any, str]:
             limit = int(p.get("limit", 50))
             include_muted = bool(p.get("include_muted", True))
             items = [asdict(s) for s in self.adapter.list_unread_sessions(limit=limit, include_muted=include_muted)]
             return items, f"{len(items)} unread sessions"
-        if action_id == "session.scroll":
+
+        def h_scroll(p: Dict[str, Any]) -> tuple[Any, str]:
             direction = str(p.get("direction", "down"))
             steps = int(p.get("steps", 5))
             ok = self.adapter.scroll_sessions(direction=direction, steps=steps)
             return {"ok": ok, "direction": direction, "steps": steps}, f"scroll {direction} x{steps}"
-        if action_id == "session.switch":
+
+        def h_switch(p: Dict[str, Any]) -> tuple[Any, str]:
             target = str(p.get("target", "")).strip()
             if not target:
                 raise IMAdapterError("target is required", code="INVALID_PARAMS")
@@ -273,17 +442,20 @@ class CommandBus:
             if self.shadow and ok and include_messages and msgs:
                 self.shadow.replace_chat_messages(cur or target, msgs, mark_clean=True)
             return {"switched": ok, "current_chat": cur, "messages": msgs}, f"switched={ok} current={cur!r}"
-        if action_id == "session.search":
+
+        def h_search(p: Dict[str, Any]) -> tuple[Any, str]:
             keyword = str(p.get("keyword", "")).strip()
             if not keyword:
                 raise IMAdapterError("keyword is required", code="INVALID_PARAMS")
             auto_open = bool(p.get("auto_open", False))
             res = self.adapter.search_sessions(keyword=keyword, auto_open=auto_open)
             return {"keyword": keyword, "results": res}, f"{len(res)} results for {keyword!r}"
-        if action_id == "session.search.clear":
+
+        def h_search_clear(_p: Dict[str, Any]) -> tuple[Any, str]:
             ok = self.adapter.clear_search()
             return {"ok": ok}, "search cleared"
-        if action_id == "session.pin":
+
+        def h_pin(p: Dict[str, Any]) -> tuple[Any, str]:
             target = str(p.get("target", "")).strip()
             pinned = bool(p.get("pinned", True))
             ok = self.adapter.pin_session(target=target, pinned=pinned)
@@ -291,17 +463,20 @@ class CommandBus:
                 self.shadow.mark_pinned(target, pinned)
                 self._wake_shadow()
             return {"ok": ok, "target": target, "pinned": pinned}, f"pin={pinned} {target!r}"
-        if action_id == "session.mute":
+
+        def h_mute(p: Dict[str, Any]) -> tuple[Any, str]:
             target = str(p.get("target", "")).strip()
             muted = bool(p.get("muted", True))
             ok = self.adapter.mute_session(target=target, muted=muted)
             return {"ok": ok, "target": target, "muted": muted}, f"mute={muted} {target!r}"
-        if action_id == "session.mark_read":
+
+        def h_mark_read(p: Dict[str, Any]) -> tuple[Any, str]:
             target = str(p.get("target", "")).strip()
             read = bool(p.get("read", True))
             ok = self.adapter.mark_session_read(target=target, read=read)
             return {"ok": ok, "target": target, "read": read}, f"read={read} {target!r}"
-        if action_id == "session.digest":
+
+        def h_digest(p: Dict[str, Any]) -> tuple[Any, str]:
             max_chats = int(p.get("max_chats", 8))
             per_chat = int(p.get("messages_per_chat", 10))
             include_muted = bool(p.get("include_muted", False))
@@ -334,10 +509,30 @@ class CommandBus:
                         self.adapter.switch_chat(original_chat, exact=True)
                     except Exception:
                         pass
-            return {"unread_count": len(digests), "restored_chat": original_chat if restore_chat else "", "chats": digests}, f"digested {len(digests)} unread chats"
+            return {
+                "unread_count": len(digests),
+                "restored_chat": original_chat if restore_chat else "",
+                "chats": digests,
+            }, f"digested {len(digests)} unread chats"
 
-        # --- 3. Messages: Read & History ---
-        if action_id == "message.list":
+        self._handlers.update(
+            {
+                "session.current": h_current,
+                "session.list": h_list,
+                "session.unread.list": h_unread_list,
+                "session.scroll": h_scroll,
+                "session.switch": h_switch,
+                "session.search": h_search,
+                "session.search.clear": h_search_clear,
+                "session.pin": h_pin,
+                "session.mute": h_mute,
+                "session.mark_read": h_mark_read,
+                "session.digest": h_digest,
+            }
+        )
+
+    def _register_message_read_handlers(self) -> None:
+        def h_msg_list(p: Dict[str, Any]) -> tuple[Any, str]:
             target = p.get("target") or None
             limit = int(p.get("limit", 30))
             freshness = str(p.get("freshness", "auto")).lower()
@@ -362,7 +557,8 @@ class CommandBus:
             if self.shadow and (cur or target):
                 self.shadow.replace_chat_messages(cur or target, msgs, mark_clean=True)
             return {"chat": cur, "messages": msgs}, f"{len(msgs)} msgs from {cur!r}"
-        if action_id == "message.list_since":
+
+        def h_msg_list_since(p: Dict[str, Any]) -> tuple[Any, str]:
             target = p.get("target") or None
             days = float(p.get("days", 7.0))
             max_pages = int(p.get("max_pages", 8))
@@ -397,7 +593,6 @@ class CommandBus:
                     pages_scrolled += 1
                     if len(msgs) <= prev_count:
                         break
-                # Filter messages from the first timestamp >= cutoff onward
                 filtered = []
                 last_dt: Optional[datetime] = None
                 for m in msgs:
@@ -422,15 +617,9 @@ class CommandBus:
                         self.adapter.switch_chat(original_chat, exact=True)
                     except Exception:
                         pass
-        def _ensure_target(t: Optional[str]) -> None:
-            if t:
-                cur_now = self.adapter.get_current_chat()
-                if cur_now != t:
-                    if not self.adapter.switch_chat(t):
-                        raise IMAdapterError(f"無法切換到聊天對象：{t}", code="TARGET_NOT_FOUND")
 
-        if action_id == "message.history.load_more":
-            _ensure_target(p.get("target") or None)
+        def h_load_more(p: Dict[str, Any]) -> tuple[Any, str]:
+            self._ensure_target(p.get("target") or None)
             pages = int(p.get("pages", 1))
             limit = int(p.get("limit", 60))
             msgs = [asdict(m) for m in self.adapter.load_more_history(pages=pages, limit=limit)]
@@ -438,23 +627,27 @@ class CommandBus:
             if self.shadow and cur and msgs:
                 self.shadow.replace_chat_messages(cur, msgs, mark_clean=True)
             return {"chat": cur, "messages": msgs}, f"loaded {len(msgs)} msgs ({pages}p)"
-        if action_id == "message.scroll_bottom":
-            _ensure_target(p.get("target") or None)
+
+        def h_scroll_bottom(p: Dict[str, Any]) -> tuple[Any, str]:
+            self._ensure_target(p.get("target") or None)
             ok = self.adapter.scroll_messages_bottom()
             return {"ok": ok}, "scrolled to bottom"
-        if action_id == "message.copy_text":
-            _ensure_target(p.get("target") or None)
+
+        def h_copy_text(p: Dict[str, Any]) -> tuple[Any, str]:
+            self._ensure_target(p.get("target") or None)
             idx = int(p["msg_index"])
             text = self.adapter.copy_message_text(msg_index=idx)
             return {"msg_index": idx, "text": text}, f"copied {len(text)} chars"
-        if action_id == "message.voice.transcribe":
-            _ensure_target(p.get("target") or None)
+
+        def h_voice_transcribe(p: Dict[str, Any]) -> tuple[Any, str]:
+            self._ensure_target(p.get("target") or None)
             idx = int(p["msg_index"])
             text = self.adapter.transcribe_voice_message(msg_index=idx)
             if self.shadow:
                 self.shadow.save_transcript(self.adapter.get_current_chat(), idx, text)
             return {"msg_index": idx, "text": text}, f"transcribed {len(text)} chars"
-        if action_id == "message.voice.transcribe_batch":
+
+        def h_voice_transcribe_batch(p: Dict[str, Any]) -> tuple[Any, str]:
             target = p.get("target") or None
             if target:
                 if not self.adapter.switch_chat(target):
@@ -477,148 +670,205 @@ class CommandBus:
                 except Exception as exc:
                     results.append({"msg_index": idx, "ok": False, "error": str(exc)})
             return {"chat": cur_chat, "count": len(results), "results": results}, f"transcribed {len(results)} voices"
-        if action_id == "message.wait_reply":
-            target = p.get("target") or None
-            timeout_s = float(p.get("timeout_seconds", 30.0))
-            poll_s = float(p.get("poll_interval", 1.5))
-            if target:
-                if not self.adapter.switch_chat(target):
-                    raise IMAdapterError(f"無法切換到聊天對象：{target}", code="TARGET_NOT_FOUND")
-            cur_chat = self.adapter.get_current_chat()
-            baseline = self.adapter.get_messages(limit=50)
-            base_len = len(baseline)
-            base_last = baseline[-1].content if baseline else ""
-            deadline = time.perf_counter() + timeout_s
-            while time.perf_counter() < deadline:
-                cur_msgs = self.adapter.get_messages(limit=50)
-                if len(cur_msgs) > base_len or (cur_msgs and cur_msgs[-1].content != base_last):
-                    new_msgs = cur_msgs[base_len:] if len(cur_msgs) > base_len else [cur_msgs[-1]]
-                    incoming = [asdict(m) for m in new_msgs if m.is_self is not True]
-                    if incoming:
-                        return {"chat": cur_chat, "timed_out": False, "replies": incoming}, f"received {len(incoming)} replies"
-                    base_len = len(cur_msgs)
-                    base_last = cur_msgs[-1].content if cur_msgs else ""
-                time.sleep(min(poll_s, max(0.05, deadline - time.perf_counter())))
-            return {"chat": cur_chat, "timed_out": True, "replies": []}, f"timeout after {timeout_s}s"
-        if action_id == "message.media.open":
-            target = p.get("target") or None
-            if target and self.adapter.get_current_chat() != target:
-                self.adapter.switch_chat(target)
+
+        def h_media_open(p: Dict[str, Any]) -> tuple[Any, str]:
+            self._ensure_target(p.get("target") or None)
             idx = int(p["msg_index"])
             ok = self.adapter.open_message_media(msg_index=idx)
             return {"ok": ok, "msg_index": idx}, f"opened media row {idx}"
 
-        # --- 4. Messages: Draft, Send & Rich Media ---
-        if action_id == "message.draft.get":
+        self._handlers.update(
+            {
+                "message.list": h_msg_list,
+                "message.list_since": h_msg_list_since,
+                "message.history.load_more": h_load_more,
+                "message.scroll_bottom": h_scroll_bottom,
+                "message.copy_text": h_copy_text,
+                "message.voice.transcribe": h_voice_transcribe,
+                "message.voice.transcribe_batch": h_voice_transcribe_batch,
+                "message.media.open": h_media_open,
+            }
+        )
+
+    def _register_message_write_handlers(self) -> None:
+        def h_draft_get(p: Dict[str, Any]) -> tuple[Any, str]:
             draft = self.adapter.get_draft(target=p.get("target") or None)
             return {"draft": draft}, f"len={len(draft)}"
-        if action_id == "message.draft.set":
+
+        def h_draft_set(p: Dict[str, Any]) -> tuple[Any, str]:
             content = str(p.get("content", ""))
             ok = self.adapter.set_draft(content=content, target=p.get("target") or None)
             return {"ok": ok, "draft": content}, f"draft len={len(content)}"
-        if action_id == "message.send":
+
+        def h_send(p: Dict[str, Any]) -> tuple[Any, str]:
             content = str(p.get("content", ""))
             if not content:
                 raise IMAdapterError("content is required", code="INVALID_PARAMS")
-            res = self.adapter.send_message(content=content, target=p.get("target") or None, dry_run=bool(p.get("dry_run", False)))
+            dry_run = bool(p.get("dry_run", False))
+            target = p.get("target") or None
+            actual = self._prepare_write_target("message.send", target, dry_run=dry_run)
+            res = self.adapter.send_message(content=content, target=actual, dry_run=dry_run)
             if not res.dry_run:
                 self._wake_shadow(res.target)
             return asdict(res), f"{'DRY_RUN' if res.dry_run else 'SENT'} -> {res.target!r}"
-        if action_id == "message.send_at":
+
+        def h_send_at(p: Dict[str, Any]) -> tuple[Any, str]:
             content = str(p.get("content", ""))
             at_members = list(p.get("at_members") or [])
             if not at_members:
                 raise IMAdapterError("at_members is required", code="INVALID_PARAMS")
-            res = self.adapter.send_at_message(content=content, at_members=at_members, target=p.get("target") or None, dry_run=bool(p.get("dry_run", False)))
+            dry_run = bool(p.get("dry_run", False))
+            target = p.get("target") or None
+            actual = self._prepare_write_target("message.send_at", target, dry_run=dry_run)
+            res = self.adapter.send_at_message(content=content, at_members=at_members, target=actual, dry_run=dry_run)
             if not res.dry_run:
                 self._wake_shadow(res.target)
             return asdict(res), f"AT {at_members} -> {res.target!r}"
-        if action_id == "message.send_image":
+
+        def h_send_image(p: Dict[str, Any]) -> tuple[Any, str]:
             image_path = str(p.get("image_path", "")).strip()
             if not image_path:
                 raise IMAdapterError("image_path is required", code="INVALID_PARAMS")
-            res = self.adapter.send_image(image_path=image_path, target=p.get("target") or None, dry_run=bool(p.get("dry_run", False)))
+            dry_run = bool(p.get("dry_run", False))
+            target = p.get("target") or None
+            actual = self._prepare_write_target("message.send_image", target, dry_run=dry_run)
+            res = self.adapter.send_image(image_path=image_path, target=actual, dry_run=dry_run)
             if not res.dry_run:
                 self._wake_shadow(res.target)
             return asdict(res), f"{'DRY_RUN ' if res.dry_run else ''}IMG -> {res.target!r}"
-        if action_id == "message.send_files":
+
+        def h_send_files(p: Dict[str, Any]) -> tuple[Any, str]:
             filepaths = list(p.get("filepaths") or [])
             if not filepaths:
                 raise IMAdapterError("filepaths is required", code="INVALID_PARAMS")
-            res = self.adapter.send_files(filepaths=filepaths, target=p.get("target") or None, dry_run=bool(p.get("dry_run", False)))
+            dry_run = bool(p.get("dry_run", False))
+            target = p.get("target") or None
+            actual = self._prepare_write_target("message.send_files", target, dry_run=dry_run)
+            res = self.adapter.send_files(filepaths=filepaths, target=actual, dry_run=dry_run)
             if not res.dry_run:
                 self._wake_shadow(res.target)
             return asdict(res), f"{'DRY_RUN ' if res.dry_run else ''}FILES({len(filepaths)}) -> {res.target!r}"
-        if action_id == "message.quote_reply":
+
+        def h_quote_reply(p: Dict[str, Any]) -> tuple[Any, str]:
+            dry_run = bool(p.get("dry_run", False))
             target = p.get("target") or None
-            if target and self.adapter.get_current_chat() != target:
-                self.adapter.switch_chat(target)
+            self._prepare_write_target("message.quote_reply", target, dry_run=dry_run)
             idx = int(p["msg_index"])
             content = str(p.get("content", ""))
             if not content:
                 raise IMAdapterError("content is required", code="INVALID_PARAMS")
-            res = self.adapter.quote_reply(msg_index=idx, content=content, dry_run=bool(p.get("dry_run", False)))
+            kwargs: Dict[str, Any] = {"msg_index": idx, "content": content, "dry_run": dry_run}
+            if p.get("expected_content") and _supports_kwarg(self.adapter.quote_reply, "expected_content"):
+                kwargs["expected_content"] = str(p["expected_content"])
+            res = self.adapter.quote_reply(**kwargs)
             if not res.dry_run:
                 self._wake_shadow(res.target)
             return asdict(res), f"QUOTE[{idx}] -> {res.target!r}"
-        if action_id == "message.forward":
+
+        def h_forward(p: Dict[str, Any]) -> tuple[Any, str]:
             target = p.get("target") or None
-            if target and self.adapter.get_current_chat() != target:
-                self.adapter.switch_chat(target)
+            if target:
+                self._ensure_target(target, exact=True)
             idx = int(p["msg_index"])
             targets = list(p.get("targets") or [])
             if not targets:
                 raise IMAdapterError("targets is required", code="INVALID_PARAMS")
-            res = self.adapter.forward_message(msg_index=idx, targets=targets, dry_run=bool(p.get("dry_run", False)))
+            dry_run = bool(p.get("dry_run", False))
+            kwargs: Dict[str, Any] = {"msg_index": idx, "targets": targets, "dry_run": dry_run}
+            if p.get("expected_content") and _supports_kwarg(self.adapter.forward_message, "expected_content"):
+                kwargs["expected_content"] = str(p["expected_content"])
+            res = self.adapter.forward_message(**kwargs)
             return asdict(res), f"FORWARD[{idx}] -> {targets}"
-        if action_id == "message.recall":
+
+        def h_recall(p: Dict[str, Any]) -> tuple[Any, str]:
             target = p.get("target") or None
-            if target and self.adapter.get_current_chat() != target:
-                self.adapter.switch_chat(target)
+            if target:
+                self._ensure_target(target, exact=True)
             idx = int(p["msg_index"])
-            ok = self.adapter.recall_message(msg_index=idx, confirm=bool(p.get("confirm", False)))
+            kwargs: Dict[str, Any] = {"msg_index": idx, "confirm": bool(p.get("confirm", False))}
+            if p.get("expected_content") and _supports_kwarg(self.adapter.recall_message, "expected_content"):
+                kwargs["expected_content"] = str(p["expected_content"])
+            ok = self.adapter.recall_message(**kwargs)
             if ok:
                 self._wake_shadow(self.adapter.get_current_chat())
             return {"ok": ok, "msg_index": idx}, f"recalled[{idx}]={ok}"
 
-        # --- 5. Group ---
-        if action_id == "group.members.list":
+        self._handlers.update(
+            {
+                "message.draft.get": h_draft_get,
+                "message.draft.set": h_draft_set,
+                "message.send": h_send,
+                "message.send_at": h_send_at,
+                "message.send_image": h_send_image,
+                "message.send_files": h_send_files,
+                "message.quote_reply": h_quote_reply,
+                "message.forward": h_forward,
+                "message.recall": h_recall,
+            }
+        )
+
+    def _register_group_handlers(self) -> None:
+        def h_members(p: Dict[str, Any]) -> tuple[Any, str]:
             members = [asdict(m) for m in self.adapter.list_group_members(target=p.get("target") or None, limit=int(p.get("limit", 100)))]
             return {"chat": self.adapter.get_current_chat(), "members": members}, f"{len(members)} members"
-        if action_id == "group.announcement.get":
+
+        def h_announcement(p: Dict[str, Any]) -> tuple[Any, str]:
             text = self.adapter.get_group_announcement(target=p.get("target") or None)
             return {"chat": self.adapter.get_current_chat(), "announcement": text}, f"len={len(text)}"
 
-        # --- 6. Listeners ---
-        if action_id == "listener.list":
+        self._handlers.update(
+            {
+                "group.members.list": h_members,
+                "group.announcement.get": h_announcement,
+            }
+        )
+
+    def _register_listener_handlers(self) -> None:
+        def h_list(_p: Dict[str, Any]) -> tuple[Any, str]:
             st = self.adapter.status()
             mode, filter_mute = self.adapter.get_listen_mode()
             return {"listening": st.listening, "mode": mode, "filter_mute": filter_mute, "listeners": st.listeners}, f"listening={st.listening} mode={mode}"
-        if action_id == "listener.mode.set":
+
+        def h_mode_set(p: Dict[str, Any]) -> tuple[Any, str]:
             mode = str(p.get("mode", "whitelist"))
             filter_mute = bool(p.get("filter_mute", True))
             self.adapter.set_listen_mode(mode=mode, filter_mute=filter_mute)
             return {"mode": mode, "filter_mute": filter_mute}, f"mode={mode} filter_mute={filter_mute}"
-        if action_id == "listener.add":
+
+        def h_add(p: Dict[str, Any]) -> tuple[Any, str]:
             target = str(p.get("target", "")).strip()
             if not target:
                 raise IMAdapterError("target is required", code="INVALID_PARAMS")
             self.adapter.add_listener(target, self.events.publish)
             return {"listeners": self.adapter.list_listeners()}, f"added {target!r}"
-        if action_id == "listener.remove":
+
+        def h_remove(p: Dict[str, Any]) -> tuple[Any, str]:
             target = str(p.get("target", "")).strip()
             self.adapter.remove_listener(target)
             return {"listeners": self.adapter.list_listeners()}, f"removed {target!r}"
-        if action_id == "listener.start":
+
+        def h_start(p: Dict[str, Any]) -> tuple[Any, str]:
             interval = float(p.get("interval", 1.5))
             self.adapter.start_listening(interval=interval)
             return {"listening": True, "interval": interval}, f"started ({interval}s)"
-        if action_id == "listener.stop":
+
+        def h_stop(_p: Dict[str, Any]) -> tuple[Any, str]:
             self.adapter.stop_listening()
             return {"listening": False}, "stopped"
 
-        # --- 7. CQRS Shadow Read-Model ---
-        if action_id == "shadow.status":
+        self._handlers.update(
+            {
+                "listener.list": h_list,
+                "listener.mode.set": h_mode_set,
+                "listener.add": h_add,
+                "listener.remove": h_remove,
+                "listener.start": h_start,
+                "listener.stop": h_stop,
+            }
+        )
+
+    def _register_shadow_handlers(self) -> None:
+        def h_shadow_status(_p: Dict[str, Any]) -> tuple[Any, str]:
             if self.syncer:
                 st = self.syncer.status()
             elif self.shadow:
@@ -628,11 +878,12 @@ class CommandBus:
             s_cnt = (st.get("store") or {}).get("sessions", 0)
             m_cnt = (st.get("store") or {}).get("messages", 0)
             return st, f"shadow running={st.get('running')} sessions={s_cnt} msgs={m_cnt}"
-        if action_id == "shadow.search":
+
+        def h_shadow_search(p: Dict[str, Any]) -> tuple[Any, str]:
             q = str(p.get("query", "")).strip()
             if not q:
                 raise IMAdapterError("query is required", code="INVALID_PARAMS")
-            chat = (p.get("chat") or None)
+            chat = p.get("chat") or None
             limit = int(p.get("limit", 30))
             hydrate_if_empty = bool(p.get("hydrate_if_empty", False))
             hits = self.shadow.search_messages(q, chat=chat, limit=limit) if self.shadow else []
@@ -644,7 +895,7 @@ class CommandBus:
                 except Exception:
                     orig = ""
                 try:
-                    if self.adapter.switch_chat(chat):
+                    if self.adapter.switch_chat(chat, exact=True):
                         live_msgs = [asdict(m) for m in self.adapter.load_more_history(pages=2, limit=120)]
                         cur = self.adapter.get_current_chat() or chat
                         if live_msgs:
@@ -665,4 +916,9 @@ class CommandBus:
                 "results": hits,
             }, f"{len(hits)} hits for {q!r}"
 
-        raise IMAdapterError(f"Unknown action: {action_id}", code="UNKNOWN_ACTION")
+        self._handlers.update(
+            {
+                "shadow.status": h_shadow_status,
+                "shadow.search": h_shadow_search,
+            }
+        )

@@ -1,9 +1,9 @@
-"""Generic BaseIMAdapter contract covering all 38 granular IM operations."""
+"""Generic IM capability protocols (ISP) & BaseIMAdapter contract."""
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Callable, List, Optional, Sequence, Union
+from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, Union, runtime_checkable
 
 from .models import (
     AdapterStatus,
@@ -17,8 +17,111 @@ from .models import (
 )
 
 
+# ---------------------------------------------------------------------------
+# Segregated Capability Protocols (Interface Segregation Principle)
+# Custom adapters or consumers can type-check/implement only what they need.
+# ---------------------------------------------------------------------------
+
+
+@runtime_checkable
+class SessionReadable(Protocol):
+    def get_current_chat(self) -> str: ...
+    def list_sessions(self, limit: int = 30, offset: int = 0) -> List[ChatSession]: ...
+    def list_unread_sessions(self, limit: int = 50, include_muted: bool = True) -> List[ChatSession]: ...
+    def switch_chat(self, target: str, exact: bool = False, row_index: Optional[int] = None) -> bool: ...
+
+
+@runtime_checkable
+class SessionManageable(Protocol):
+    def scroll_sessions(self, direction: str = "down", steps: int = 5) -> bool: ...
+    def search_sessions(self, keyword: str, auto_open: bool = False) -> List[str]: ...
+    def clear_search(self) -> bool: ...
+    def pin_session(self, target: str, pinned: bool = True) -> bool: ...
+    def mute_session(self, target: str, muted: bool = True) -> bool: ...
+    def mark_session_read(self, target: str, read: bool = True) -> bool: ...
+
+
+@runtime_checkable
+class MessageReadable(Protocol):
+    def get_messages(self, target: Optional[str] = None, limit: int = 30) -> List[ChatMessage]: ...
+    def load_more_history(self, pages: int = 1, limit: int = 60) -> List[ChatMessage]: ...
+    def scroll_messages_bottom(self) -> bool: ...
+    def copy_message_text(self, msg_index: int) -> str: ...
+    def transcribe_voice_message(self, msg_index: int) -> str: ...
+
+
+@runtime_checkable
+class MessageWritable(Protocol):
+    def get_draft(self, target: Optional[str] = None) -> str: ...
+    def set_draft(self, content: str, target: Optional[str] = None) -> bool: ...
+    def send_message(self, content: str, target: Optional[str] = None, dry_run: bool = False) -> SendResult: ...
+    def send_at_message(
+        self, content: str, at_members: Sequence[str], target: Optional[str] = None, dry_run: bool = False
+    ) -> SendResult: ...
+    def send_image(self, image_path: str, target: Optional[str] = None, dry_run: bool = False) -> SendResult: ...
+    def send_files(
+        self, filepaths: Sequence[str], target: Optional[str] = None, dry_run: bool = False
+    ) -> SendResult: ...
+    def quote_reply(
+        self, msg_index: int, content: str, dry_run: bool = False, expected_content: Optional[str] = None
+    ) -> SendResult: ...
+    def forward_message(
+        self, msg_index: int, targets: Sequence[str], dry_run: bool = False, expected_content: Optional[str] = None
+    ) -> SendResult: ...
+    def recall_message(
+        self, msg_index: int, confirm: bool = False, expected_content: Optional[str] = None
+    ) -> bool: ...
+
+
+@runtime_checkable
+class MediaCapable(Protocol):
+    def open_message_media(self, msg_index: int) -> bool: ...
+    def capture_media_thumbnail(self, x: float, y: float, w: float, h: float) -> Optional[bytes]: ...
+    def capture_session_avatars(
+        self, offset: int = 0, limit: int = 40, skip_names: Optional[Sequence[str]] = None
+    ) -> Dict[str, bytes]: ...
+    def capture_message_assets(
+        self,
+        limit: int = 40,
+        skip_avatar_keys: Optional[Sequence[str]] = None,
+        skip_media_indices: Optional[Sequence[int]] = None,
+    ) -> Dict[str, Any]: ...
+    def extract_message_media(self, msg_index: int, out_dir: str) -> Dict[str, Any]: ...
+
+
+@runtime_checkable
+class GroupReadable(Protocol):
+    def list_group_members(self, target: Optional[str] = None, limit: int = 100) -> List[MemberInfo]: ...
+    def get_group_announcement(self, target: Optional[str] = None) -> str: ...
+
+
+@runtime_checkable
+class EventListenable(Protocol):
+    def add_listener(self, target: str, callback: Callable[[ListenerEvent], None]) -> None: ...
+    def remove_listener(self, target: str) -> None: ...
+    def list_listeners(self) -> List[str]: ...
+    def set_listen_mode(self, mode: str = "whitelist", filter_mute: bool = True) -> None: ...
+    def get_listen_mode(self) -> tuple[str, bool]: ...
+    def start_listening(self, interval: float = 1.5) -> None: ...
+    def stop_listening(self) -> None: ...
+
+
+@runtime_checkable
+class BackgroundSyncable(Protocol):
+    def activity_fingerprint(self) -> int: ...
+    def session_total_count(self) -> int: ...
+    def user_idle_seconds(self) -> float: ...
+    def has_foreground_waiters(self) -> bool: ...
+    def list_sessions_background(self, limit: int = 30, offset: int = 0) -> List[ChatSession]: ...
+    def get_messages_background(self, limit: int = 30) -> List[ChatMessage]: ...
+
+
 class BaseIMAdapter(ABC):
-    """Abstract base contract implemented by every IM platform adapter."""
+    """Abstract base contract implemented by every IM platform adapter.
+
+    Subclasses only need to implement the minimal abstract core methods; all optional
+    capabilities default cleanly to `CAPABILITY_UNSUPPORTED` or sensible no-ops.
+    """
 
     @property
     @abstractmethod
@@ -158,16 +261,18 @@ class BaseIMAdapter(ABC):
         raise IMAdapterError("send_files not supported", code="CAPABILITY_UNSUPPORTED")
 
     def quote_reply(
-        self, msg_index: int, content: str, dry_run: bool = False
+        self, msg_index: int, content: str, dry_run: bool = False, expected_content: Optional[str] = None
     ) -> SendResult:
         raise IMAdapterError("quote_reply not supported", code="CAPABILITY_UNSUPPORTED")
 
     def forward_message(
-        self, msg_index: int, targets: Sequence[str], dry_run: bool = False
+        self, msg_index: int, targets: Sequence[str], dry_run: bool = False, expected_content: Optional[str] = None
     ) -> SendResult:
         raise IMAdapterError("forward_message not supported", code="CAPABILITY_UNSUPPORTED")
 
-    def recall_message(self, msg_index: int, confirm: bool = False) -> bool:
+    def recall_message(
+        self, msg_index: int, confirm: bool = False, expected_content: Optional[str] = None
+    ) -> bool:
         raise IMAdapterError("recall_message not supported", code="CAPABILITY_UNSUPPORTED")
 
     # --- 5. Group & Contacts ---
@@ -203,7 +308,7 @@ class BaseIMAdapter(ABC):
     @abstractmethod
     def stop_listening(self) -> None: ...
 
-    # --- 7. Generic CQRS Read-Model Sync Hooks (Optional, Platform-Agnostic) ---
+    # --- 7. Generic CQRS Read-Model Sync Hooks (Platform-Agnostic Public Contract) ---
     def activity_fingerprint(self) -> int:
         """Return a cheap monotonic activity token (e.g. OS stat mtime_ns or webhook seq) to wake the CQRS syncer."""
         return 0
@@ -215,3 +320,15 @@ class BaseIMAdapter(ABC):
     def user_idle_seconds(self) -> float:
         """Return seconds since last local user HID activity for safe idle background hydration."""
         return 0.0
+
+    def has_foreground_waiters(self) -> bool:
+        """Return True if a foreground user/API request is currently waiting for adapter access."""
+        return False
+
+    def list_sessions_background(self, limit: int = 30, offset: int = 0) -> List[ChatSession]:
+        """Background-priority session scan (yields to foreground requests on UI-locked adapters)."""
+        return self.list_sessions(limit=limit, offset=offset)
+
+    def get_messages_background(self, limit: int = 30) -> List[ChatMessage]:
+        """Background-priority active-chat read (yields to foreground requests on UI-locked adapters)."""
+        return self.get_messages(limit=limit)

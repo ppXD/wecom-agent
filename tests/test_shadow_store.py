@@ -229,10 +229,13 @@ class TestRealtimeSyncerAndDirtyBus(unittest.TestCase):
                 time.sleep(0.02)
             self.assertTrue(any(e.get("type") == "message.created" and e["message"]["content"] == "pushed via sse!" for e in seen2))
 
-            # Foreground preemption check: when _fg_waiting > 0, sync_once yields cleanly
-            setattr(adapter, "_fg_waiting", 1)
-            self.assertTrue(syncer.sync_once()["skipped"])
-            setattr(adapter, "_fg_waiting", 0)
+            # Foreground preemption check: when has_foreground_waiters() is True, sync_once yields cleanly
+            orig_fg = adapter.has_foreground_waiters
+            adapter.has_foreground_waiters = lambda: True  # type: ignore[method-assign]
+            try:
+                self.assertTrue(syncer.sync_once()["skipped"])
+            finally:
+                adapter.has_foreground_waiters = orig_fg  # type: ignore[method-assign]
 
             # MCP CQRS Shadow tools: shadow.status & shadow.search
             st_res = bus.execute("shadow.status", {})
@@ -244,8 +247,9 @@ class TestRealtimeSyncerAndDirtyBus(unittest.TestCase):
             self.assertTrue(srch_res["ok"])
             self.assertGreaterEqual(srch_res["data"]["count"], 1)
 
-            # Idle dirty-chat hydration: hydrates unread background chat ('研發測試群') and restores original chat!
+            # Idle dirty-chat hydration (opt-in): hydrates unread background chat ('研發測試群') and restores original chat!
             orig_chat = adapter.get_current_chat()
+            syncer.enable_idle_hydration = True
             syncer.idle_hydrate_after_s = 0.0
             syncer._last_fg_at = time.time() - 120.0
             syncer._last_idle_hydrate_at = 0.0

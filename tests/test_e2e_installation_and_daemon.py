@@ -6,12 +6,14 @@ import concurrent.futures
 import json
 import os
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -83,6 +85,50 @@ class TestE2EDaemonAndFreshInstall(unittest.TestCase):
                         time.sleep(0.08)
                 self.assertTrue(healthy, "Real daemon subprocess did not become healthy in time")
 
+                # 1b. Verify daemon auto-created 0600 bearer token and rejects unauthenticated/CSRF/DNS-rebinding calls!
+                token_file = tmp_path / ".wecom-agent" / "daemon.token"
+                self.assertTrue(token_file.is_file(), "Daemon did not create daemon.token")
+                mode_bits = stat.S_IMODE(token_file.stat().st_mode)
+                self.assertEqual(mode_bits, 0o600, f"Expected 0600 on daemon.token, got {oct(mode_bits)}")
+                token = token_file.read_text(encoding="utf-8").strip()
+                self.assertGreaterEqual(len(token), 32)
+                auth_headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+
+                # Unauthenticated /v1/execute -> 401
+                with self.assertRaises(urllib.error.HTTPError) as ctx_401:
+                    req_noauth = urllib.request.Request(
+                        f"{base}/v1/execute",
+                        data=json.dumps({"action": "system.status", "params": {}}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    urllib.request.urlopen(req_noauth, timeout=5)
+                self.assertEqual(ctx_401.exception.code, 401)
+                ctx_401.exception.close()
+
+                # Cross-origin CSRF POST -> 403
+                with self.assertRaises(urllib.error.HTTPError) as ctx_csrf:
+                    req_csrf = urllib.request.Request(
+                        f"{base}/v1/execute",
+                        data=json.dumps({"action": "system.status", "params": {}}).encode("utf-8"),
+                        headers={**auth_headers, "Origin": "https://evil.example"},
+                        method="POST",
+                    )
+                    urllib.request.urlopen(req_csrf, timeout=5)
+                self.assertEqual(ctx_csrf.exception.code, 403)
+                ctx_csrf.exception.close()
+
+                # DNS rebinding Host header -> 403
+                with self.assertRaises(urllib.error.HTTPError) as ctx_host:
+                    req_host = urllib.request.Request(
+                        f"{base}/v1/health",
+                        headers={"Host": "rebind.evil.example"},
+                        method="GET",
+                    )
+                    urllib.request.urlopen(req_host, timeout=5)
+                self.assertEqual(ctx_host.exception.code, 403)
+                ctx_host.exception.close()
+
                 # 2. Enable & start listener on mock chat and open live SSE stream
                 for act, prm in (
                     ("listener.add", {"target": "文件传输助手"}),
@@ -91,7 +137,7 @@ class TestE2EDaemonAndFreshInstall(unittest.TestCase):
                     req_l = urllib.request.Request(
                         f"{base}/v1/execute",
                         data=json.dumps({"action": act, "params": prm}).encode("utf-8"),
-                        headers={"Content-Type": "application/json"},
+                        headers=auth_headers,
                         method="POST",
                     )
                     with urllib.request.urlopen(req_l, timeout=5) as r:
@@ -101,7 +147,8 @@ class TestE2EDaemonAndFreshInstall(unittest.TestCase):
                 sse_ready = threading.Event()
 
                 def _read_sse() -> None:
-                    with urllib.request.urlopen(f"{base}/v1/events/stream", timeout=8) as resp:
+                    req_sse = urllib.request.Request(f"{base}/v1/events/stream", headers={"Authorization": f"Bearer {token}"})
+                    with urllib.request.urlopen(req_sse, timeout=8) as resp:
                         cur_id = ""
                         for raw in resp:
                             line = raw.decode("utf-8").strip()
@@ -119,6 +166,7 @@ class TestE2EDaemonAndFreshInstall(unittest.TestCase):
                 self.assertTrue(sse_ready.wait(timeout=4.0), "SSE stream did not connect")
 
                 # 3. Spawn real MCP stdio proxy subprocess pointing at the real daemon process
+                #    (automatically reads $HOME/.wecom-agent/daemon.token!)
                 mcp = subprocess.Popen(
                     [sys.executable, "-m", "wecom_agent.cli", "--adapter", "mock", "mcp", "--daemon-url", base],
                     cwd=str(tmp_path),
@@ -168,7 +216,10 @@ class TestE2EDaemonAndFreshInstall(unittest.TestCase):
                 self.assertFalse(send2_res["result"]["isError"])
 
                 replayed: list[dict] = []
-                req_replay = urllib.request.Request(f"{base}/v1/events/stream", headers={"Last-Event-ID": first_id})
+                req_replay = urllib.request.Request(
+                    f"{base}/v1/events/stream",
+                    headers={"Last-Event-ID": first_id, "Authorization": f"Bearer {token}"},
+                )
                 with urllib.request.urlopen(req_replay, timeout=5) as resp:
                     for raw in resp:
                         line = raw.decode("utf-8").strip()
@@ -187,11 +238,15 @@ class TestE2EDaemonAndFreshInstall(unittest.TestCase):
                         req = urllib.request.Request(
                             f"{base}/v1/execute",
                             data=json.dumps({"action": "message.send", "params": {"target": "文件传输助手", "content": f"e2e-burst-{i}"}}).encode("utf-8"),
-                            headers={"Content-Type": "application/json"},
+                            headers=auth_headers,
                             method="POST",
                         )
                     elif i % 3 == 1:
-                        req = urllib.request.Request(f"{base}/v1/sessions?limit=10", method="GET")
+                        req = urllib.request.Request(
+                            f"{base}/v1/sessions?limit=10",
+                            headers={"Authorization": f"Bearer {token}"},
+                            method="GET",
+                        )
                     else:
                         req = urllib.request.Request(f"{base}/v1/health", method="GET")
                     with urllib.request.urlopen(req, timeout=8) as r:

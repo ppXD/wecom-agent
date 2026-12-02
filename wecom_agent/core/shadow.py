@@ -485,7 +485,7 @@ class ShadowStore:
                                 "_transcript": r["transcript"] or "",
                             }
                         )
-                    merged = (prefix + normalized)[-500:]
+                    merged = prefix + normalized
 
             cur.execute("DELETE FROM messages WHERE chat = ?", (chat,))
             for pos, m in enumerate(merged):
@@ -788,12 +788,14 @@ class RealtimeShadowSyncer:
         heartbeat_s: float = 2.0,
         sweep_chunk_size: int = 60,
         enable_full_sweep: bool = True,
-        enable_idle_hydration: bool = True,
+        enable_idle_hydration: bool = False,
         idle_hydrate_after_s: float = 45.0,
+        bus_lock: Optional[threading.RLock] = None,
     ) -> None:
         self.adapter = adapter
         self.store = store
         self.on_event = on_event
+        self._bus_lock = bus_lock
         if mtime_probe is not None:
             self.mtime_probe = mtime_probe
         elif hasattr(adapter, "activity_fingerprint"):
@@ -857,20 +859,46 @@ class RealtimeShadowSyncer:
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=timeout)
 
+    def _has_fg_waiters(self) -> bool:
+        if hasattr(self.adapter, "has_foreground_waiters"):
+            try:
+                return bool(self.adapter.has_foreground_waiters())
+            except Exception:
+                return False
+        return False
+
+    def _acquire_bus_nonblocking(self) -> bool:
+        if self._bus_lock is None:
+            return True
+        return bool(self._bus_lock.acquire(blocking=False))
+
+    def _release_bus(self) -> None:
+        if self._bus_lock is not None:
+            self._bus_lock.release()
+
+    def _list_sessions_bg(self, limit: int, offset: int) -> List[Any]:
+        if hasattr(self.adapter, "list_sessions_background"):
+            return self.adapter.list_sessions_background(limit=limit, offset=offset)
+        return self.adapter.list_sessions(limit=limit, offset=offset)
+
+    def _get_messages_bg(self, limit: int) -> List[Any]:
+        if hasattr(self.adapter, "get_messages_background"):
+            return self.adapter.get_messages_background(limit=limit)
+        return self.adapter.get_messages(limit=limit)
+
     def sync_once(self, force_active: bool = False) -> Dict[str, Any]:
         """Run a single lightweight delta sync of top sessions + active chat tail."""
-        # Yield cleanly if a foreground user/API request is currently waiting
-        if getattr(self.adapter, "_fg_waiting", 0) > 0:
+        # Yield cleanly if a foreground user/API request is waiting or holding CommandBus lock
+        if self._has_fg_waiters():
+            return {"skipped": True}
+        if not self._acquire_bus_nonblocking():
             return {"skipped": True}
         t0 = time.perf_counter()
         changed_sessions: List[Dict[str, Any]] = []
         new_active_msgs: List[Dict[str, Any]] = []
         active_chat = ""
         try:
-            try:
-                top = self.adapter.list_sessions(limit=self.top_sessions, offset=0, _bg=True)
-            except TypeError:
-                top = self.adapter.list_sessions(limit=self.top_sessions, offset=0)
+            top = self._list_sessions_bg(limit=self.top_sessions, offset=0)
             changed_sessions = self.store.upsert_sessions(top, is_top_slice=True)
 
             active_chat = (self.adapter.get_current_chat() or "").strip()
@@ -899,11 +927,8 @@ class RealtimeShadowSyncer:
                         pass
 
             # Pull active chat tail on mtime wakeup (force_active), session change, or periodic freshness check
-            if active_chat and (force_active or active_changed or active_stale) and getattr(self.adapter, "_fg_waiting", 0) == 0:
-                try:
-                    live_msgs = self.adapter.get_messages(limit=25, _bg=True)
-                except TypeError:
-                    live_msgs = self.adapter.get_messages(limit=25)
+            if active_chat and (force_active or active_changed or active_stale) and not self._has_fg_waiters():
+                live_msgs = self._get_messages_bg(limit=25)
                 # Guard against a concurrent chat switch while reading messages
                 after_chat = (self.adapter.get_current_chat() or "").strip()
                 if after_chat == active_chat and live_msgs:
@@ -928,6 +953,8 @@ class RealtimeShadowSyncer:
             self._last_error = ""
         except Exception as exc:
             self._last_error = str(exc)
+        finally:
+            self._release_bus()
         return {
             "skipped": False,
             "active_chat": active_chat,
@@ -937,8 +964,10 @@ class RealtimeShadowSyncer:
         }
 
     def sweep_next_session_slice(self) -> int:
-        """Lazily sweep the next chunk of deeper sessions (beyond top_sessions) into ShadowStore in exact WeCom order."""
-        if not self.enable_full_sweep or getattr(self.adapter, "_fg_waiting", 0) > 0:
+        """Lazily sweep the next chunk of deeper sessions (beyond top_sessions) into ShadowStore in exact order."""
+        if not self.enable_full_sweep or self._has_fg_waiters():
+            return 0
+        if not self._acquire_bus_nonblocking():
             return 0
         try:
             if self._sweep_offset <= self.top_sessions:
@@ -947,12 +976,9 @@ class RealtimeShadowSyncer:
                     self._sweep_total_rows = int(self.adapter.session_total_count() or 0)
                 elif hasattr(self.adapter, "get_session_total_count"):
                     self._sweep_total_rows = int(self.adapter.get_session_total_count() or 0)
-            try:
-                batch = self.adapter.list_sessions(limit=self.sweep_chunk_size, offset=self._sweep_offset, _bg=True)
-            except TypeError:
-                batch = self.adapter.list_sessions(limit=self.sweep_chunk_size, offset=self._sweep_offset)
+            batch = self._list_sessions_bg(limit=self.sweep_chunk_size, offset=self._sweep_offset)
             if not batch:
-                # Reached the end of WeCom's session_table — wrap around cleanly
+                # Reached the end of session_table — wrap around cleanly
                 if self._sweep_passes >= 0 and self._sweep_started_at > 0 and self._sweep_offset > self.top_sessions:
                     self.store.prune_stale_sessions(self._sweep_started_at)
                 self._sweep_offset = self.top_sessions
@@ -977,10 +1003,12 @@ class RealtimeShadowSyncer:
             return len(batch)
         except Exception:
             return 0
+        finally:
+            self._release_bus()
 
     def idle_hydrate_one(self) -> Optional[str]:
-        """When the user is idle, silently hydrate 1 dirty unread background chat into ShadowStore and restore active chat."""
-        if not self.enable_idle_hydration or getattr(self.adapter, "_fg_waiting", 0) > 0:
+        """Opt-in: when the user is idle, hydrate 1 dirty unread background chat into ShadowStore and restore active chat."""
+        if not self.enable_idle_hydration or self._has_fg_waiters():
             return None
         now = time.time()
         if (now - self._last_idle_hydrate_at) < 4.0:
@@ -1000,6 +1028,8 @@ class RealtimeShadowSyncer:
         effective_idle = min(fg_idle, os_idle)
         if effective_idle < self.idle_hydrate_after_s:
             return None
+        if not self._acquire_bus_nonblocking():
+            return None
 
         orig_chat = ""
         try:
@@ -1010,15 +1040,12 @@ class RealtimeShadowSyncer:
             target = candidates[0]
             t_name = str(target["name"])
             t_idx = int(target["row_index"])
-            if getattr(self.adapter, "_fg_waiting", 0) > 0:
+            if self._has_fg_waiters():
                 return None
             switched = self.adapter.switch_chat(t_name, exact=True, row_index=t_idx)
             if not switched:
                 return None
-            try:
-                live_msgs = self.adapter.get_messages(limit=25, _bg=True)
-            except TypeError:
-                live_msgs = self.adapter.get_messages(limit=25)
+            live_msgs = self._get_messages_bg(limit=25)
             after = (self.adapter.get_current_chat() or "").strip()
             if after == t_name and live_msgs:
                 new_msgs = self.store.replace_chat_messages(t_name, live_msgs, mark_clean=True)
@@ -1050,6 +1077,7 @@ class RealtimeShadowSyncer:
                         self.adapter.switch_chat(orig_chat, exact=True)
                 except Exception:
                     pass
+            self._release_bus()
 
     def _loop(self) -> None:
         # Initial warm sync right on startup

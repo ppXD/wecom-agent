@@ -2,9 +2,12 @@
 
 Architecture:
 - Reads tool definitions directly from `wecom_agent/spec/actions.schema.json` (Single Source of Truth).
-- If a local `wecom-agent web` daemon is running (default `http://127.0.0.1:8765`), proxies every
-  tool call through `/v1/execute` so Web, Apps, and multiple AI Harnesses share ONE CommandBus lock!
-- If no daemon is running, lazily boots an in-process CommandBus with `create_adapter()`.
+- If a local `wecom-agent web` / `daemon` is running (default `http://127.0.0.1:8765`), proxies every
+  tool call through `/v1/execute` with automatic Bearer token auth (`~/.wecom-agent/daemon.token`)
+  so Web, Apps, and multiple AI Harnesses share ONE CommandBus lock!
+- If no daemon is running, lazily boots an in-process CommandBus with `PolicyConfig.from_env_and_file()`.
+- Strips UI-only screen coordinates (`media_rect`, `avatar_rect`, reaction `rect`) and emits compact
+  JSON to minimize LLM token consumption.
 """
 
 from __future__ import annotations
@@ -19,9 +22,32 @@ from typing import Any, Dict, List, Optional, Sequence
 from .. import __version__
 from ..adapters import create_adapter
 from ..core.bus import CommandBus
+from ..core.policy import PolicyConfig, PolicyEngine
 from ..harnesses.exporter import filter_actions
+from .http_server import read_daemon_token
 
 SPEC_PATH = Path(__file__).resolve().parent.parent / "spec" / "actions.schema.json"
+_UI_ONLY_KEYS = frozenset(("media_rect", "avatar_rect"))
+
+
+def _sanitize_for_llm(obj: Any) -> Any:
+    """Recursively strip UI-only screen coordinate fields so MCP tool output stays token-lean."""
+    if isinstance(obj, dict):
+        cleaned: Dict[str, Any] = {}
+        for k, v in obj.items():
+            if k in _UI_ONLY_KEYS:
+                continue
+            if k == "reactions" and isinstance(v, list):
+                cleaned[k] = [
+                    {rk: rv for rk, rv in item.items() if rk != "rect"} if isinstance(item, dict) else item
+                    for item in v
+                ]
+            else:
+                cleaned[k] = _sanitize_for_llm(v)
+        return cleaned
+    if isinstance(obj, list):
+        return [_sanitize_for_llm(item) for item in obj]
+    return obj
 
 
 def load_action_specs(tool_families: Optional[Sequence[str]] = None) -> List[Dict[str, Any]]:
@@ -36,17 +62,22 @@ class MCPStdioServer:
         daemon_url: Optional[str] = "http://127.0.0.1:8765",
         bus: Optional[CommandBus] = None,
         tool_families: Optional[Sequence[str]] = None,
+        policy: Optional[PolicyEngine] = None,
+        auth_token: Optional[str] = None,
     ) -> None:
         self._adapter_name = adapter_name
         self._daemon_url = daemon_url.rstrip("/") if daemon_url else None
         self._bus = bus
+        self._policy = policy
+        self._auth_token = auth_token
         self._specs = load_action_specs(tool_families=tool_families)
         self._mcp_to_action = {s["mcp_name"]: s["id"] for s in self._specs}
 
     def _get_local_bus(self) -> CommandBus:
         if self._bus is None:
             adapter = create_adapter(self._adapter_name)
-            self._bus = CommandBus(adapter)
+            pol = self._policy or PolicyEngine(PolicyConfig.from_env_and_file())
+            self._bus = CommandBus(adapter, policy=pol)
         return self._bus
 
     def _execute_action(self, action_id: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -57,15 +88,32 @@ class MCPStdioServer:
                     {"action": action_id, "params": arguments, "source": "mcp"},
                     ensure_ascii=False,
                 ).encode("utf-8")
+                headers = {"Content-Type": "application/json"}
+                tok = self._auth_token or read_daemon_token()
+                if tok:
+                    headers["Authorization"] = f"Bearer {tok}"
                 req = urllib.request.Request(
                     f"{self._daemon_url}/v1/execute",
                     data=body,
-                    headers={"Content-Type": "application/json"},
+                    headers=headers,
                     method="POST",
                 )
                 req_timeout = max(30.0, float(arguments.get("timeout_seconds", 0) or 0) + 10.0)
                 with urllib.request.urlopen(req, timeout=req_timeout) as resp:
                     return json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as http_err:
+                try:
+                    raw = http_err.read().decode("utf-8")
+                    parsed = json.loads(raw)
+                    if isinstance(parsed, dict) and "ok" in parsed:
+                        return parsed
+                except Exception:
+                    pass
+                return {
+                    "ok": False,
+                    "action": action_id,
+                    "error": {"code": f"HTTP_{http_err.code}", "message": str(http_err)},
+                }
             except (urllib.error.URLError, TimeoutError, ConnectionError):
                 pass
         return self._get_local_bus().execute(action_id, arguments, source="mcp")
@@ -121,6 +169,7 @@ class MCPStdioServer:
                     "error": {"code": -32601, "message": f"Unknown tool: {tool_name}"},
                 }
             res = self._execute_action(action_id, arguments)
+            lean_res = _sanitize_for_llm(res)
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
@@ -128,7 +177,7 @@ class MCPStdioServer:
                     "content": [
                         {
                             "type": "text",
-                            "text": json.dumps(res, ensure_ascii=False, indent=2),
+                            "text": json.dumps(lean_res, ensure_ascii=False, separators=(",", ":")),
                         }
                     ],
                     "isError": not res.get("ok", False),
@@ -144,15 +193,17 @@ class MCPStdioServer:
         }
 
     def serve_stdio(self) -> None:
-        for line in sys.stdin:
-            line = line.strip()
+        for raw_line in sys.stdin:
+            line = raw_line.strip()
             if not line:
                 continue
             try:
-                msg = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            resp = self.handle_request(msg)
-            if resp is not None:
-                sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+                req = json.loads(line)
+                resp = self.handle_request(req)
+                if resp is not None:
+                    sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+                    sys.stdout.flush()
+            except Exception as exc:
+                err_resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32603, "message": str(exc)}}
+                sys.stdout.write(json.dumps(err_resp, ensure_ascii=False) + "\n")
                 sys.stdout.flush()

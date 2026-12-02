@@ -521,6 +521,15 @@ class WeComMacAdapter(BaseIMAdapter):
                 return (pt[1], pt[1] + sz[1])
         return None
 
+    def has_foreground_waiters(self) -> bool:
+        return self._fg_waiting > 0
+
+    def list_sessions_background(self, limit: int = 30, offset: int = 0) -> List[ChatSession]:
+        return self.list_sessions(limit=limit, offset=offset, _bg=True)
+
+    def get_messages_background(self, limit: int = 30) -> List[ChatMessage]:
+        return self.get_messages(limit=limit, _bg=True)
+
     def list_sessions(self, limit: int = 30, offset: int = 0, _bg: bool = False) -> List[ChatSession]:
         lock_ctx = self._ui_lock if _bg else self._fg_lock()
         with lock_ctx:
@@ -694,18 +703,21 @@ class WeComMacAdapter(BaseIMAdapter):
     ) -> bool:
         with self._fg_lock():
             panes = self._locate_panes()
-            title_field = panes.get("chat_title_field")
             target_row = self._find_session_row(target, exact=exact, row_index=row_index)
             if target_row is not None:
                 err = ax.set_bool(target_row, "AXSelected", True)
                 if err == 0:
                     self._invalidate_panes_cache()
+                    matched = False
                     for _ in range(12):
                         time.sleep(0.04)
                         self._invalidate_panes_cache()
-                        cur = self.get_current_chat()
-                        if cur and (cur == target or target in cur):
+                        cur = (self.get_current_chat() or "").strip()
+                        if cur and ((exact and cur == target) or (not exact and (cur == target or target in cur))):
+                            matched = True
                             break
+                    if exact and not matched:
+                        return False
                     # Anchor switched chat at bottom (latest messages) and allow brief layout settle
                     panes_after = self._locate_panes(force_refresh=True)
                     sb_after = panes_after.get("msg_scrollbar")
@@ -723,7 +735,9 @@ class WeComMacAdapter(BaseIMAdapter):
             time.sleep(0.5)
             ax.send_key_to_pid(self.pid, ax.KEYCODE_RETURN)
             time.sleep(0.35)
-            return target in self.get_current_chat()
+            self._invalidate_panes_cache()
+            cur_after = (self.get_current_chat() or "").strip()
+            return (cur_after == target) if exact else (bool(cur_after) and target in cur_after)
 
     def search_sessions(self, keyword: str, auto_open: bool = False) -> List[str]:
         with self._ui_lock:
@@ -1954,18 +1968,88 @@ class WeComMacAdapter(BaseIMAdapter):
             time.sleep(0.05)
             return ax.set_str(input_area, "AXValue", content) == 0
 
+    def _switch_and_verify_write_target(self, target: Optional[str]) -> str:
+        """Strictly switch (exact=True) and double-verify actual active chat before any external send."""
+        if target:
+            cur_now = (self.get_current_chat() or "").strip()
+            if cur_now != target:
+                if not self.switch_chat(target, exact=True):
+                    raise IMAdapterError(f"無法精準切換到聊天對象：{target}", code="TARGET_NOT_FOUND")
+        self._invalidate_panes_cache()
+        actual = (self.get_current_chat() or "").strip()
+        if target and actual != target:
+            raise IMAdapterError(
+                f"目標核對失敗：預期 '{target}'，實際開啟 '{actual}'，已中止發送以防發錯對象。",
+                code="TARGET_MISMATCH",
+            )
+        if not actual:
+            raise IMAdapterError("無法確認當前開啟的聊天對象，已中止發送。", code="TARGET_MISMATCH")
+        return actual
+
+    def _verify_still_on_target(self, expected: str) -> None:
+        """Final pre-Return check ensuring WeCom did not shift chats right before sending."""
+        self._invalidate_panes_cache()
+        actual = (self.get_current_chat() or "").strip()
+        if expected and actual != expected:
+            raise IMAdapterError(
+                f"發送前最終核對失敗：預期 '{expected}'，實際視窗已變為 '{actual}'，已中止發送。",
+                code="TARGET_MISMATCH",
+            )
+
+    def _row_text_snippet(self, row: int) -> str:
+        parts: List[str] = []
+        for cell in ax.get_children(row):
+            for ch in ax.get_children(cell):
+                role = ax.get_str(ch, "AXRole")
+                if role in ("AXTextArea", "AXStaticText"):
+                    v = (ax.get_str(ch, "AXValue") or "").replace("\ufffc", "").strip()
+                    if v:
+                        parts.append(v)
+        return "\n".join(parts)
+
+    def _resolve_verified_msg_index(self, msg_index: int, expected_content: Optional[str]) -> int:
+        """Verify row[msg_index] matches expected_content; auto-relocate ±5 rows if new msgs shifted indices."""
+        if not expected_content:
+            self._get_msg_row(msg_index)
+            return msg_index
+        needle = expected_content.replace("\ufffc", "").strip()[:60]
+        if not needle or needle.startswith("["):
+            self._get_msg_row(msg_index)
+            return msg_index
+        panes = self._locate_panes()
+        table = panes.get("msg_table")
+        if not table:
+            raise IMAdapterError("找不到訊息列表 AXTable。", code="UI_STRUCTURE_CHANGED")
+        rows = ax.get_rows(table)
+        if not rows:
+            raise IMAdapterError("訊息列表為空。", code="STALE_MESSAGE_INDEX")
+
+        def _matches(i: int) -> bool:
+            if not (0 <= i < len(rows)):
+                return False
+            snip = self._row_text_snippet(rows[i])
+            return bool(snip) and (needle in snip or snip in needle)
+
+        if _matches(msg_index):
+            return msg_index
+        for delta in range(1, 6):
+            for cand in (msg_index - delta, msg_index + delta):
+                if _matches(cand):
+                    return cand
+        raise IMAdapterError(
+            f"訊息列 {msg_index} 內容已位移或不再符合預期 '{needle[:30]}'，已中止以防誤操作。",
+            code="STALE_MESSAGE_INDEX",
+        )
+
     def send_message(
         self, content: str, target: Optional[str] = None, dry_run: bool = False
     ) -> SendResult:
         with self._fg_lock():
-            if target:
-                if not self.switch_chat(target):
-                    raise IMAdapterError(f"無法切換到聊天對象：{target}", code="TARGET_NOT_FOUND")
+            resolved_target = self._switch_and_verify_write_target(target)
             panes = self._locate_panes()
             input_area = panes.get("input_area")
             if not input_area:
                 raise IMAdapterError("找不到訊息輸入框 AXTextArea。", code="UI_STRUCTURE_CHANGED")
-            resolved_target = target or self.get_current_chat()
             if dry_run:
                 return SendResult(ok=True, target=resolved_target, content=content, dry_run=True, detail="Dry-run verified")
             ax.set_bool(input_area, "AXFocused", True)
@@ -1974,6 +2058,7 @@ class WeComMacAdapter(BaseIMAdapter):
             if err != 0:
                 raise IMAdapterError(f"寫入輸入框失敗 (AXError={err})。", code="SEND_FAILED")
             time.sleep(0.08)
+            self._verify_still_on_target(resolved_target)
             self._commit_send(input_area, expected_clear_text=content)
             return SendResult(ok=True, target=resolved_target, content=content, dry_run=False, detail="Sent via AXValue + Return")
 
@@ -1984,15 +2069,12 @@ class WeComMacAdapter(BaseIMAdapter):
         target: Optional[str] = None,
         dry_run: bool = False,
     ) -> SendResult:
-        with self._ui_lock:
-            if target:
-                if not self.switch_chat(target):
-                    raise IMAdapterError(f"無法切換到聊天對象：{target}", code="TARGET_NOT_FOUND")
+        with self._fg_lock():
+            resolved_target = self._switch_and_verify_write_target(target)
             panes = self._locate_panes()
             input_area = panes.get("input_area")
             if not input_area:
                 raise IMAdapterError("找不到訊息輸入框 AXTextArea。", code="UI_STRUCTURE_CHANGED")
-            resolved_target = target or self.get_current_chat()
             preview = " ".join(f"@{m.lstrip('@')}" for m in at_members) + (f" {content}" if content else "")
             if dry_run:
                 return SendResult(ok=True, target=resolved_target, content=preview, dry_run=True, detail="Dry-run @mention verified")
@@ -2018,6 +2100,7 @@ class WeComMacAdapter(BaseIMAdapter):
             if content:
                 ax.type_unicode_to_pid(self.pid, content)
                 time.sleep(0.08)
+            self._verify_still_on_target(resolved_target)
             self._commit_send(input_area, expected_clear_text=content or preview)
             return SendResult(ok=True, target=resolved_target, content=preview, dry_run=False, detail="Sent @mention message")
 
@@ -2027,15 +2110,12 @@ class WeComMacAdapter(BaseIMAdapter):
         p = Path(image_path).expanduser().resolve()
         if not p.is_file():
             raise IMAdapterError(f"找不到圖片檔案：{p}", code="FILE_NOT_FOUND")
-        with self._ui_lock:
-            if target:
-                if not self.switch_chat(target):
-                    raise IMAdapterError(f"無法切換到聊天對象：{target}", code="TARGET_NOT_FOUND")
+        with self._fg_lock():
+            resolved_target = self._switch_and_verify_write_target(target)
             panes = self._locate_panes()
             input_area = panes.get("input_area")
             if not input_area:
                 raise IMAdapterError("找不到訊息輸入框 AXTextArea。", code="UI_STRUCTURE_CHANGED")
-            resolved_target = target or self.get_current_chat()
             if dry_run:
                 return SendResult(ok=True, target=resolved_target, content=f"[image: {p.name}]", dry_run=True, detail="Dry-run image verified")
 
@@ -2045,6 +2125,7 @@ class WeComMacAdapter(BaseIMAdapter):
             time.sleep(0.1)
             ax.set_bool(input_area, "AXFocused", True)
             time.sleep(0.08)
+            self._verify_still_on_target(resolved_target)
             ax.send_key_to_pid(self.pid, ax.KEYCODE_V, flags=ax.FLAG_COMMAND)
             time.sleep(0.35)
             ax.send_key_to_pid(self.pid, ax.KEYCODE_RETURN)
@@ -2058,15 +2139,12 @@ class WeComMacAdapter(BaseIMAdapter):
         missing = [str(p) for p in resolved_paths if not p.exists()]
         if missing:
             raise IMAdapterError(f"找不到檔案：{', '.join(missing)}", code="FILE_NOT_FOUND")
-        with self._ui_lock:
-            if target:
-                if not self.switch_chat(target):
-                    raise IMAdapterError(f"無法切換到聊天對象：{target}", code="TARGET_NOT_FOUND")
+        with self._fg_lock():
+            resolved_target = self._switch_and_verify_write_target(target)
             panes = self._locate_panes()
             input_area = panes.get("input_area")
             if not input_area:
                 raise IMAdapterError("找不到訊息輸入框 AXTextArea。", code="UI_STRUCTURE_CHANGED")
-            resolved_target = target or self.get_current_chat()
             names = ", ".join(p.name for p in resolved_paths)
             if dry_run:
                 return SendResult(ok=True, target=resolved_target, content=f"[files: {names}]", dry_run=True, detail="Dry-run files verified")
@@ -2077,6 +2155,7 @@ class WeComMacAdapter(BaseIMAdapter):
             time.sleep(0.1)
             ax.set_bool(input_area, "AXFocused", True)
             time.sleep(0.08)
+            self._verify_still_on_target(resolved_target)
             ax.send_key_to_pid(self.pid, ax.KEYCODE_V, flags=ax.FLAG_COMMAND)
             time.sleep(0.4)
             ax.send_key_to_pid(self.pid, ax.KEYCODE_RETURN)
@@ -2084,10 +2163,10 @@ class WeComMacAdapter(BaseIMAdapter):
             return SendResult(ok=True, target=resolved_target, content=f"[files: {names}]", dry_run=False, detail="Sent files via NSPasteboard + Cmd+V + Return")
 
     def quote_reply(
-        self, msg_index: int, content: str, dry_run: bool = False
+        self, msg_index: int, content: str, dry_run: bool = False, expected_content: Optional[str] = None
     ) -> SendResult:
         with self._fg_lock():
-            self._get_msg_row(msg_index)
+            msg_index = self._resolve_verified_msg_index(msg_index, expected_content)
             resolved_target = self.get_current_chat()
             if dry_run:
                 return SendResult(ok=True, target=resolved_target, content=content, dry_run=True, detail=f"Dry-run quote_reply row={msg_index}")
@@ -2111,17 +2190,18 @@ class WeComMacAdapter(BaseIMAdapter):
                     ax.set_bool(input_area, "AXFocused", True)
                     time.sleep(0.05)
                     if rest:
-                        ax.type_unicode_text(self.pid, rest)
+                        ax.type_unicode_to_pid(self.pid, rest)
                         time.sleep(0.08)
+                    self._verify_still_on_target(resolved_target)
                     self._commit_send(input_area, expected_clear_text=content)
                     return SendResult(ok=True, target=resolved_target, content=content, dry_run=False, detail="Sent native quote reply")
-            return self.send_message(content=content, dry_run=False)
+            return self.send_message(content=content, target=resolved_target, dry_run=False)
 
     def forward_message(
-        self, msg_index: int, targets: Sequence[str], dry_run: bool = False
+        self, msg_index: int, targets: Sequence[str], dry_run: bool = False, expected_content: Optional[str] = None
     ) -> SendResult:
-        with self._ui_lock:
-            self._get_msg_row(msg_index)
+        with self._fg_lock():
+            msg_index = self._resolve_verified_msg_index(msg_index, expected_content)
             if dry_run:
                 return SendResult(ok=True, target=", ".join(targets), content=f"[forward row {msg_index}]", dry_run=True, detail="Dry-run forward verified")
             self.activate_window()
@@ -2141,10 +2221,13 @@ class WeComMacAdapter(BaseIMAdapter):
             ax.send_key_to_pid(self.pid, ax.KEYCODE_RETURN)
             return SendResult(ok=True, target=", ".join(targets), content=f"[forward row {msg_index}]", dry_run=False, detail="Forwarded via context menu")
 
-    def recall_message(self, msg_index: int, confirm: bool = False) -> bool:
+    def recall_message(
+        self, msg_index: int, confirm: bool = False, expected_content: Optional[str] = None
+    ) -> bool:
         if not confirm:
             raise IMAdapterError("recall_message requires confirm=True", code="POLICY_BLOCKED")
-        with self._ui_lock:
+        with self._fg_lock():
+            msg_index = self._resolve_verified_msg_index(msg_index, expected_content)
             self.activate_window()
             row, mid_x = self._ensure_msg_row_visible(msg_index)
             pt = self._find_row_bubble_point(row, mid_x)

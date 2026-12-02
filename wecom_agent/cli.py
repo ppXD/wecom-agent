@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+from pathlib import Path
 from typing import Any, List, Optional
 
 from .adapters import create_adapter, list_registered_adapters
@@ -20,6 +22,7 @@ from .harnesses import (
     uninstall_harnesses,
 )
 from .transports import MCPStdioServer, create_http_server
+from .transports.http_server import ensure_daemon_token
 
 
 def _print_result(res: dict[str, Any], as_json: bool) -> int:
@@ -49,22 +52,33 @@ def main(argv: list[str] | None = None) -> int:
         prog="wecom-agent",
         description="Generic local IM automation core (SDK, headless daemon, optional Web UI, MCP & 10+ AI Harnesses).",
     )
+    default_port = int(os.environ.get("WECOM_AGENT_PORT", "8765") or "8765")
     parser.add_argument("--adapter", default="auto", help=f"IM adapter driver (available: {', '.join(list_registered_adapters())})")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Output raw JSON ActionResponse")
+    parser.add_argument("--read-only", action="store_true", help="Block all external_write actions via PolicyEngine")
+    parser.add_argument("--allow-targets", default=None, help="Comma-separated exact chat whitelist for external_write actions")
+    parser.add_argument("--allow-destructive", action="store_true", help="Allow destructive actions such as message.recall")
+    parser.add_argument("--policy-file", default=None, help="Optional JSON policy file (defaults to ~/.wecom-agent/policy.json if present)")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     # 1. Headless Daemon (no Web UI) & Optional Official Web Console
     p_daemon = sub.add_parser("daemon", help="Start headless local API/SSE daemon (no Web UI; for Apps & multi-Harness lock sharing)")
     p_daemon.add_argument("--host", default="127.0.0.1")
-    p_daemon.add_argument("--port", type=int, default=8765)
+    p_daemon.add_argument("--port", type=int, default=default_port)
     p_daemon.add_argument("--force-dry-run", action="store_true")
     p_daemon.add_argument("--no-shadow", action="store_true", help="Disable local Shadow SQLite store and realtime background syncer")
+    p_daemon.add_argument("--enable-idle-hydration", action="store_true", help="Opt-in: silently switch into unread chats when idle (marks chats read in WeCom)")
+    p_daemon.add_argument("--token", default=None, help="Explicit bearer token (default: auto-generated 0600 ~/.wecom-agent/daemon.token)")
+    p_daemon.add_argument("--no-auth", action="store_true", help="Disable bearer token auth on local loopback daemon (NOT recommended)")
 
     p_web = sub.add_parser("web", help="Start optional official Web Console + local daemon")
     p_web.add_argument("--host", default="127.0.0.1")
-    p_web.add_argument("--port", type=int, default=8765)
+    p_web.add_argument("--port", type=int, default=default_port)
     p_web.add_argument("--force-dry-run", action="store_true")
     p_web.add_argument("--no-shadow", action="store_true", help="Disable local Shadow SQLite store and realtime background syncer")
+    p_web.add_argument("--enable-idle-hydration", action="store_true", help="Opt-in: silently switch into unread chats when idle (marks chats read in WeCom)")
+    p_web.add_argument("--token", default=None, help="Explicit bearer token (default: auto-generated 0600 ~/.wecom-agent/daemon.token)")
+    p_web.add_argument("--no-auth", action="store_true", help="Disable bearer token auth on local loopback daemon (NOT recommended)")
 
     # 2. Universal MCP Server (with optional --tool-families scoping)
     p_mcp = sub.add_parser("mcp", help="Run stdio MCP Server for any AI Agent Harness")
@@ -196,29 +210,58 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
 
+    policy_cfg = PolicyConfig.from_env_and_file(
+        policy_file=Path(args.policy_file) if getattr(args, "policy_file", None) else None,
+        read_only=True if getattr(args, "read_only", False) else None,
+        force_dry_run=True if getattr(args, "force_dry_run", False) else None,
+        allow_targets=_parse_families(getattr(args, "allow_targets", None)),
+        allow_destructive=True if getattr(args, "allow_destructive", False) else None,
+    )
+    policy = PolicyEngine(policy_cfg)
+
     if args.cmd == "mcp":
         srv = MCPStdioServer(
             adapter_name=args.adapter,
             daemon_url=None if args.standalone else args.daemon_url,
             tool_families=_parse_families(args.tool_families),
+            policy=policy,
         )
         srv.serve_stdio()
         return 0
 
     # Live adapter commands
     adapter = create_adapter(args.adapter)
-    policy = PolicyEngine(PolicyConfig(force_dry_run=getattr(args, "force_dry_run", False)))
     bus = CommandBus(adapter, policy=policy)
 
     if args.cmd in ("daemon", "web"):
         enable_ui = args.cmd == "web"
         shadow_enabled = (not getattr(args, "no_shadow", False)) and adapter.adapter_id != "mock"
         if shadow_enabled:
-            bus.enable_shadow(start_syncer=True)
-        server = create_http_server(bus, host=args.host, port=args.port, enable_web_ui=enable_ui)
+            bus.enable_shadow(
+                start_syncer=True,
+                enable_idle_hydration=bool(getattr(args, "enable_idle_hydration", False)),
+            )
+        auth_token = None if getattr(args, "no_auth", False) else (getattr(args, "token", None) or ensure_daemon_token())
+        try:
+            server = create_http_server(
+                bus,
+                host=args.host,
+                port=args.port,
+                enable_web_ui=enable_ui,
+                auth_token=auth_token,
+            )
+        except OSError as exc:
+            print(
+                f"[ERROR] Failed to bind http://{args.host}:{args.port} ({exc}). "
+                f"Note: WeCom 5.x bundles WeComAgentAssistant which may also use port 8765 — pass --port or WECOM_AGENT_PORT.",
+                file=sys.stderr,
+            )
+            bus.close_shadow()
+            return 1
         mode = "Web Console + Daemon" if enable_ui else "Headless Daemon (API/SSE only)"
         shadow_info = f" | Shadow DB: {bus.shadow.db_path}" if bus.shadow else ""
-        print(f"wecom-agent ({adapter.adapter_id}) [{mode}] running at http://{args.host}:{args.port}{shadow_info}", flush=True)
+        auth_info = " | Auth: bearer(0600)" if auth_token else " | Auth: disabled"
+        print(f"wecom-agent ({adapter.adapter_id}) [{mode}] running at http://{args.host}:{args.port}{shadow_info}{auth_info}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

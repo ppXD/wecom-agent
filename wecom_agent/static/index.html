@@ -1835,7 +1835,11 @@
 
     // --- API Wrapper ---
     async function api(url, opts = {}) {
-      const res = await fetch(url, { headers: { "Content-Type": "application/json" }, ...opts });
+      const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
+      if (window.__WECOM_AUTH_TOKEN__) {
+        headers["Authorization"] = `Bearer ${window.__WECOM_AUTH_TOKEN__}`;
+      }
+      const res = await fetch(url, { ...opts, headers });
       const json = await res.json();
       if (!res.ok || !json.ok) {
         const msg = (json.error && (json.error.message || json.error)) || `HTTP ${res.status}`;
@@ -2882,9 +2886,13 @@
     async function uploadFiles(fileList) {
       for (const file of fileList) {
         try {
+          const upHeaders = { "X-Filename": encodeURIComponent(file.name) };
+          if (window.__WECOM_AUTH_TOKEN__) {
+            upHeaders["Authorization"] = `Bearer ${window.__WECOM_AUTH_TOKEN__}`;
+          }
           const res = await fetch("/api/upload", {
             method: "POST",
-            headers: { "X-Filename": encodeURIComponent(file.name) },
+            headers: upHeaders,
             body: file,
           });
           const json = await res.json();
@@ -3153,7 +3161,13 @@
           if (activeQuote) {
             await api("/api/messages/quote", {
               method: "POST",
-              body: JSON.stringify({ target: currentChat, msg_index: activeQuote.index, content: rawContent, dry_run }),
+              body: JSON.stringify({
+                target: currentChat,
+                msg_index: activeQuote.index,
+                content: rawContent,
+                expected_content: activeQuote.content || null,
+                dry_run,
+              }),
             });
           } else if (at_members.length) {
             await api("/api/messages/send_at", { method: "POST", body: JSON.stringify({ target: currentChat, content: sendBody, at_members, dry_run }) });
