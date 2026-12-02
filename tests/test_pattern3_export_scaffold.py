@@ -35,7 +35,8 @@ class TestPattern3ExportAndScaffold(unittest.TestCase):
         # Every single action in schema must be recognized by CommandBus (not UNKNOWN_ACTION)
         agent = WeComAgent(adapter="mock", allow_destructive=True)
         for aid in ids:
-            res = agent.call(aid, {})
+            probe_params = {"timeout_seconds": 0.05, "poll_interval": 0.02} if aid == "message.wait_reply" else {}
+            res = agent.call(aid, probe_params)
             if not res["ok"]:
                 self.assertNotEqual(res["error"]["code"], "UNKNOWN_ACTION", f"Bus missing dispatch for {aid}")
 
