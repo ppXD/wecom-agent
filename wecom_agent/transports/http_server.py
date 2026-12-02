@@ -345,7 +345,7 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                         if k.startswith("sess:") and (now - ts < _MEDIA_CACHE_TTL)
                     ]
                 try:
-                    with bus._lock:
+                    with bus._exec_lock:
                         captured = bus.adapter.capture_session_avatars(
                             offset=offset, limit=limit, skip_names=cached_names
                         )
@@ -384,7 +384,7 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                         self._send_json({"ok": True, "data": cached})
                         return
                 try:
-                    with bus._lock:
+                    with bus._exec_lock:
                         info = bus.adapter.extract_message_media(int(msg_index), str(UPLOAD_DIR))
                     res_data = dict(info)
                     if info.get("stored_name"):
