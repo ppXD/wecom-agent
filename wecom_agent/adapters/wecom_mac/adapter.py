@@ -21,6 +21,7 @@ from ...core.models import (
     MemberInfo,
     SendResult,
 )
+from ...core.timeparse import is_timestamp_text
 from . import ax
 
 NAV_TAB_INDEX = {
@@ -259,11 +260,15 @@ class WeComMacAdapter(BaseIMAdapter):
             ("session.pin", "mutate_local"),
             ("session.mute", "mutate_local"),
             ("session.mark_read", "mutate_local"),
+            ("session.digest", "mutate_local"),
             ("message.list", "read"),
+            ("message.list_since", "mutate_local"),
             ("message.history.load_more", "mutate_local"),
             ("message.scroll_bottom", "mutate_local"),
             ("message.copy_text", "mutate_local"),
             ("message.voice.transcribe", "mutate_local"),
+            ("message.voice.transcribe_batch", "mutate_local"),
+            ("message.wait_reply", "read"),
             ("message.media.open", "mutate_local"),
             ("message.draft.get", "read"),
             ("message.draft.set", "mutate_local"),
@@ -580,9 +585,17 @@ class WeComMacAdapter(BaseIMAdapter):
                 is_self: Optional[bool] = (avatar_x > mid_x) if (avatar_x is not None and mid_x is not None) else None
                 media_rect: Optional[Dict[str, int]] = None
 
+                # Separate timestamps from sender names reliably using timestamp pattern
+                ts_candidates = [t for t in static_texts if is_timestamp_text(t)]
+                non_ts_texts = [t for t in static_texts if not is_timestamp_text(t)]
+                if ts_candidates:
+                    ts = ts_candidates[0]
+                if non_ts_texts and not any("voice" in d.lower() or "play action" in d.lower() for d in img_descs):
+                    sender = non_ts_texts[0]
+
                 if any("voice" in d.lower() for d in img_descs):
                     msg_type = "voice"
-                    dur = static_texts[-1] if static_texts else ""
+                    dur = non_ts_texts[-1] if non_ts_texts else (static_texts[-1] if static_texts else "")
                     content = f"[語音 {dur}]".strip()
                     if any("right" in d.lower() for d in img_descs):
                         is_self = True
@@ -590,8 +603,7 @@ class WeComMacAdapter(BaseIMAdapter):
                         is_self = False
                 elif any("play action" in d.lower() for d in img_descs):
                     msg_type = "video"
-                    dur = static_texts[-1] if static_texts else ""
-                    ts = static_texts[0] if len(static_texts) > 1 else ""
+                    dur = non_ts_texts[-1] if non_ts_texts else (static_texts[-1] if static_texts else "")
                     content = f"[影片 {dur}]".strip()
                     row_pt = ax.get_point(row)
                     row_sz = ax.get_size(row)
@@ -604,20 +616,20 @@ class WeComMacAdapter(BaseIMAdapter):
                             media_rect = {"x": int(round(avatar_x + 40)), "y": y0, "w": 225, "h": min(h0, 260)}
                 elif large_img_rect is not None:
                     msg_type = "image"
-                    ts = static_texts[0] if static_texts else ""
                     content = f"[圖片 {large_img_rect['w']}×{large_img_rect['h']}]"
                     if large_img_rect["y"] >= 0:
                         media_rect = large_img_rect
                 elif text_areas:
-                    msg_type = "text"
-                    content = "\n".join(text_areas)
-                    if static_texts:
-                        ts = static_texts[0]
-                        if len(static_texts) > 1:
-                            sender = static_texts[1]
+                    joined_text = "\n".join(text_areas)
+                    cleaned_text = joined_text.replace("\ufffc", "").strip()
+                    if not cleaned_text and "\ufffc" in joined_text:
+                        msg_type = "attachment"
+                        content = "[表情 / 內嵌附件]"
+                    else:
+                        msg_type = "text"
+                        content = cleaned_text or joined_text
                 elif avatar_x is not None and has_button:
                     msg_type = "media"
-                    ts = static_texts[0] if static_texts else ""
                     content = "[圖片 / 媒體卡片]"
                     row_pt = ax.get_point(row)
                     row_sz = ax.get_size(row)
@@ -630,6 +642,7 @@ class WeComMacAdapter(BaseIMAdapter):
                             media_rect = {"x": int(round(avatar_x + 40)), "y": y0, "w": 265, "h": min(h0, 340)}
                 elif static_texts:
                     msg_type = "system"
+                    sender = ""
                     content = " | ".join(static_texts)
                 else:
                     continue

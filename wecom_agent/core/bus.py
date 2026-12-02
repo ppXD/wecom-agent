@@ -8,12 +8,13 @@ import time
 import uuid
 from collections import deque
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Deque, Dict, List, Optional
 
 from .adapter import BaseIMAdapter
 from .models import IMAdapterError, ListenerEvent
 from .policy import PolicyEngine
+from .timeparse import parse_wecom_timestamp
 
 
 class EventBus:
@@ -226,6 +227,38 @@ class CommandBus:
             read = bool(p.get("read", True))
             ok = self.adapter.mark_session_read(target=target, read=read)
             return {"ok": ok, "target": target, "read": read}, f"read={read} {target!r}"
+        if action_id == "session.digest":
+            max_chats = int(p.get("max_chats", 8))
+            per_chat = int(p.get("messages_per_chat", 10))
+            include_muted = bool(p.get("include_muted", False))
+            restore_chat = bool(p.get("restore_chat", True))
+            original_chat = ""
+            try:
+                original_chat = self.adapter.get_current_chat()
+            except Exception:
+                original_chat = ""
+            unread = self.adapter.list_unread_sessions(limit=50, include_muted=include_muted)[:max_chats]
+            digests = []
+            try:
+                for s in unread:
+                    self.adapter.switch_chat(s.name, exact=True, row_index=s.index)
+                    msgs = [asdict(m) for m in self.adapter.get_messages(limit=per_chat)]
+                    digests.append(
+                        {
+                            "chat": s.name,
+                            "unread": s.unread,
+                            "time": s.time,
+                            "preview": s.preview,
+                            "messages": msgs,
+                        }
+                    )
+            finally:
+                if restore_chat and original_chat:
+                    try:
+                        self.adapter.switch_chat(original_chat, exact=True)
+                    except Exception:
+                        pass
+            return {"unread_count": len(digests), "restored_chat": original_chat if restore_chat else "", "chats": digests}, f"digested {len(digests)} unread chats"
 
         # --- 3. Messages: Read & History ---
         if action_id == "message.list":
@@ -234,6 +267,66 @@ class CommandBus:
             msgs = [asdict(m) for m in self.adapter.get_messages(target=target, limit=limit)]
             cur = self.adapter.get_current_chat()
             return {"chat": cur, "messages": msgs}, f"{len(msgs)} msgs from {cur!r}"
+        if action_id == "message.list_since":
+            target = p.get("target") or None
+            days = float(p.get("days", 7.0))
+            max_pages = int(p.get("max_pages", 8))
+            limit = int(p.get("limit", 200))
+            restore_chat = bool(p.get("restore_chat", False))
+            original_chat = ""
+            if restore_chat:
+                try:
+                    original_chat = self.adapter.get_current_chat()
+                except Exception:
+                    original_chat = ""
+            now = datetime.now()
+            cutoff = now - timedelta(days=days)
+            try:
+                if target:
+                    if not self.adapter.switch_chat(target):
+                        raise IMAdapterError(f"無法切換到聊天對象：{target}", code="TARGET_NOT_FOUND")
+                cur_chat = self.adapter.get_current_chat()
+                msgs = self.adapter.get_messages(limit=limit)
+                pages_scrolled = 0
+                reached_cutoff = False
+                for _ in range(max_pages):
+                    parsed_dates = [dt for m in msgs if m.time and (dt := parse_wecom_timestamp(m.time, now=now)) is not None]
+                    if parsed_dates and min(parsed_dates) <= cutoff:
+                        reached_cutoff = True
+                        break
+                    prev_count = len(msgs)
+                    try:
+                        msgs = self.adapter.load_more_history(pages=1, limit=limit)
+                    except IMAdapterError:
+                        break
+                    pages_scrolled += 1
+                    if len(msgs) <= prev_count:
+                        break
+                # Filter messages from the first timestamp >= cutoff onward
+                filtered = []
+                last_dt: Optional[datetime] = None
+                for m in msgs:
+                    if m.time:
+                        dt = parse_wecom_timestamp(m.time, now=now)
+                        if dt is not None:
+                            last_dt = dt
+                    if last_dt is None or last_dt >= cutoff:
+                        filtered.append(asdict(m))
+                return {
+                    "chat": cur_chat,
+                    "days": days,
+                    "cutoff_iso": cutoff.isoformat(timespec="seconds"),
+                    "pages_scrolled": pages_scrolled,
+                    "reached_cutoff": reached_cutoff,
+                    "total_scanned": len(msgs),
+                    "messages": filtered,
+                }, f"{len(filtered)} msgs in last {days}d ({pages_scrolled}p)"
+            finally:
+                if restore_chat and original_chat:
+                    try:
+                        self.adapter.switch_chat(original_chat, exact=True)
+                    except Exception:
+                        pass
         if action_id == "message.history.load_more":
             pages = int(p.get("pages", 1))
             limit = int(p.get("limit", 60))
@@ -250,6 +343,49 @@ class CommandBus:
             idx = int(p["msg_index"])
             text = self.adapter.transcribe_voice_message(msg_index=idx)
             return {"msg_index": idx, "text": text}, f"transcribed {len(text)} chars"
+        if action_id == "message.voice.transcribe_batch":
+            target = p.get("target") or None
+            if target:
+                if not self.adapter.switch_chat(target):
+                    raise IMAdapterError(f"無法切換到聊天對象：{target}", code="TARGET_NOT_FOUND")
+            max_count = int(p.get("max_count", 10))
+            explicit_indices = p.get("msg_indices")
+            msgs = self.adapter.get_messages(limit=200)
+            if explicit_indices is not None:
+                indices = [int(i) for i in explicit_indices][:max_count]
+            else:
+                indices = [m.index for m in msgs if m.msg_type == "voice"][-max_count:]
+            results = []
+            for idx in indices:
+                try:
+                    txt = self.adapter.transcribe_voice_message(msg_index=idx)
+                    results.append({"msg_index": idx, "ok": True, "text": txt})
+                except Exception as exc:
+                    results.append({"msg_index": idx, "ok": False, "error": str(exc)})
+            return {"chat": self.adapter.get_current_chat(), "count": len(results), "results": results}, f"transcribed {len(results)} voices"
+        if action_id == "message.wait_reply":
+            target = p.get("target") or None
+            timeout_s = float(p.get("timeout_seconds", 30.0))
+            poll_s = float(p.get("poll_interval", 1.5))
+            if target:
+                if not self.adapter.switch_chat(target):
+                    raise IMAdapterError(f"無法切換到聊天對象：{target}", code="TARGET_NOT_FOUND")
+            cur_chat = self.adapter.get_current_chat()
+            baseline = self.adapter.get_messages(limit=50)
+            base_len = len(baseline)
+            base_last = baseline[-1].content if baseline else ""
+            deadline = time.perf_counter() + timeout_s
+            while time.perf_counter() < deadline:
+                cur_msgs = self.adapter.get_messages(limit=50)
+                if len(cur_msgs) > base_len or (cur_msgs and cur_msgs[-1].content != base_last):
+                    new_msgs = cur_msgs[base_len:] if len(cur_msgs) > base_len else [cur_msgs[-1]]
+                    incoming = [asdict(m) for m in new_msgs if m.is_self is not True]
+                    if incoming:
+                        return {"chat": cur_chat, "timed_out": False, "replies": incoming}, f"received {len(incoming)} replies"
+                    base_len = len(cur_msgs)
+                    base_last = cur_msgs[-1].content if cur_msgs else ""
+                time.sleep(min(poll_s, max(0.05, deadline - time.perf_counter())))
+            return {"chat": cur_chat, "timed_out": True, "replies": []}, f"timeout after {timeout_s}s"
         if action_id == "message.media.open":
             idx = int(p["msg_index"])
             ok = self.adapter.open_message_media(msg_index=idx)

@@ -16,6 +16,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
+from .. import __version__
 from ..adapters import create_adapter
 from ..core.bus import CommandBus
 from ..harnesses.exporter import filter_actions
@@ -83,7 +84,7 @@ class MCPStdioServer:
                 "result": {
                     "protocolVersion": params.get("protocolVersion", "2024-11-05"),
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "wecom-agent", "version": "0.1.0"},
+                    "serverInfo": {"name": "wecom-agent", "version": __version__},
                 },
             }
 

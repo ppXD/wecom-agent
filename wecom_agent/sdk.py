@@ -147,6 +147,18 @@ class WeComAgent:
     def load_more_history(self, pages: int = 1, limit: int = 60) -> Dict[str, Any]:
         return self.call("message.history.load_more", {"pages": pages, "limit": limit})
 
+    def messages_since(self, target: Optional[str] = None, days: float = 7.0, max_pages: int = 8, limit: int = 200, restore_chat: bool = False) -> Dict[str, Any]:
+        return self.call("message.list_since", {"target": target, "days": days, "max_pages": max_pages, "limit": limit, "restore_chat": restore_chat})
+
+    def unread_digest(self, max_chats: int = 8, messages_per_chat: int = 10, include_muted: bool = False, restore_chat: bool = True) -> Dict[str, Any]:
+        return self.call("session.digest", {"max_chats": max_chats, "messages_per_chat": messages_per_chat, "include_muted": include_muted, "restore_chat": restore_chat})
+
+    def transcribe_voices(self, target: Optional[str] = None, msg_indices: Optional[Sequence[int]] = None, max_count: int = 10) -> Dict[str, Any]:
+        return self.call("message.voice.transcribe_batch", {"target": target, "msg_indices": list(msg_indices) if msg_indices is not None else None, "max_count": max_count})
+
+    def wait_reply(self, target: Optional[str] = None, timeout_seconds: float = 30.0, poll_interval: float = 1.5) -> Dict[str, Any]:
+        return self.call("message.wait_reply", {"target": target, "timeout_seconds": timeout_seconds, "poll_interval": poll_interval})
+
     def draft(self, content: Optional[str] = None, target: Optional[str] = None) -> Dict[str, Any]:
         if content is None:
             return self.call("message.draft.get", {"target": target})
