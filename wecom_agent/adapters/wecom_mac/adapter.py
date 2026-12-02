@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import threading
 import time
@@ -683,6 +684,7 @@ class WeComMacAdapter(BaseIMAdapter):
                 avatar_y: Optional[float] = None
                 large_img_rect: Optional[Dict[str, int]] = None
                 has_button = False
+                sender_btn_title = ""
 
                 for ch in children:
                     role = ax.get_str(ch, "AXRole")
@@ -707,17 +709,24 @@ class WeComMacAdapter(BaseIMAdapter):
                                     avatar_x, avatar_y = pt[0], pt[1]
                             elif (w > 45 or h > 45) and large_img_rect is None:
                                 pt = ax.get_point(ch)
-                                if pt and pt[1] >= 0:
+                                if pt:
                                     large_img_rect = {
                                         "x": int(round(pt[0])),
                                         "y": int(round(pt[1])),
                                         "w": int(round(w)),
                                         "h": int(round(h)),
                                     }
-                                else:
-                                    large_img_rect = {"x": 0, "y": -1, "w": int(round(w)), "h": int(round(h))}
                     elif role == "AXButton":
                         has_button = True
+                        bt = (ax.get_str(ch, "AXTitle") or "").strip()
+                        if (
+                            not sender_btn_title
+                            and bt
+                            and bt not in ("按钮", "按鈕", "Button", "转发", "轉發", "下载", "下載", "更多", "播放", "暂停", "重新编辑")
+                        ):
+                            bsz = ax.get_size(ch)
+                            if bsz and 12 <= bsz[1] <= 28:
+                                sender_btn_title = bt
 
                 msg_type = "unknown"
                 content = ""
@@ -726,30 +735,49 @@ class WeComMacAdapter(BaseIMAdapter):
                 is_self: Optional[bool] = (avatar_x > mid_x) if (avatar_x is not None and mid_x is not None) else None
                 media_rect: Optional[Dict[str, int]] = None
 
-                # Separate timestamps from sender names reliably using timestamp pattern
+                # Separate timestamps from quoted authors / durations
                 ts_candidates = [t for t in static_texts if is_timestamp_text(t)]
                 non_ts_texts = [t for t in static_texts if not is_timestamp_text(t)]
                 if ts_candidates:
                     ts = ts_candidates[0]
-                if non_ts_texts and not any("voice" in d.lower() or "play action" in d.lower() for d in img_descs):
-                    sender = non_ts_texts[0]
+                if is_self is not True:
+                    if sender_btn_title:
+                        sender = sender_btn_title
+                    else:
+                        # Fallback only for genuine sender labels (never quoted "Name:" or voice/video durations)
+                        for t in non_ts_texts:
+                            if (
+                                not t.endswith((":", "：", '"', "”", "'"))
+                                and not re.match(r"^\d+:\d+$", t)
+                                and t not in ("转换完成", "轉換完成")
+                            ):
+                                sender = t
+                                break
+
+                sender_y_pad = 22 if (sender and is_self is not True) else 0
 
                 if any("voice" in d.lower() for d in img_descs):
                     msg_type = "voice"
-                    dur = non_ts_texts[-1] if non_ts_texts else (static_texts[-1] if static_texts else "")
-                    content = f"[語音 {dur}]".strip()
+                    dur_candidates = [t for t in non_ts_texts if t.endswith(('"', "”", "'")) or re.match(r"^\d+$", t)]
+                    dur = dur_candidates[-1] if dur_candidates else (non_ts_texts[-1] if non_ts_texts else "")
+                    existing_tx = "\n".join(
+                        t for t in text_areas if t and t not in ("转换完成", "轉換完成")
+                    ).strip()
+                    content = f"[語音 {dur}]\n{existing_tx}" if existing_tx else f"[語音 {dur}]".strip()
                     if any("right" in d.lower() for d in img_descs):
                         is_self = True
+                        sender = ""
                     elif any("left" in d.lower() for d in img_descs):
                         is_self = False
                 elif any("play action" in d.lower() for d in img_descs):
                     msg_type = "video"
-                    dur = non_ts_texts[-1] if non_ts_texts else (static_texts[-1] if static_texts else "")
+                    dur_candidates = [t for t in non_ts_texts if re.match(r"^\d+:\d+$", t)]
+                    dur = dur_candidates[-1] if dur_candidates else (non_ts_texts[-1] if non_ts_texts else "")
                     content = f"[影片 {dur}]".strip()
                     row_pt = ax.get_point(row)
                     row_sz = ax.get_size(row)
                     if row_pt and row_sz and row_sz[1] > 40 and avatar_x is not None:
-                        y0 = int(round(avatar_y)) if avatar_y is not None else int(round(row_pt[1]))
+                        y0 = (int(round(avatar_y)) + sender_y_pad) if avatar_y is not None else int(round(row_pt[1]))
                         h0 = min(max(60, int(round(row_pt[1] + row_sz[1] - y0 - 8))), 260)
                         in_vp = (msg_vp_y[0] <= y0 and y0 + 50 <= msg_vp_y[1]) if msg_vp_y else (y0 >= 0)
                         if in_vp:
@@ -761,9 +789,8 @@ class WeComMacAdapter(BaseIMAdapter):
                     msg_type = "image"
                     content = f"[圖片 {large_img_rect['w']}×{large_img_rect['h']}]"
                     ly = large_img_rect["y"]
-                    lh = large_img_rect["h"]
                     in_vp = (msg_vp_y[0] <= ly and ly + 20 <= msg_vp_y[1]) if msg_vp_y else (ly >= 0)
-                    if in_vp and ly != -1:
+                    if in_vp:
                         media_rect = large_img_rect
                 elif text_areas:
                     joined_text = "\n".join(text_areas)
@@ -776,10 +803,22 @@ class WeComMacAdapter(BaseIMAdapter):
                         content = cleaned_text or joined_text
                     elif not cleaned_text and "\ufffc" in joined_text:
                         msg_type = "attachment"
-                        content = "[表情 / 內嵌附件]"
+                        content = "[表情]"
+                        if avatar_x is not None and avatar_y is not None:
+                            ey0 = int(round(avatar_y)) + sender_y_pad
+                            in_vp = (msg_vp_y[0] <= ey0 and ey0 + 42 <= msg_vp_y[1]) if msg_vp_y else (ey0 >= 0)
+                            if in_vp:
+                                ex0 = int(round(avatar_x - 54)) if is_self else int(round(avatar_x + 38))
+                                media_rect = {"x": ex0, "y": ey0, "w": 46, "h": 44}
                     else:
                         msg_type = "text"
-                        content = cleaned_text or joined_text
+                        quote_labels = [t for t in non_ts_texts if t.endswith((":", "："))]
+                        if quote_labels and len(text_areas) >= 2:
+                            q_body = text_areas[0].replace("\ufffc", "[表情]").strip()
+                            reply_body = "\n".join(t.replace("\ufffc", "[表情]").strip() for t in text_areas[1:])
+                            content = f"「{quote_labels[0]} {q_body}」\n{reply_body}"
+                        else:
+                            content = joined_text.replace("\ufffc", "[表情]").strip()
                 elif avatar_x is not None:
                     # Sticker, custom emoji, or rich media card (with or without AXButton)
                     msg_type = "media"
@@ -787,7 +826,7 @@ class WeComMacAdapter(BaseIMAdapter):
                     row_pt = ax.get_point(row)
                     row_sz = ax.get_size(row)
                     if row_pt and row_sz and row_sz[1] > 40:
-                        y0 = int(round(avatar_y)) if avatar_y is not None else int(round(row_pt[1]))
+                        y0 = (int(round(avatar_y)) + sender_y_pad) if avatar_y is not None else int(round(row_pt[1]))
                         h0 = min(max(60, int(round(row_pt[1] + row_sz[1] - y0 - 8))), 340)
                         in_vp = (msg_vp_y[0] <= y0 and y0 + 40 <= msg_vp_y[1]) if msg_vp_y else (y0 >= 0)
                         if in_vp:
@@ -903,7 +942,13 @@ class WeComMacAdapter(BaseIMAdapter):
                 for ch in ax.get_children(cell):
                     if ax.get_str(ch, "AXRole") in ("AXTextArea", "AXStaticText"):
                         v = (ax.get_str(ch, "AXValue") or "").strip()
-                        if v and not v.endswith('"') and not v.endswith("”") and not is_timestamp_text(v):
+                        if (
+                            v
+                            and v not in ("转换完成", "轉換完成")
+                            and not v.endswith('"')
+                            and not v.endswith("”")
+                            and not is_timestamp_text(v)
+                        ):
                             texts.append(v)
             return "\n".join(texts)
 
@@ -1029,9 +1074,12 @@ class WeComMacAdapter(BaseIMAdapter):
             avatar_x: Optional[float] = None
             avatar_y: Optional[float] = None
             large_rect: Optional[Tuple[float, float, float, float]] = None
+            has_sender_btn = False
+            is_emoji_only = False
             for cell in ax.get_children(row):
                 for ch in ax.get_children(cell):
-                    if ax.get_str(ch, "AXRole") == "AXImage":
+                    role = ax.get_str(ch, "AXRole")
+                    if role == "AXImage":
                         sz = ax.get_size(ch)
                         d = (ax.get_str(ch, "AXDescription") or "").strip()
                         if not sz:
@@ -1044,6 +1092,16 @@ class WeComMacAdapter(BaseIMAdapter):
                             avatar_x, avatar_y = pt[0], pt[1]
                         elif (w > 45 or h > 45) and large_rect is None:
                             large_rect = (pt[0], pt[1], w, h)
+                    elif role == "AXButton":
+                        bt = (ax.get_str(ch, "AXTitle") or "").strip()
+                        if bt and bt not in ("按钮", "按鈕", "Button", "转发", "轉發", "下载", "下載"):
+                            bsz = ax.get_size(ch)
+                            if bsz and 12 <= bsz[1] <= 28:
+                                has_sender_btn = True
+                    elif role == "AXTextArea":
+                        v = (ax.get_str(ch, "AXValue") or "").strip()
+                        if v and not v.replace("\ufffc", "").strip():
+                            is_emoji_only = True
 
             snap_png: Optional[bytes] = None
             if ax.has_screen_capture_permission():
@@ -1054,13 +1112,18 @@ class WeComMacAdapter(BaseIMAdapter):
                     rsz = ax.get_size(row)
                     if rpt and rsz:
                         is_self = (avatar_x > mid_x) if mid_x is not None else False
-                        y0 = avatar_y if avatar_y is not None else rpt[1]
-                        h0 = min(max(70.0, (rpt[1] + rsz[1]) - y0 - 6.0), 340.0)
-                        if msg_vp_y:
-                            y0 = max(y0, msg_vp_y[0])
-                            h0 = max(50.0, min(h0, msg_vp_y[1] - y0))
-                        mx = (avatar_x - 280.0) if is_self else (avatar_x + 40.0)
-                        snap_png = ax.capture_window_rect_png(self.pid, mx, y0, 265.0, h0)
+                        y_pad = 22.0 if (has_sender_btn and not is_self) else 0.0
+                        y0 = (avatar_y + y_pad) if avatar_y is not None else rpt[1]
+                        if is_emoji_only:
+                            mx = (avatar_x - 54.0) if is_self else (avatar_x + 38.0)
+                            snap_png = ax.capture_window_rect_png(self.pid, mx, y0, 46.0, 44.0)
+                        else:
+                            h0 = min(max(70.0, (rpt[1] + rsz[1]) - y0 - 6.0), 340.0)
+                            if msg_vp_y:
+                                y0 = max(y0, msg_vp_y[0])
+                                h0 = max(50.0, min(h0, msg_vp_y[1] - y0))
+                            mx = (avatar_x - 280.0) if is_self else (avatar_x + 40.0)
+                            snap_png = ax.capture_window_rect_png(self.pid, mx, y0, 265.0, h0)
 
             # Try native WeCom "复制" (Copy) to extract the real MP4 video / full-res image / file
             pt = self._find_row_bubble_point(row, mid_x)
