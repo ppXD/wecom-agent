@@ -1,0 +1,6 @@
+{
+  "name": "wecom-agent",
+  "version": "0.1.0",
+  "description": "Operate local WeCom (企业微信) via generic MCP tools and cross-harness Skill.",
+  "skills": ["../../wecom_agent/skill"]
+}

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "wecom-agent": {
+      "command": "wecom-agent",
+      "args": ["mcp"]
+    }
+  }
+}

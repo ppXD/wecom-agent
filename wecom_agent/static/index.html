@@ -1,0 +1,622 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>wecom-agent — Generic IM Console</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --panel: #161a23;
+      --panel-2: #1d2230;
+      --border: #2a3142;
+      --text: #e6eaf2;
+      --muted: #8b95a7;
+      --accent: #4f8cff;
+      --accent-hover: #3b78eb;
+      --green: #22c55e;
+      --red: #ef4444;
+      --amber: #f59e0b;
+      --bubble-me: #1f4d3a;
+      --bubble-other: #232a3b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "Helvetica Neue", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    header {
+      height: 54px;
+      padding: 0 18px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 15px; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+    .dot.ok { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .dot.err { background: var(--red); }
+    .pill {
+      font-size: 12px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .header-actions { display: flex; align-items: center; gap: 8px; }
+    button {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 6px 12px;
+      font-size: 13px;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    button:hover { background: #262d3f; border-color: #3d4760; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 500; }
+    button.primary:hover { background: var(--accent-hover); }
+    button.danger { background: rgba(239,68,68,.15); border-color: rgba(239,68,68,.4); color: #fca5a5; }
+    button.small { padding: 3px 8px; font-size: 11px; }
+    main {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 300px 1fr 360px;
+      min-height: 0;
+    }
+    section {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      border-right: 1px solid var(--border);
+    }
+    section:last-child { border-right: none; }
+    .sec-head {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--panel);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .search-bar {
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--border);
+      background: var(--panel);
+      display: flex;
+      gap: 6px;
+    }
+    input[type="text"], textarea {
+      width: 100%;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 7px 10px;
+      font-size: 13px;
+      outline: none;
+    }
+    input[type="text"]:focus, textarea:focus { border-color: var(--accent); }
+    .scroll { flex: 1; overflow-y: auto; padding: 10px; }
+    .session-item {
+      padding: 10px;
+      border-radius: 8px;
+      margin-bottom: 6px;
+      background: var(--panel);
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: background 0.12s, border-color 0.12s;
+    }
+    .session-item:hover { background: var(--panel-2); border-color: var(--border); }
+    .session-item.active { background: #1e2942; border-color: var(--accent); }
+    .session-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+    .session-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .session-time { font-size: 11px; color: var(--muted); flex-shrink: 0; }
+    .session-preview { font-size: 12px; color: var(--muted); margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .session-actions { margin-top: 6px; display: flex; justify-content: flex-end; gap: 6px; }
+    .badge {
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--red);
+      color: #fff;
+      font-weight: 600;
+    }
+    .msg-row { display: flex; flex-direction: column; margin-bottom: 10px; }
+    .msg-row.me { align-items: flex-end; }
+    .msg-row.other { align-items: flex-start; }
+    .msg-row.system { align-items: center; }
+    .msg-meta { font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+    .bubble {
+      max-width: 82%;
+      padding: 8px 12px;
+      border-radius: 10px;
+      font-size: 13px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .msg-row.me .bubble { background: var(--bubble-me); border: 1px solid #2c6e52; }
+    .msg-row.other .bubble { background: var(--bubble-other); border: 1px solid var(--border); }
+    .msg-row.system .bubble { background: transparent; color: var(--muted); font-size: 11px; padding: 2px 8px; }
+    .type-tag {
+      display: inline-block;
+      font-size: 10px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: rgba(79,140,255,.18);
+      color: #93c5fd;
+      margin-right: 5px;
+    }
+    .composer {
+      padding: 12px;
+      border-top: 1px solid var(--border);
+      background: var(--panel);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--muted); }
+    .checkbox-label { display: flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; }
+    .sub-panel {
+      border-bottom: 1px solid var(--border);
+      padding: 10px 12px;
+      background: var(--panel);
+    }
+    .listener-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      margin: 3px 4px 3px 0;
+    }
+    .log-item {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      padding: 7px 9px;
+      border-radius: 6px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      margin-bottom: 6px;
+    }
+    .log-head { display: flex; justify-content: space-between; color: var(--muted); margin-bottom: 3px; }
+    .log-fn { color: #93c5fd; font-weight: 600; }
+    .log-ok { color: var(--green); }
+    .log-err { color: var(--red); }
+    .event-item {
+      padding: 7px 9px;
+      border-radius: 6px;
+      background: rgba(34,197,94,.08);
+      border: 1px solid rgba(34,197,94,.25);
+      margin-bottom: 6px;
+      font-size: 12px;
+    }
+    .toast {
+      position: fixed;
+      bottom: 18px;
+      right: 18px;
+      padding: 10px 14px;
+      border-radius: 8px;
+      background: #1f2937;
+      border: 1px solid var(--accent);
+      color: var(--text);
+      font-size: 13px;
+      display: none;
+      z-index: 99;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span id="statusDot" class="dot"></span>
+      <span>wecom-agent Console</span>
+      <span id="adapterName" class="pill">Loading...</span>
+      <span id="pidBadge" class="pill">PID: -</span>
+    </div>
+    <div class="header-actions">
+      <span id="activeChatPill" class="pill">目前視窗：-</span>
+      <button onclick="refreshAll()">重新整理</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- Left: Sessions -->
+    <section>
+      <div class="sec-head">
+        <span>會話列表 (list_sessions)</span>
+        <button class="small" onclick="loadSessions()">刷新</button>
+      </div>
+      <div class="search-bar">
+        <input id="sessionFilter" type="text" placeholder="篩選或輸入對象直接切換..." oninput="renderSessions()" />
+        <button class="small" onclick="switchByInput()">切換</button>
+      </div>
+      <div id="sessionsList" class="scroll"></div>
+    </section>
+
+    <!-- Center: Messages & Composer -->
+    <section>
+      <div class="sec-head">
+        <span id="chatHeader">聊天記錄 (get_messages)</span>
+        <div style="display:flex;gap:6px;">
+          <button class="small" onclick="loadMembers()">群成員</button>
+          <button class="small" onclick="loadMessages()">重新讀取訊息</button>
+        </div>
+      </div>
+      <div id="messagesList" class="scroll"></div>
+      <div class="composer">
+        <textarea id="msgInput" rows="3" placeholder="輸入要發送的訊息... (Command+Enter 送出)"></textarea>
+        <div class="composer-bar">
+          <label class="checkbox-label">
+            <input id="dryRunToggle" type="checkbox" />
+            <span>Dry-Run 安全測試模式（僅驗證定位，不實際送出）</span>
+          </label>
+          <div style="display:flex;gap:6px;">
+            <button onclick="saveDraft()">寫入草稿</button>
+            <button class="primary" onclick="sendMessage()">發送 (message.send)</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right: Listeners & API Call Inspector -->
+    <section>
+      <div class="sec-head">
+        <span>監聽器 &amp; 介面呼叫紀錄</span>
+        <div style="display:flex;gap:6px;">
+          <button id="listenBtn" class="small primary" onclick="toggleListening()">啟動監聽</button>
+        </div>
+      </div>
+      <div class="sub-panel">
+        <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">已註冊監聽對象 (add_listener)：</div>
+        <div id="listenersWrap"></div>
+      </div>
+      <div class="scroll">
+        <div style="font-size:12px;font-weight:600;color:var(--muted);margin-bottom:6px;">新訊息事件 (ListenerEvent)</div>
+        <div id="eventsList"></div>
+        <div style="font-size:12px;font-weight:600;color:var(--muted);margin:12px 0 6px;">Generic 介面即時呼叫日誌</div>
+        <div id="callsList"></div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let sessionsCache = [];
+    let currentChat = "";
+    let isListening = false;
+    let screenCaptureEnabled = false;
+
+    function toast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.style.display = "block";
+      clearTimeout(el._t);
+      el._t = setTimeout(() => { el.style.display = "none"; }, 2600);
+    }
+
+    async function api(url, opts = {}) {
+      const res = await fetch(url, {
+        headers: { "Content-Type": "application/json" },
+        ...opts,
+      });
+      const json = await res.json();
+      loadEvents();
+      if (!res.ok || !json.ok) {
+        const msg = (json.error && (json.error.message || json.error)) || `HTTP ${res.status}`;
+        throw new Error(msg);
+      }
+      return json.data;
+    }
+
+    async function loadStatus() {
+      try {
+        const st = await api("/api/status");
+        document.getElementById("statusDot").className = "dot " + (st.connected ? "ok" : "err");
+        document.getElementById("adapterName").textContent = st.adapter;
+        document.getElementById("pidBadge").textContent = `PID: ${st.pid ?? "-"}`;
+        currentChat = st.current_chat || "";
+        screenCaptureEnabled = !!(st.extra && st.extra.screen_capture_enabled);
+        document.getElementById("activeChatPill").textContent = `目前視窗：${currentChat || "(無)"}`;
+        document.getElementById("chatHeader").textContent = `聊天記錄：${currentChat || "(未選取)"}`;
+        isListening = !!st.listening;
+        const btn = document.getElementById("listenBtn");
+        btn.textContent = isListening ? "停止監聽" : "啟動監聽";
+        btn.className = isListening ? "small danger" : "small primary";
+        renderListeners(st.listeners || []);
+      } catch (e) {
+        document.getElementById("statusDot").className = "dot err";
+        toast("狀態取得失敗：" + e.message);
+      }
+    }
+
+    async function loadSessions() {
+      try {
+        sessionsCache = await api("/api/sessions?limit=30");
+        renderSessions();
+      } catch (e) {
+        toast("讀取會話失敗：" + e.message);
+      }
+    }
+
+    function renderSessions() {
+      const q = document.getElementById("sessionFilter").value.trim().toLowerCase();
+      const wrap = document.getElementById("sessionsList");
+      const filtered = sessionsCache.filter(s => !q || s.name.toLowerCase().includes(q) || s.preview.toLowerCase().includes(q));
+      wrap.innerHTML = filtered.map((s, i) => `
+        <div class="session-item ${s.name === currentChat ? "active" : ""}" data-session-idx="${i}">
+          <div class="session-top">
+            <span class="session-name">${esc(s.name)}</span>
+            <span class="session-time">${s.unread ? `<span class="badge">${esc(s.unread)}</span> ` : ""}${esc(s.time)}</span>
+          </div>
+          <div class="session-preview">${esc(s.preview || "(無預覽)")}</div>
+          <div class="session-actions">
+            <button class="small listen-add-btn" data-session-idx="${i}">+ 監聽</button>
+          </div>
+        </div>
+      `).join("") || `<div style="color:var(--muted);font-size:12px;padding:12px;">沒有符合的會話</div>`;
+      wrap._filtered = filtered;
+    }
+
+    document.getElementById("sessionsList").addEventListener("click", (e) => {
+      const wrap = document.getElementById("sessionsList");
+      const filtered = wrap._filtered || [];
+      const addBtn = e.target.closest(".listen-add-btn");
+      if (addBtn) {
+        e.stopPropagation();
+        const item = filtered[Number(addBtn.dataset.sessionIdx)];
+        if (item) addListener(item.name);
+        return;
+      }
+      const row = e.target.closest(".session-item");
+      if (row) {
+        const item = filtered[Number(row.dataset.sessionIdx)];
+        if (item) switchChat(item.name, item.index);
+      }
+    });
+
+    async function switchByInput() {
+      const target = document.getElementById("sessionFilter").value.trim();
+      if (!target) return;
+      await switchChat(target, null);
+    }
+
+    function renderMessages(messages) {
+      const wrap = document.getElementById("messagesList");
+      wrap.innerHTML = (messages || []).map(m => {
+        const cls = m.msg_type === "system" ? "system" : (m.is_self === true ? "me" : "other");
+        const meta = [m.sender, m.time].filter(Boolean).join(" · ");
+        const tag = m.msg_type !== "text" && m.msg_type !== "system" ? `<span class="type-tag">${esc(m.msg_type)}</span>` : "";
+        let mediaHtml = "";
+        if (m.media_rect && screenCaptureEnabled) {
+          const r = m.media_rect;
+          const src = `/api/media/crop?x=${r.x}&y=${r.y}&w=${r.w}&h=${r.h}&t=${Date.now()}`;
+          mediaHtml = `<div style="margin-top:6px;"><img src="${src}" style="max-width:260px;max-height:260px;border-radius:6px;display:block;border:1px solid var(--border);" onerror="this.style.display='none'" /></div>`;
+        } else if (m.media_rect && !screenCaptureEnabled && ["image", "video", "media"].includes(m.msg_type)) {
+          mediaHtml = `<div style="margin-top:4px;font-size:11px;color:var(--muted);">（開啟 macOS「螢幕錄製」權限即可直接顯示縮圖）</div>`;
+        }
+        return `
+          <div class="msg-row ${cls}">
+            ${meta ? `<div class="msg-meta">${esc(meta)}</div>` : ""}
+            <div class="bubble">${tag}${esc(m.content)}${mediaHtml}</div>
+          </div>
+        `;
+      }).join("") || `<div style="color:var(--muted);font-size:12px;padding:12px;">尚無訊息</div>`;
+      wrap.scrollTop = wrap.scrollHeight;
+    }
+
+    let isSwitching = false;
+    async function switchChat(name, rowIndex = null) {
+      if (isSwitching) return;
+      isSwitching = true;
+      currentChat = name;
+      renderSessions();
+      document.getElementById("activeChatPill").textContent = `切換中：${name}...`;
+      document.getElementById("chatHeader").textContent = `載入中：${name}...`;
+      document.getElementById("messagesList").innerHTML = `<div style="color:var(--muted);font-size:13px;padding:18px;">正在切換至「${esc(name)}」並讀取聊天記錄...</div>`;
+      try {
+        const res = await api("/api/chat/switch", {
+          method: "POST",
+          body: JSON.stringify({ target: name, exact: false, row_index: rowIndex, include_messages: true, limit: 30 }),
+        });
+        currentChat = res.current_chat || name;
+        document.getElementById("activeChatPill").textContent = `目前視窗：${currentChat}`;
+        document.getElementById("chatHeader").textContent = `聊天記錄：${currentChat}`;
+        renderSessions();
+        renderMessages(res.messages || []);
+        toast(`已切換至：${currentChat}（${(res.messages || []).length} 則訊息）`);
+      } catch (e) {
+        toast("切換失敗：" + e.message);
+      } finally {
+        isSwitching = false;
+      }
+    }
+
+    async function loadMessages() {
+      try {
+        const res = await api("/api/messages?limit=30");
+        currentChat = res.chat || currentChat;
+        document.getElementById("chatHeader").textContent = `聊天記錄：${currentChat || "(未選取)"}`;
+        renderMessages(res.messages || []);
+      } catch (e) {
+        toast("讀取訊息失敗：" + e.message);
+      }
+    }
+
+    async function saveDraft() {
+      const content = document.getElementById("msgInput").value;
+      if (!content.trim()) return;
+      try {
+        await api("/api/messages/draft", {
+          method: "POST",
+          body: JSON.stringify({ content }),
+        });
+        toast("已寫入企業微信輸入框草稿（未送出）");
+      } catch (e) {
+        toast("寫入草稿失敗：" + e.message);
+      }
+    }
+
+    async function loadMembers() {
+      try {
+        const res = await api("/api/group/members?limit=100");
+        const list = res.members || [];
+        toast(list.length ? `群成員 (${list.length})：` + list.slice(0, 8).map(m => m.name).join("、") : "目前視窗無群成員列表（可能為單聊或未展開側欄）");
+      } catch (e) {
+        toast("讀取群成員失敗：" + e.message);
+      }
+    }
+
+    async function sendMessage() {
+      const input = document.getElementById("msgInput");
+      const content = input.value;
+      if (!content.trim()) return;
+      const dry_run = document.getElementById("dryRunToggle").checked;
+      try {
+        const res = await api("/api/messages/send", {
+          method: "POST",
+          body: JSON.stringify({ content, dry_run }),
+        });
+        toast(dry_run ? `Dry-Run 成功（目標：${res.target}）` : `已發送至 ${res.target}`);
+        if (!dry_run) {
+          input.value = "";
+          setTimeout(loadMessages, 350);
+        }
+      } catch (e) {
+        toast("發送失敗：" + e.message);
+      }
+    }
+
+    async function addListener(name) {
+      try {
+        const res = await api("/api/listeners/add", {
+          method: "POST",
+          body: JSON.stringify({ target: name }),
+        });
+        renderListeners(res.listeners || []);
+        toast(`已加入監聽：${name}`);
+      } catch (e) {
+        toast("加入監聽失敗：" + e.message);
+      }
+    }
+
+    async function removeListener(name) {
+      try {
+        const res = await api("/api/listeners/remove", {
+          method: "POST",
+          body: JSON.stringify({ target: name }),
+        });
+        renderListeners(res.listeners || []);
+        toast(`已移除監聽：${name}`);
+      } catch (e) {
+        toast("移除監聽失敗：" + e.message);
+      }
+    }
+
+    function renderListeners(list) {
+      const wrap = document.getElementById("listenersWrap");
+      wrap._list = list;
+      if (!list.length) {
+        wrap.innerHTML = `<span style="font-size:12px;color:var(--muted);">尚未加入監聽對象，點擊左側「+ 監聽」加入</span>`;
+        return;
+      }
+      wrap.innerHTML = list.map((name, i) => `
+        <span class="listener-chip">
+          ${esc(name)}
+          <button class="small listener-rm-btn" data-idx="${i}" style="padding:0 5px;">×</button>
+        </span>
+      `).join("");
+    }
+
+    document.getElementById("listenersWrap").addEventListener("click", (e) => {
+      const btn = e.target.closest(".listener-rm-btn");
+      if (!btn) return;
+      const list = document.getElementById("listenersWrap")._list || [];
+      const name = list[Number(btn.dataset.idx)];
+      if (name) removeListener(name);
+    });
+
+    async function toggleListening() {
+      try {
+        if (isListening) {
+          await api("/api/listeners/stop", { method: "POST", body: "{}" });
+          toast("已停止監聽");
+        } else {
+          await api("/api/listeners/start", { method: "POST", body: JSON.stringify({ interval: 1.5 }) });
+          toast("已啟動背景監聽");
+        }
+        await loadStatus();
+      } catch (e) {
+        toast("切換監聽失敗：" + e.message);
+      }
+    }
+
+    async function loadEvents() {
+      try {
+        const res = await fetch("/api/events");
+        const json = await res.json();
+        if (!json.ok) return;
+        const { events, calls } = json.data;
+        document.getElementById("eventsList").innerHTML = (events || []).map(ev => `
+          <div class="event-item">
+            <div style="font-weight:600;">${esc(ev.chat)} <span style="color:var(--muted);font-weight:400;font-size:11px;">${esc(ev.received_at)}</span></div>
+            <div style="margin-top:3px;">${esc(ev.message?.content || "")}</div>
+          </div>
+        `).join("") || `<div style="font-size:12px;color:var(--muted);margin-bottom:8px;">尚未收到監聽事件</div>`;
+
+        document.getElementById("callsList").innerHTML = (calls || []).map(c => `
+          <div class="log-item">
+            <div class="log-head">
+              <span class="log-fn">${esc(c.action || c.interface)}</span>
+              <span class="${c.ok ? "log-ok" : "log-err"}">${c.ok ? "OK" : "ERR"} · ${c.elapsed_ms}ms</span>
+            </div>
+            <div style="color:var(--muted);">${esc(c.time)} · source=${esc(c.source || "http")}</div>
+            <div style="margin-top:3px;">${esc(c.summary)}</div>
+          </div>
+        `).join("");
+      } catch (_) {}
+    }
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, ch => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[ch]));
+    }
+
+    document.getElementById("msgInput").addEventListener("keydown", e => {
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+        e.preventDefault();
+        sendMessage();
+      }
+    });
+
+    async function refreshAll() {
+      await loadStatus();
+      await loadSessions();
+      await loadMessages();
+      await loadEvents();
+    }
+
+    refreshAll();
+    setInterval(loadEvents, 3000);
+  </script>
+</body>
+</html>

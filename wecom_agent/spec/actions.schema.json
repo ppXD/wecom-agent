@@ -1,0 +1,176 @@
+{
+  "schema_version": "1.0.0",
+  "actions": [
+    {
+      "id": "system.status",
+      "mcp_name": "wecom_status",
+      "risk": "read",
+      "description": "Inspect live IM adapter status, PID, active chat, listener state, and OS permissions.",
+      "input_schema": { "type": "object", "properties": {}, "additionalProperties": false }
+    },
+    {
+      "id": "system.capabilities",
+      "mcp_name": "wecom_capabilities",
+      "risk": "read",
+      "description": "Return the capability manifest showing which generic actions are available, degraded, or unsupported on the active adapter.",
+      "input_schema": { "type": "object", "properties": {}, "additionalProperties": false }
+    },
+    {
+      "id": "session.list",
+      "mcp_name": "wecom_list_sessions",
+      "risk": "read",
+      "description": "List recent chat sessions (name, preview, timestamp, unread count, row index).",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 30 },
+          "offset": { "type": "integer", "minimum": 0, "default": 0 }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "session.switch",
+      "mcp_name": "wecom_switch_chat",
+      "risk": "mutate_local",
+      "description": "Switch the active chat window to a contact or group by name (or O(1) row_index).",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "target": { "type": "string", "minLength": 1 },
+          "exact": { "type": "boolean", "default": false },
+          "row_index": { "type": ["integer", "null"], "default": null }
+        },
+        "required": ["target"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "message.list",
+      "mcp_name": "wecom_get_messages",
+      "risk": "read",
+      "description": "Read recent messages from the active chat (or switch to target first).",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "target": { "type": ["string", "null"], "default": null },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 30 }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "message.draft.get",
+      "mcp_name": "wecom_get_draft",
+      "risk": "read",
+      "description": "Read the unsent draft text currently in the chat input box.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "target": { "type": ["string", "null"], "default": null }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "message.draft.set",
+      "mcp_name": "wecom_set_draft",
+      "risk": "mutate_local",
+      "description": "Write draft text into the chat input box without sending (safe for human review).",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "content": { "type": "string" },
+          "target": { "type": ["string", "null"], "default": null }
+        },
+        "required": ["content"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "message.send",
+      "mcp_name": "wecom_send_message",
+      "risk": "external_write",
+      "description": "Send a text message to target (or the currently open chat). Supports dry_run=true for safe verification.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "content": { "type": "string", "minLength": 1 },
+          "target": { "type": ["string", "null"], "default": null },
+          "dry_run": { "type": "boolean", "default": false }
+        },
+        "required": ["content"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "group.members.list",
+      "mcp_name": "wecom_list_group_members",
+      "risk": "read",
+      "description": "List visible members of the currently open group chat (or target group).",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "target": { "type": ["string", "null"], "default": null },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 100 }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "listener.list",
+      "mcp_name": "wecom_list_listeners",
+      "risk": "read",
+      "description": "List registered incoming-message listener targets and polling state.",
+      "input_schema": { "type": "object", "properties": {}, "additionalProperties": false }
+    },
+    {
+      "id": "listener.add",
+      "mcp_name": "wecom_add_listener",
+      "risk": "mutate_local",
+      "description": "Register a chat target for incoming-message polling notifications.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "target": { "type": "string", "minLength": 1 }
+        },
+        "required": ["target"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "listener.remove",
+      "mcp_name": "wecom_remove_listener",
+      "risk": "mutate_local",
+      "description": "Remove a chat target from incoming-message listening.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "target": { "type": "string", "minLength": 1 }
+        },
+        "required": ["target"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "listener.start",
+      "mcp_name": "wecom_start_listening",
+      "risk": "mutate_local",
+      "description": "Start background polling for registered listener targets.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "interval": { "type": "number", "minimum": 0.5, "maximum": 60, "default": 1.5 }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "listener.stop",
+      "mcp_name": "wecom_stop_listening",
+      "risk": "mutate_local",
+      "description": "Stop background polling for listener targets.",
+      "input_schema": { "type": "object", "properties": {}, "additionalProperties": false }
+    }
+  ]
+}

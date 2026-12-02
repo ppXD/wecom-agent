@@ -1,0 +1,5 @@
+{
+  "name": "wecom-agent",
+  "version": "0.1.0",
+  "description": "Generic local WeCom automation plugin for Claude Code (MCP + Skill)."
+}
