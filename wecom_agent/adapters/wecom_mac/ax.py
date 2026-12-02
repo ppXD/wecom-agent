@@ -407,6 +407,154 @@ def get_clipboard_text() -> str:
         return ""
 
 
+def clear_clipboard() -> None:
+    """Clear macOS general pasteboard cleanly."""
+    try:
+        subprocess.run(
+            ["osascript", "-l", "JavaScript", "-e", 'ObjC.import("AppKit"); $.NSPasteboard.generalPasteboard.clearContents();'],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3.0,
+        )
+    except Exception:
+        pass
+
+
+def sniff_media_file(path: Path) -> Tuple[str, str, str]:
+    """Detect (kind, mime, canonical_ext) from file magic bytes with extension fallback."""
+    try:
+        head = path.read_bytes()[:32]
+    except Exception:
+        head = b""
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ("image", "image/png", ".png")
+    if head.startswith(b"\xff\xd8\xff"):
+        return ("image", "image/jpeg", ".jpg")
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return ("image", "image/gif", ".gif")
+    if head.startswith(b"RIFF") and head[8:12] == b"WEBP":
+        return ("image", "image/webp", ".webp")
+    if len(head) >= 12 and head[4:8] == b"ftyp":
+        # MP4 / QuickTime MOV (serve as video/mp4 so Chromium & Safari both play natively)
+        return ("video", "video/mp4", ".mp4")
+    if head.startswith(b"\x1a\x45\xdf\xa3"):
+        return ("video", "video/webm", ".webm")
+    if head.startswith((b"ID3", b"\xff\xfb", b"\xff\xf3")):
+        return ("audio", "audio/mpeg", ".mp3")
+    if head.startswith(b"RIFF") and head[8:12] == b"WAVE":
+        return ("audio", "audio/wav", ".wav")
+    if head.startswith(b"%PDF"):
+        return ("file", "application/pdf", ".pdf")
+    ext = path.suffix.lower()
+    if ext in (".mp4", ".mov", ".m4v", ".webm"):
+        return ("video", "video/mp4" if ext in (".mp4", ".mov", ".m4v") else "video/webm", ".mp4" if ext == ".mov" else ext)
+    if ext in (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"):
+        return ("image", f"image/{'jpeg' if ext in ('.jpg', '.jpeg') else ext.lstrip('.')}", ext)
+    if ext in (".mp3", ".m4a", ".wav", ".ogg", ".aac"):
+        return ("audio", "audio/mpeg", ext)
+    return ("file", "application/octet-stream", ext or ".bin")
+
+
+def read_clipboard_media(out_dir: str) -> Dict[str, Any]:
+    """Read file URL, raw image (PNG/TIFF/NSImage), or text from macOS NSPasteboard."""
+    import shutil
+    import uuid
+
+    dest_dir = Path(out_dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    tmp_img = dest_dir / f"clip_{uuid.uuid4().hex[:10]}.png"
+    jxa = f"""
+ObjC.import("AppKit");
+ObjC.import("Foundation");
+var pb = $.NSPasteboard.generalPasteboard;
+var out = {{kind: "none", files: [], image_saved: false, text: ""}};
+try {{
+  var urls = pb.readObjectsForClasses_options_($([$.NSURL]), $.NSDictionary.dictionary);
+  if (urls && urls.count > 0) {{
+    for (var i = 0; i < urls.count; i++) {{
+      var u = urls.objectAtIndex(i);
+      if (u.isFileURL) {{
+        var p = ObjC.unwrap(u.path);
+        if (p) out.files.push(p);
+      }}
+    }}
+  }}
+}} catch (e) {{}}
+if (out.files.length === 0) {{
+  try {{
+    var pngData = pb.dataForType("public.png");
+    if (pngData && pngData.length > 0) {{
+      pngData.writeToFileAtomically({json.dumps(str(tmp_img))}, true);
+      out.image_saved = true;
+    }} else {{
+      var img = $.NSImage.alloc.initWithPasteboard(pb);
+      if (img && img.isValid) {{
+        var tiff = img.TIFFRepresentation;
+        if (tiff) {{
+          var rep = $.NSBitmapImageRep.imageRepWithData(tiff);
+          if (rep) {{
+            var data = rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $.NSDictionary.dictionary);
+            if (data && data.length > 0) {{
+              data.writeToFileAtomically({json.dumps(str(tmp_img))}, true);
+              out.image_saved = true;
+            }}
+          }}
+        }}
+      }}
+    }}
+  }} catch (e) {{}}
+}}
+try {{
+  var s = pb.stringForType("public.utf8-plain-text");
+  if (s) out.text = ObjC.unwrap(s);
+}} catch (e) {{}}
+JSON.stringify(out);
+"""
+    try:
+        raw = subprocess.check_output(["osascript", "-l", "JavaScript", "-e", jxa], timeout=6.0).decode("utf-8", errors="replace").strip()
+        info = json.loads(raw) if raw else {}
+    except Exception:
+        info = {}
+
+    files = [Path(p) for p in (info.get("files") or []) if p and Path(p).is_file()]
+    if files:
+        src = files[0]
+        kind, mime, canon_ext = sniff_media_file(src)
+        stored = dest_dir / f"ext_{uuid.uuid4().hex[:10]}{canon_ext}"
+        shutil.copy2(src, stored)
+        return {
+            "kind": kind,
+            "path": str(stored),
+            "stored_name": stored.name,
+            "name": src.name,
+            "mime": mime,
+            "size": stored.stat().st_size,
+            "text": (info.get("text") or "").strip(),
+        }
+
+    if info.get("image_saved") and tmp_img.is_file() and tmp_img.stat().st_size > 0:
+        kind, mime, canon_ext = sniff_media_file(tmp_img)
+        return {
+            "kind": kind,
+            "path": str(tmp_img),
+            "stored_name": tmp_img.name,
+            "name": tmp_img.name,
+            "mime": mime,
+            "size": tmp_img.stat().st_size,
+            "text": (info.get("text") or "").strip(),
+        }
+    if tmp_img.exists():
+        try:
+            tmp_img.unlink()
+        except Exception:
+            pass
+
+    txt = (info.get("text") or "").strip()
+    if txt:
+        return {"kind": "text", "text": txt}
+    return {"kind": "none"}
+
+
 def set_clipboard_files(filepaths: Sequence[str]) -> bool:
     """Place one or more local files onto macOS NSPasteboard as NSURL objects."""
     abs_paths = [str(Path(p).expanduser().resolve()) for p in filepaths]

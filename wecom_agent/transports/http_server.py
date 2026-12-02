@@ -31,6 +31,30 @@ _MEDIA_CACHE_LOCK = threading.Lock()
 _MEDIA_CACHE: Dict[str, Tuple[float, bytes]] = {}
 _MEDIA_CACHE_TTL = 300.0
 _MEDIA_CACHE_MAX = 256
+_EXTRACTED_MEDIA_CACHE: Dict[str, Dict[str, Any]] = {}
+
+
+def _sniff_content_type(path: Path) -> str:
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(32)
+    except Exception:
+        head = b""
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if head.startswith(b"RIFF") and head[8:12] == b"WEBP":
+        return "image/webp"
+    if len(head) >= 12 and head[4:8] == b"ftyp":
+        return "video/mp4"
+    if head.startswith(b"\x1a\x45\xdf\xa3"):
+        return "video/webm"
+    if path.suffix.lower() in (".mov", ".mp4", ".m4v"):
+        return "video/mp4"
+    return mimetypes.guess_type(str(path))[0] or "application/octet-stream"
 
 
 def _local_summarize(chat: str, messages: list[dict[str, Any]], prompt: str = "") -> str:
@@ -111,7 +135,7 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
             if not path.is_file():
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
-            ctype = content_type or mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+            ctype = content_type or _sniff_content_type(path)
             size = path.stat().st_size
             range_hdr = self.headers.get("Range")
             if range_hdr and range_hdr.startswith("bytes="):
@@ -303,6 +327,41 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
         def do_POST(self) -> None:
             parsed = urlparse(self.path)
             path = parsed.path
+
+            # Extract real full-res image / MP4 video / file from a WeCom message for inline Web UI playback
+            if path == "/api/media/extract":
+                try:
+                    payload = self._read_json()
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": {"code": "INVALID_JSON", "message": str(exc)}}, status=400)
+                    return
+                msg_index = payload.get("msg_index")
+                if msg_index is None:
+                    self._send_json({"ok": False, "error": {"code": "INVALID_PARAMS", "message": "msg_index is required"}}, status=400)
+                    return
+                chat_key = str(payload.get("chat", "") or "")
+                force = bool(payload.get("force", False))
+                ckey = f"{chat_key}::{int(msg_index)}"
+                if not force:
+                    with _MEDIA_CACHE_LOCK:
+                        cached = _EXTRACTED_MEDIA_CACHE.get(ckey)
+                    if cached and (not cached.get("stored_name") or (UPLOAD_DIR / cached["stored_name"]).is_file()):
+                        self._send_json({"ok": True, "data": cached})
+                        return
+                try:
+                    with bus._lock:
+                        info = bus.adapter.extract_message_media(int(msg_index), str(UPLOAD_DIR))
+                    res_data = dict(info)
+                    if info.get("stored_name"):
+                        res_data["url"] = f"/api/uploads/{info['stored_name']}"
+                    with _MEDIA_CACHE_LOCK:
+                        if len(_EXTRACTED_MEDIA_CACHE) > 200:
+                            _EXTRACTED_MEDIA_CACHE.clear()
+                        _EXTRACTED_MEDIA_CACHE[ckey] = res_data
+                    self._send_json({"ok": True, "data": res_data})
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": {"code": "MEDIA_EXTRACT_FAILED", "message": str(exc)}}, status=500)
+                return
 
             # Request macOS Screen Recording permission (for 1:1 WeCom avatars & inline media)
             if path == "/api/permissions/screen_capture":

@@ -748,17 +748,22 @@ class WeComMacAdapter(BaseIMAdapter):
                     content = f"[影片 {dur}]".strip()
                     row_pt = ax.get_point(row)
                     row_sz = ax.get_size(row)
-                    if row_pt and row_sz and row_pt[1] >= 0 and row_sz[1] > 40:
-                        y0 = int(round(avatar_y)) if (avatar_y is not None and avatar_y >= 0) else int(round(row_pt[1]))
-                        h0 = max(60, int(round(row_pt[1] + row_sz[1] - y0 - 8)))
-                        if is_self and avatar_x is not None:
-                            media_rect = {"x": int(round(avatar_x - 240)), "y": y0, "w": 225, "h": min(h0, 260)}
-                        elif avatar_x is not None:
-                            media_rect = {"x": int(round(avatar_x + 40)), "y": y0, "w": 225, "h": min(h0, 260)}
+                    if row_pt and row_sz and row_sz[1] > 40 and avatar_x is not None:
+                        y0 = int(round(avatar_y)) if avatar_y is not None else int(round(row_pt[1]))
+                        h0 = min(max(60, int(round(row_pt[1] + row_sz[1] - y0 - 8))), 260)
+                        in_vp = (msg_vp_y[0] <= y0 and y0 + 50 <= msg_vp_y[1]) if msg_vp_y else (y0 >= 0)
+                        if in_vp:
+                            if msg_vp_y:
+                                h0 = max(50, min(h0, int(round(msg_vp_y[1] - y0))))
+                            mx = int(round(avatar_x - 240)) if is_self else int(round(avatar_x + 40))
+                            media_rect = {"x": mx, "y": y0, "w": 225, "h": h0}
                 elif large_img_rect is not None:
                     msg_type = "image"
                     content = f"[圖片 {large_img_rect['w']}×{large_img_rect['h']}]"
-                    if large_img_rect["y"] >= 0:
+                    ly = large_img_rect["y"]
+                    lh = large_img_rect["h"]
+                    in_vp = (msg_vp_y[0] <= ly and ly + 20 <= msg_vp_y[1]) if msg_vp_y else (ly >= 0)
+                    if in_vp and ly != -1:
                         media_rect = large_img_rect
                 elif text_areas:
                     joined_text = "\n".join(text_areas)
@@ -781,13 +786,15 @@ class WeComMacAdapter(BaseIMAdapter):
                     content = "[圖片 / 媒體卡片]" if has_button else "[貼圖 / 媒體卡片]"
                     row_pt = ax.get_point(row)
                     row_sz = ax.get_size(row)
-                    if row_pt and row_sz and row_pt[1] >= 0 and row_sz[1] > 40:
-                        y0 = int(round(avatar_y)) if (avatar_y is not None and avatar_y >= 0) else int(round(row_pt[1]))
-                        h0 = max(60, int(round(row_pt[1] + row_sz[1] - y0 - 8)))
-                        if is_self:
-                            media_rect = {"x": int(round(avatar_x - 280)), "y": y0, "w": 265, "h": min(h0, 340)}
-                        else:
-                            media_rect = {"x": int(round(avatar_x + 40)), "y": y0, "w": 265, "h": min(h0, 340)}
+                    if row_pt and row_sz and row_sz[1] > 40:
+                        y0 = int(round(avatar_y)) if avatar_y is not None else int(round(row_pt[1]))
+                        h0 = min(max(60, int(round(row_pt[1] + row_sz[1] - y0 - 8))), 340)
+                        in_vp = (msg_vp_y[0] <= y0 and y0 + 40 <= msg_vp_y[1]) if msg_vp_y else (y0 >= 0)
+                        if in_vp:
+                            if msg_vp_y:
+                                h0 = max(40, min(h0, int(round(msg_vp_y[1] - y0))))
+                            mx = int(round(avatar_x - 280)) if is_self else int(round(avatar_x + 40))
+                            media_rect = {"x": mx, "y": y0, "w": 265, "h": h0}
                 elif non_ts_texts:
                     msg_type = "system"
                     is_self = None
@@ -913,6 +920,89 @@ class WeComMacAdapter(BaseIMAdapter):
 
     def capture_media_thumbnail(self, x: float, y: float, w: float, h: float) -> Optional[bytes]:
         return ax.capture_window_rect_png(self.pid, x, y, w, h)
+
+    def extract_message_media(self, msg_index: int, out_dir: str) -> Dict[str, Any]:
+        """Scroll message row visible and extract full-res image / MP4 video / file via native WeCom Copy, with visual snapshot fallback."""
+        import uuid
+        from pathlib import Path
+
+        with self._ui_lock:
+            self.activate_window()
+            row, mid_x = self._ensure_msg_row_visible(msg_index)
+            panes = self._locate_panes()
+            msg_table = panes.get("msg_table")
+            msg_vp_y = self._table_viewport_y(msg_table, panes.get("window")) if msg_table else None
+
+            # Inspect row geometry for an accurate live visual snapshot fallback
+            avatar_x: Optional[float] = None
+            avatar_y: Optional[float] = None
+            large_rect: Optional[Tuple[float, float, float, float]] = None
+            for cell in ax.get_children(row):
+                for ch in ax.get_children(cell):
+                    if ax.get_str(ch, "AXRole") == "AXImage":
+                        sz = ax.get_size(ch)
+                        d = (ax.get_str(ch, "AXDescription") or "").strip()
+                        if not sz:
+                            continue
+                        w, h = sz
+                        pt = ax.get_point(ch)
+                        if not pt:
+                            continue
+                        if avatar_x is None and 20 <= w <= 42 and 20 <= h <= 42 and not d:
+                            avatar_x, avatar_y = pt[0], pt[1]
+                        elif (w > 45 or h > 45) and large_rect is None:
+                            large_rect = (pt[0], pt[1], w, h)
+
+            snap_png: Optional[bytes] = None
+            if ax.has_screen_capture_permission():
+                if large_rect:
+                    snap_png = ax.capture_window_rect_png(self.pid, *large_rect)
+                elif avatar_x is not None:
+                    rpt = ax.get_point(row)
+                    rsz = ax.get_size(row)
+                    if rpt and rsz:
+                        is_self = (avatar_x > mid_x) if mid_x is not None else False
+                        y0 = avatar_y if avatar_y is not None else rpt[1]
+                        h0 = min(max(70.0, (rpt[1] + rsz[1]) - y0 - 6.0), 340.0)
+                        if msg_vp_y:
+                            y0 = max(y0, msg_vp_y[0])
+                            h0 = max(50.0, min(h0, msg_vp_y[1] - y0))
+                        mx = (avatar_x - 280.0) if is_self else (avatar_x + 40.0)
+                        snap_png = ax.capture_window_rect_png(self.pid, mx, y0, 265.0, h0)
+
+            # Try native WeCom "复制" (Copy) to extract the real MP4 video / full-res image / file
+            pt = self._find_row_bubble_point(row, mid_x)
+            extracted: Dict[str, Any] = {"kind": "none"}
+            if pt:
+                ax.clear_clipboard()
+                chosen = ax.click_context_menu_at(self._app, pt[0], pt[1], ["复制", "複製", "Copy"], pid=self.pid)
+                if chosen:
+                    time.sleep(0.28)
+                    extracted = ax.read_clipboard_media(out_dir)
+
+            if extracted.get("kind") in ("video", "image", "audio", "file"):
+                return extracted
+
+            # If clipboard only returned text or nothing, save the live Retina snapshot if available
+            dest_dir = Path(out_dir)
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            if snap_png:
+                snap_path = dest_dir / f"snap_{uuid.uuid4().hex[:10]}.png"
+                snap_path.write_bytes(snap_png)
+                return {
+                    "kind": "snapshot",
+                    "path": str(snap_path),
+                    "stored_name": snap_path.name,
+                    "name": snap_path.name,
+                    "mime": "image/png",
+                    "size": len(snap_png),
+                    "text": extracted.get("text", ""),
+                }
+
+            if extracted.get("kind") == "text":
+                return extracted
+
+            raise IMAdapterError(f"訊息列 {msg_index} 暫無法提取媒體內容，請嘗試在企業微信開啟。", code="ACTION_UNAVAILABLE")
 
     # --- 4. Messages: Draft, Send, Rich Media & Interactive ---
 

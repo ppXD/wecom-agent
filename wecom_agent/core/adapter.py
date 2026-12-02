@@ -105,6 +105,9 @@ class BaseIMAdapter(ABC):
     def capture_media_thumbnail(self, x: float, y: float, w: float, h: float) -> Optional[bytes]:
         return None
 
+    def extract_message_media(self, msg_index: int, out_dir: str) -> Dict[str, Any]:
+        raise IMAdapterError("extract_message_media not supported", code="CAPABILITY_UNSUPPORTED")
+
     # --- 4. Messages: Draft, Send, Rich Media & Interactive ---
     def get_draft(self, target: Optional[str] = None) -> str:
         raise IMAdapterError("get_draft not supported", code="CAPABILITY_UNSUPPORTED")
