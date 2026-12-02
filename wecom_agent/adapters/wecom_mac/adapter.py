@@ -445,12 +445,30 @@ class WeComMacAdapter(BaseIMAdapter):
             tf = panes.get("chat_title_field")
             return (ax.get_str(tf, "AXValue") or "").strip() if tf else ""
 
+    @staticmethod
+    def _table_viewport_y(table: int, window: Optional[int]) -> Optional[Tuple[float, float]]:
+        """Return visible vertical (top, bottom) bounds of table's enclosing AXScrollArea."""
+        err, parent_raw = ax.get_attr_raw(table, "AXParent")
+        if err == 0 and parent_raw:
+            parent = ax.AXRef(parent_raw, retain=False)
+            pt = ax.get_point(parent)
+            sz = ax.get_size(parent)
+            if pt and sz and sz[1] > 40:
+                return (pt[1], pt[1] + sz[1])
+        if window:
+            pt = ax.get_point(window)
+            sz = ax.get_size(window)
+            if pt and sz and sz[1] > 40:
+                return (pt[1], pt[1] + sz[1])
+        return None
+
     def list_sessions(self, limit: int = 30, offset: int = 0) -> List[ChatSession]:
         with self._ui_lock:
             panes = self._locate_panes()
             table = panes.get("session_table")
             if not table:
                 raise IMAdapterError("找不到左側會話列表 AXTable。", code="UI_STRUCTURE_CHANGED")
+            vp_y = self._table_viewport_y(table, panes.get("window"))
             rows = ax.get_rows(table)
             results: List[ChatSession] = []
             for idx, row in enumerate(rows[offset:], start=offset):
@@ -474,7 +492,15 @@ class WeComMacAdapter(BaseIMAdapter):
                         sz = ax.get_size(ch)
                         if sz and 32 <= sz[0] <= 54 and 32 <= sz[1] <= 54:
                             pt = ax.get_point(ch)
-                            if pt and pt[1] >= 0:
+                            in_vp = (
+                                pt is not None
+                                and (
+                                    (vp_y[0] <= pt[1] and pt[1] + sz[1] <= vp_y[1])
+                                    if vp_y
+                                    else pt[1] >= 0
+                                )
+                            )
+                            if in_vp and pt:
                                 avatar_rect = {
                                     "x": int(round(pt[0])),
                                     "y": int(round(pt[1])),
@@ -637,6 +663,7 @@ class WeComMacAdapter(BaseIMAdapter):
             table_pos = ax.get_point(table)
             table_size = ax.get_size(table)
             mid_x = (table_pos[0] + table_size[0] / 2.0) if (table_pos and table_size) else None
+            msg_vp_y = self._table_viewport_y(table, panes.get("window"))
 
             rows = ax.get_rows(table)
             sliced = rows[-limit:] if limit > 0 else rows
@@ -775,8 +802,10 @@ class WeComMacAdapter(BaseIMAdapter):
                     continue
 
                 avatar_rect: Optional[Dict[str, int]] = None
-                if avatar_x is not None and avatar_y is not None and avatar_y >= 0:
-                    avatar_rect = {"x": int(round(avatar_x)), "y": int(round(avatar_y)), "w": 30, "h": 30}
+                if avatar_x is not None and avatar_y is not None:
+                    av_in_vp = (msg_vp_y[0] <= avatar_y and avatar_y + 30 <= msg_vp_y[1]) if msg_vp_y else (avatar_y >= 0)
+                    if av_in_vp:
+                        avatar_rect = {"x": int(round(avatar_x)), "y": int(round(avatar_y)), "w": 30, "h": 30}
 
                 messages.append(
                     ChatMessage(

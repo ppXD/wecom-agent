@@ -260,6 +260,8 @@
       position: relative;
     }
     .avatar img {
+      position: absolute;
+      inset: 0;
       width: 100%;
       height: 100%;
       object-fit: cover;
@@ -1399,15 +1401,16 @@
 
     let avatarCache = {}; // sessionName -> crop URL
     function renderAvatarInner(name, rect) {
-      if (screenCaptureEnabled && rect && rect.y >= 0) {
-        const url = `/api/media/crop?x=${rect.x}&y=${rect.y}&w=${rect.w}&h=${rect.h}&key=${encodeURIComponent("sess:" + name)}`;
+      const fallback = `<span>${esc(initials(name))}</span>`;
+      if (!screenCaptureEnabled) return fallback;
+      const key = encodeURIComponent("sess:" + name);
+      if (rect && rect.w > 0 && rect.h > 0) {
+        const url = `/api/media/crop?x=${rect.x}&y=${rect.y}&w=${rect.w}&h=${rect.h}&key=${key}`;
         avatarCache[name] = url;
-        return `<img src="${url}" alt="" onerror="this.remove()" />`;
+        return `${fallback}<img src="${url}" alt="" onerror="this.remove()" />`;
       }
-      if (screenCaptureEnabled && avatarCache[name]) {
-        return `<img src="${avatarCache[name]}" alt="" onerror="this.remove()" />`;
-      }
-      return esc(initials(name));
+      const cachedUrl = avatarCache[name] || `/api/media/crop?key=${key}`;
+      return `${fallback}<img src="${cachedUrl}" alt="" onerror="this.remove()" />`;
     }
 
     function updateChatHeader(name, sub) {
@@ -1604,7 +1607,7 @@
         ` : "";
 
         const msgAvatarKey = m.is_self ? "_self" : (m.sender || currentChat || "");
-        const msgAvatar = (side !== "system" && screenCaptureEnabled && m.avatar_rect && m.avatar_rect.y >= 0)
+        const msgAvatar = (side !== "system" && screenCaptureEnabled && m.avatar_rect && m.avatar_rect.w > 0 && m.avatar_rect.h > 0)
           ? `<div class="msg-avatar"><img src="/api/media/crop?x=${m.avatar_rect.x}&y=${m.avatar_rect.y}&w=${m.avatar_rect.w}&h=${m.avatar_rect.h}&key=${encodeURIComponent("msg:" + msgAvatarKey)}" alt="" onerror="this.parentElement.remove()" /></div>`
           : "";
 

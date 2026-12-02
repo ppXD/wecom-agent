@@ -279,7 +279,7 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True):
                         hit = _MEDIA_CACHE.get(cache_key)
                         if hit and (now - hit[0] < _MEDIA_CACHE_TTL):
                             png = hit[1]
-                if png is None and w > 0 and h > 0 and y >= 0:
+                if png is None and w > 0 and h > 0:
                     png = bus.adapter.capture_media_thumbnail(x, y, w, h)
                     if png and cache_key:
                         with _MEDIA_CACHE_LOCK:
