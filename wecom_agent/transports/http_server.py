@@ -28,9 +28,13 @@ from ..core.bus import CommandBus
 from ..harnesses.local_runner import (
     discover_local_harnesses,
     execute_web_ai,
+    fetch_openai_models,
+    get_harness_install_job,
     load_ai_config,
     public_ai_config,
     save_ai_config,
+    start_harness_install,
+    test_ai_connection,
 )
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -472,6 +476,15 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True, auth_token: Option
                 cfg = load_ai_config()
                 disc = discover_local_harnesses(refresh=refresh, ai_config=cfg)
                 self._send_json({"ok": True, "data": {**disc, "config": public_ai_config(cfg)}})
+                return
+
+            if path.startswith("/api/ai/harnesses/install/") or path.startswith("/v1/ai/harnesses/install/"):
+                job_id = path.rsplit("/", 1)[-1].strip()
+                job = get_harness_install_job(job_id)
+                if not job:
+                    self._send_json({"ok": False, "error": {"code": "NOT_FOUND", "message": "Install job not found"}}, status=404)
+                    return
+                self._send_json({"ok": True, "data": job})
                 return
 
             if path in ("/api/ai/config", "/v1/ai/config"):
@@ -924,6 +937,43 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True, auth_token: Option
                     self._send_json({"ok": False, "error": {"code": "AI_CONFIG_ERROR", "message": str(exc)}}, status=400)
                 return
 
+            if path in ("/api/ai/harnesses/install", "/v1/ai/harnesses/install"):
+                harness_id = str(payload.get("harness_id") or payload.get("id") or "").strip()
+                try:
+                    job = start_harness_install(harness_id)
+                    self._send_json({"ok": True, "data": job})
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": {"code": "INVALID_HARNESS", "message": str(exc)}}, status=400)
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": {"code": "INSTALL_ERROR", "message": str(exc)}}, status=500)
+                return
+
+            if path in ("/api/ai/models", "/v1/ai/models"):
+                try:
+                    data = fetch_openai_models(
+                        base_url=str(payload.get("base_url") or ""),
+                        api_key=str(payload.get("api_key") or ""),
+                        custom_headers=payload.get("custom_headers"),
+                        provider_preset=str(payload.get("provider_preset") or ""),
+                    )
+                    self._send_json({"ok": True, "data": data})
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": {"code": "MODELS_FETCH_ERROR", "message": str(exc)}}, status=502)
+                return
+
+            if path in ("/api/ai/test", "/v1/ai/test"):
+                try:
+                    data = test_ai_connection(
+                        engine=payload.get("engine"),
+                        model=payload.get("model"),
+                        custom_command=payload.get("custom_command"),
+                        llm_override=payload.get("llm") if isinstance(payload.get("llm"), dict) else None,
+                    )
+                    self._send_json({"ok": True, "data": data})
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": {"code": "AI_TEST_ERROR", "message": str(exc)}}, status=500)
+                return
+
             # AI Copilot endpoint — Local-Harness-First (Claude Code / Codex / Copilot / Gemini / Ollama / Custom / API / Builtin)
             if path in ("/api/ai/run", "/v1/ai/run"):
                 mode = str(payload.get("mode", "summarize")).strip() or "summarize"
@@ -934,6 +984,18 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True, auth_token: Option
                 model = payload.get("model")
                 tone = payload.get("tone")
                 language = payload.get("language")
+                persona = payload.get("persona")
+                file_path = payload.get("file_path")
+                if file_path is not None:
+                    fp_resolved = Path(str(file_path)).expanduser().resolve()
+                    allowed_roots = (Path.home().resolve(), Path(tempfile.gettempdir()).resolve())
+                    if not any(fp_resolved == r or r in fp_resolved.parents for r in allowed_roots):
+                        self._send_json(
+                            {"ok": False, "error": {"code": "FORBIDDEN_PATH", "message": "僅允許分析使用者家目錄或暫存目錄內的檔案"}},
+                            status=403,
+                        )
+                        return
+                    file_path = str(fp_resolved)
                 llm_override = payload.get("llm") if isinstance(payload.get("llm"), dict) else None
                 # In MockAdapter unit/CI tests without an explicit engine or API URL, stay deterministic on builtin
                 if engine is None and not (llm_override and str(llm_override.get("base_url") or "").strip()) and bus.adapter.adapter_id == "mock":
@@ -981,11 +1043,13 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True, auth_token: Option
                         model=str(model) if model is not None else None,
                         tone=str(tone) if tone is not None else None,
                         language=str(language) if language is not None else None,
+                        persona=str(persona) if persona is not None else None,
                         llm_override=llm_override,
                         target_message=target_message,
                         unread_chats=unread_chats,
                         shadow_hits=shadow_hits,
                         cached_media=cached_media,
+                        file_path=file_path,
                     )
                     self._send_json({"ok": True, "data": data})
                 except Exception as exc:

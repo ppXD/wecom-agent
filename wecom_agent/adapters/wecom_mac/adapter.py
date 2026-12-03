@@ -1215,11 +1215,39 @@ class WeComMacAdapter(BaseIMAdapter):
                 non_ts_texts = [t for t in static_texts if not is_timestamp_text(t)]
                 ts = ts_candidates[0] if ts_candidates else ""
 
+                def _classify_file_type(fname: str, desc: str = "") -> str:
+                    ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
+                    dl = desc.lower()
+                    if "video" in dl or ext in ("mov", "mp4", "mkv", "avi", "webm", "m4v"):
+                        return "video"
+                    if "pdf" in dl or ext == "pdf":
+                        return "pdf"
+                    if "ppt" in dl or "powerpoint" in dl or ext in ("ppt", "pptx", "key"):
+                        return "ppt"
+                    if "excel" in dl or "sheet" in dl or ext in ("xls", "xlsx", "csv", "numbers"):
+                        return "sheet"
+                    if "word" in dl or "doc" in dl or ext in ("doc", "docx", "txt", "md", "pages", "rtf"):
+                        return "doc"
+                    if "zip" in dl or ext in ("zip", "rar", "7z", "tar", "gz"):
+                        return "zip"
+                    if ext in ("py", "js", "ts", "tsx", "jsx", "go", "rs", "java", "json", "yaml", "yml", "sql", "sh", "html", "css"):
+                        return "code"
+                    return "file"
+
+                _file_size_re = re.compile(r"^\d+(?:\.\d+)?\s*[KMGT]?B?$", re.I)
+                _file_ext_re = re.compile(
+                    r"\.(?:pptx?|docx?|xlsx?|csv|pdf|zip|rar|7z|tar|gz|mp4|mov|mkv|avi|webm|txt|md|json|yaml|yml|log|key|pages|numbers|png|jpe?g|gif|webp|dmg|pkg|apk|ipa)$",
+                    re.I,
+                )
+
+                quote_labels = [t for t in non_ts_texts if t.endswith((":", "："))]
+                has_quoted_reply = bool(quote_labels and text_areas)
+
                 file_img_desc = next((d.lower() for d in img_descs if d.lower().startswith("file")), "")
                 is_file_size_card = (
                     not text_areas
                     and len(non_ts_texts) >= 2
-                    and bool(re.match(r"^\d+(?:\.\d+)?\s*[KMGT]?B?$", non_ts_texts[1], re.I))
+                    and bool(_file_size_re.match(non_ts_texts[1]))
                 )
                 is_forward_card = (
                     not text_areas
@@ -1232,13 +1260,58 @@ class WeComMacAdapter(BaseIMAdapter):
 
                 msg_type = "unknown"
                 content = ""
-                quote_obj: Optional[Dict[str, str]] = None
+                quote_obj: Optional[Dict[str, Any]] = None
                 card_obj: Optional[Dict[str, Any]] = None
                 voice_side: Optional[bool] = None
                 row_pt: Optional[Tuple[float, float]] = None
                 row_sz: Optional[Tuple[float, float]] = None
 
-                if any("voice" in d.lower() for d in img_descs):
+                # Check quoted rich-media/file replies FIRST so reply text in text_areas is never lost!
+                if has_quoted_reply and (
+                    file_img_desc
+                    or any(
+                        _file_size_re.match(t.strip()) or _file_ext_re.search(t.strip())
+                        for t in non_ts_texts[non_ts_texts.index(quote_labels[0]) + 1 :]
+                    )
+                ):
+                    q_author_raw = quote_labels[0].strip()
+                    q_idx = non_ts_texts.index(quote_labels[0])
+                    q_after = [t.strip() for t in non_ts_texts[q_idx + 1 :] if t.strip() and t.strip() != q_author_raw]
+                    q_fname = q_after[0] if q_after else "[檔案]"
+                    q_fsize = q_after[1] if len(q_after) > 1 and _file_size_re.match(q_after[1]) else ""
+                    if not q_fsize and len(q_after) > 1:
+                        q_fsize = next((t for t in q_after[1:] if _file_size_re.match(t)), "")
+                    reply_areas = list(text_areas)
+                    if _file_size_re.match(q_fname) and len(reply_areas) >= 2:
+                        q_fsize = q_fname
+                        q_fname = reply_areas[0].strip()
+                        reply_areas = reply_areas[1:]
+                    elif len(reply_areas) >= 2 and reply_areas[0].strip() == q_fname:
+                        reply_areas = reply_areas[1:]
+                    q_ftype = _classify_file_type(q_fname, file_img_desc)
+                    msg_type = "text"
+                    quote_obj = {
+                        "author": q_author_raw,
+                        "text": f"[檔案] {q_fname}" + (f" ({q_fsize})" if q_fsize else ""),
+                        "card": {"kind": "file", "title": q_fname, "subtitle": q_fsize, "file_type": q_ftype},
+                    }
+                    reply_body = "\n".join(
+                        t.replace("\ufffc", "[表情]").strip() for t in reply_areas if t.strip()
+                    ).strip()
+                    content = reply_body or quote_obj["text"]
+                elif has_quoted_reply and any("play action" in d.lower() for d in img_descs):
+                    q_author_raw = quote_labels[0].strip()
+                    dur_cands = [t for t in non_ts_texts if re.match(r"^\d+:\d+$", t)]
+                    dur = dur_cands[-1] if dur_cands else ""
+                    msg_type = "text"
+                    quote_obj = {"author": q_author_raw, "text": f"[影片 {dur}]".strip(), "media_kind": "video"}
+                    content = "\n".join(t.replace("\ufffc", "[表情]").strip() for t in text_areas if t.strip()).strip()
+                elif has_quoted_reply and large_img_rect is not None:
+                    q_author_raw = quote_labels[0].strip()
+                    msg_type = "text"
+                    quote_obj = {"author": q_author_raw, "text": "[圖片]", "media_kind": "image"}
+                    content = "\n".join(t.replace("\ufffc", "[表情]").strip() for t in text_areas if t.strip()).strip()
+                elif any("voice" in d.lower() for d in img_descs) and not has_quoted_reply:
                     msg_type = "voice"
                     dur_candidates = [t for t in non_ts_texts if t.endswith(('"', "”", "'")) or re.match(r"^\d+$", t)]
                     dur = dur_candidates[-1] if dur_candidates else (non_ts_texts[-1] if non_ts_texts else "")
@@ -1263,19 +1336,7 @@ class WeComMacAdapter(BaseIMAdapter):
                     msg_type = "file"
                     fname = non_ts_texts[0] if non_ts_texts else "[檔案]"
                     fsize = non_ts_texts[1] if len(non_ts_texts) > 1 else ""
-                    ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
-                    if "video" in file_img_desc or ext in ("mov", "mp4", "mkv", "avi", "webm"):
-                        ftype = "video"
-                    elif "pdf" in file_img_desc or ext == "pdf":
-                        ftype = "pdf"
-                    elif "excel" in file_img_desc or "sheet" in file_img_desc or ext in ("xls", "xlsx", "csv"):
-                        ftype = "sheet"
-                    elif "word" in file_img_desc or "doc" in file_img_desc or ext in ("doc", "docx", "txt", "md"):
-                        ftype = "doc"
-                    elif "zip" in file_img_desc or ext in ("zip", "rar", "7z", "tar", "gz"):
-                        ftype = "zip"
-                    else:
-                        ftype = "file"
+                    ftype = _classify_file_type(fname, file_img_desc)
                     card_obj = {"kind": "file", "title": fname, "subtitle": fsize, "file_type": ftype}
                     content = f"[檔案] {fname}" + (f" ({fsize})" if fsize else "")
                 elif is_forward_card:

@@ -418,6 +418,7 @@
       display: flex;
       flex-direction: column;
       min-height: 0;
+      min-width: 0;
       background: var(--bg-app);
       background-image: var(--ai-glow);
       position: relative;
@@ -439,7 +440,7 @@
     }
     .chat-header-left { display: flex; align-items: center; gap: 11px; min-width: 0; }
     .chat-header-title { font-size: 15px; font-weight: 600; letter-spacing: -0.015em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .chat-header-sub { font-size: 11.5px; color: var(--text-muted); margin-top: 1px; font-variant-numeric: tabular-nums; }
+    .chat-header-sub { font-size: 11.5px; color: var(--text-muted); margin-top: 1px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .chat-header-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 
     /* Header Harness Pill & Cmd+K Pill */
@@ -807,6 +808,57 @@
       flex-shrink: 0;
       color: #fff;
       font-size: 11px;
+      font-weight: 700;
+    }
+    /* Native WeCom-style Embedded File Card inside Quote Blocks */
+    .quote-file-card {
+      margin-top: 6px;
+      padding: 9px 11px;
+      border-radius: 9px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      min-width: 210px;
+      max-width: 290px;
+      cursor: pointer;
+      transition: border-color 0.14s var(--ease);
+    }
+    .quote-file-card:hover { border-color: var(--accent); }
+    .msg-group.me .quote-file-card {
+      background: rgba(255, 255, 255, 0.12);
+      border-color: rgba(255, 255, 255, 0.2);
+    }
+    .quote-file-title {
+      font-size: 12.5px;
+      font-weight: 500;
+      line-height: 1.38;
+      color: var(--text-primary);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      word-break: break-all;
+    }
+    .msg-group.me .quote-file-title { color: #fff; }
+    .quote-file-sub {
+      margin-top: 3px;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .msg-group.me .quote-file-sub { color: rgba(255, 255, 255, 0.72); }
+    .quote-file-badge {
+      width: 34px;
+      height: 34px;
+      border-radius: 7px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      color: #fff;
+      font-size: 13px;
       font-weight: 700;
     }
     .wecom-fwd-title {
@@ -1631,13 +1683,39 @@
     .tone-btn:hover { color: var(--text-primary); background: var(--bg-surface-hover); }
     .tone-btn.active { color: var(--accent); background: var(--accent-soft); font-weight: 600; }
 
-    /* Local Harness Selector Cards in Modal */
-    .modal-card.wide { width: 540px; max-width: 94vw; max-height: 86vh; overflow-y: auto; }
+    /* Local Harness Store & Cline-Grade API Studio Modal */
+    .modal-card.wide { width: 650px; max-width: 95vw; max-height: 88vh; overflow-y: auto; }
+    .modal-seg-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      padding: 4px;
+      border-radius: 12px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      margin: 10px 0 12px;
+    }
+    .modal-seg-tab {
+      height: 32px;
+      border: none;
+      border-radius: 9px;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.16s var(--ease);
+    }
+    .modal-seg-tab.active {
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      box-shadow: var(--shadow-sm);
+    }
     .harness-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
       gap: 8px;
-      margin: 12px 0 14px;
+      margin: 10px 0 12px;
     }
     .harness-card {
       padding: 11px 12px;
@@ -1648,11 +1726,14 @@
       cursor: pointer;
       transition: all 0.16s var(--ease);
       position: relative;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
     }
     .harness-card:hover { border-color: var(--border-strong); background: var(--bg-surface-hover); }
     .harness-card.selected { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 2px var(--accent-soft); }
     .harness-card.hero { grid-column: 1 / -1; background: var(--ai-soft); }
-    .harness-card.unavailable { opacity: 0.56; }
+    .harness-card.unavailable { opacity: 0.84; }
     .harness-card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
     .harness-card-name { font-size: 13px; font-weight: 600; color: var(--text-primary); }
     .harness-status-tag {
@@ -1660,11 +1741,147 @@
       font-weight: 600;
       padding: 1.5px 6px;
       border-radius: var(--radius-pill);
+      flex-shrink: 0;
     }
     .harness-status-tag.ready { background: var(--green-soft); color: var(--green); }
     .harness-status-tag.missing { background: var(--border); color: var(--text-muted); }
     .harness-card-sub { font-size: 11px; color: var(--text-secondary); margin-top: 4px; line-height: 1.35; }
-    .harness-card-ver { font-size: 10px; color: var(--text-muted); margin-top: 4px; font-family: ui-monospace, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .harness-card-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-top: 7px;
+      padding-top: 6px;
+      border-top: 1px dashed var(--border);
+    }
+    .harness-card-ver { font-size: 10px; color: var(--text-muted); font-family: ui-monospace, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    .harness-install-btn {
+      height: 23px;
+      padding: 0 9px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--accent);
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 10.5px;
+      font-weight: 600;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: all 0.14s var(--ease);
+    }
+    .harness-install-btn:hover { background: var(--accent); color: #fff; }
+    .harness-install-btn:disabled { opacity: 0.55; cursor: wait; }
+    .install-log-box {
+      display: none;
+      margin: 8px 0 12px;
+      padding: 10px 12px;
+      border-radius: 11px;
+      background: var(--bg-sidebar);
+      border: 1px solid var(--border-strong);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      line-height: 1.45;
+      color: var(--text-secondary);
+      max-height: 140px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+    .install-log-box.show { display: block; }
+
+    /* Cline / Cursor-grade API Presets, Profiles & Parameter Grid */
+    .preset-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-bottom: 12px;
+    }
+    .preset-chip {
+      height: 26px;
+      padding: 0 10px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border);
+      background: var(--bg-input);
+      color: var(--text-secondary);
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.14s var(--ease);
+    }
+    .preset-chip:hover { border-color: var(--border-strong); color: var(--text-primary); }
+    .preset-chip.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+    .param-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      gap: 9px;
+      margin-bottom: 10px;
+    }
+    .param-box {
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+    }
+    .param-box-head { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--text-secondary); margin-bottom: 5px; }
+    .param-box-val { font-family: ui-monospace, monospace; font-size: 11px; color: var(--accent); font-weight: 600; }
+    .param-box input[type="range"] { width: 100%; accent-color: var(--accent); margin: 0; }
+    .param-box input[type="number"], .param-box select {
+      width: 100%;
+      height: 28px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      padding: 0 7px;
+      font-size: 12px;
+      outline: none;
+    }
+    .test-result-bar {
+      display: none;
+      margin-top: 8px;
+      padding: 8px 11px;
+      border-radius: 10px;
+      font-size: 12px;
+      line-height: 1.45;
+    }
+    .test-result-bar.show { display: block; }
+    .test-result-bar.ok { background: var(--green-soft); color: var(--green); border: 1px solid rgba(16,185,129,0.28); }
+    .test-result-bar.err { background: rgba(239,68,68,0.1); color: var(--red); border: 1px solid rgba(239,68,68,0.25); }
+    .ai-todo { cursor: pointer; user-select: none; }
+    .ai-todo.checked { opacity: 0.52; text-decoration: line-through; }
+    .ai-todo.checked .ai-todo-box { background: var(--accent); border-color: var(--accent); }
+    .ai-think-box {
+      margin-bottom: 8px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--bg-input);
+      padding: 6px 9px;
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+    .ai-think-box summary { cursor: pointer; font-weight: 600; color: var(--text-secondary); user-select: none; }
+    .ai-think-box pre { margin: 6px 0 0; white-space: pre-wrap; font-family: inherit; line-height: 1.45; font-size: 11.5px; }
+    .persona-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-top: 2px;
+    }
+    .persona-pills { display: flex; gap: 3px; flex-wrap: wrap; }
+    .persona-pill {
+      height: 22px;
+      padding: 0 8px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 10.5px;
+      cursor: pointer;
+      transition: all 0.12s;
+    }
+    .persona-pill:hover { color: var(--text-primary); border-color: var(--border-strong); }
+    .persona-pill.active { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
 
     /* Raycast-style Cmd+K Spotlight AI Command Palette */
     .cmdk-backdrop {
@@ -1890,10 +2107,25 @@
     }
     .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
-    @media (max-width: 1040px) {
-      .app-shell { grid-template-columns: 260px 1fr 0px; }
-      .app-shell.drawer-open-mobile { grid-template-columns: 260px 1fr 320px; }
+    .drawer-mobile-close { display: none; }
+    @media (max-width: 1120px) {
+      .app-shell { grid-template-columns: 256px 1fr; }
+      .app-shell.drawer-collapsed { grid-template-columns: 256px 1fr; }
+      .right-drawer {
+        position: fixed;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        width: 380px;
+        max-width: 92vw;
+        z-index: 45;
+        transform: translateX(102%);
+        box-shadow: var(--shadow-lg);
+        transition: transform 0.24s var(--ease), background-color 0.24s var(--ease);
+      }
+      .app-shell.drawer-open-mobile .right-drawer { transform: translateX(0); }
       .app-shell:not(.drawer-open-mobile) #drawerToggleBtn.active { background: transparent; color: var(--text-secondary); }
+      .drawer-mobile-close { display: inline-flex; }
     }
   </style>
 </head>
@@ -2011,6 +2243,14 @@
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 8l6 6M4 14l6-6 2-3M2 5h12M7 2h1"/><path d="M22 22l-5-10-5 10M14 18h6"/></svg>
             <span>雙語翻譯</span>
           </button>
+          <button class="ai-chip" onclick="aiRiskRadar()">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            <span>風險雷達</span>
+          </button>
+          <button class="ai-chip" onclick="aiMeetingNotes()">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+            <span>會議紀要</span>
+          </button>
         </div>
 
         <div id="stagedMedia" class="staged-media"></div>
@@ -2024,7 +2264,7 @@
             </div>
             <button class="composer-quote-close" title="取消引用 (Esc)" onclick="clearComposerQuote()">×</button>
           </div>
-          <textarea id="msgInput" rows="2" placeholder="輸入訊息…（@ 提及成員，Cmd+K 呼叫本機 AI，Cmd+Enter 發送）"></textarea>
+          <textarea id="msgInput" rows="2" placeholder="輸入訊息…（@ 提及成員，/ai 提問或 /sum /todo，Cmd+K 全局 AI，Cmd+Enter 發送）"></textarea>
           <div class="composer-footer">
             <div class="composer-tools">
               <input id="filePicker" type="file" multiple hidden onchange="handleFileSelect(event)" />
@@ -2046,6 +2286,7 @@
                   <button class="polish-opt" onclick="aiPolishDraft('專業得體、簡潔俐落')">潤飾 · 專業得體</button>
                   <button class="polish-opt" onclick="aiPolishDraft('極簡精煉、一兩句講清重點')">潤飾 · 極簡精煉</button>
                   <button class="polish-opt" onclick="aiPolishDraft('親切禮貌、有溫度')">潤飾 · 親切禮貌</button>
+                  <button class="polish-opt" onclick="aiPolishDraft('擴寫成邏輯清晰、帶條列重點的完整回覆')">擴寫 · 結構化條列</button>
                   <button class="polish-opt" onclick="aiPolishDraft('翻譯為自然道地的商務英文')">改寫 · 商務英文</button>
                   <button class="polish-opt" onclick="aiPolishDraft('翻譯為流暢自然的繁體中文')">改寫 · 繁體中文</button>
                 </div>
@@ -2070,6 +2311,9 @@
         <button class="dtab active" data-tab="ai" onclick="switchDrawerTab('ai')">AI Studio</button>
         <button class="dtab" data-tab="group" onclick="switchDrawerTab('group')">群組</button>
         <button class="dtab" data-tab="dev" onclick="switchDrawerTab('dev')">開發者</button>
+        <button class="icon-btn drawer-mobile-close" style="width:28px;height:28px;flex-shrink:0;" title="收合側欄" onclick="toggleDrawer()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
       </div>
 
       <!-- Tab 1: Local-Harness AI Copilot Studio -->
@@ -2102,20 +2346,41 @@
             </button>
             <button class="ai-action-tile" onclick="aiUnreadDigest()">
               <span class="ai-tile-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2"/></svg></span>
-              <div><div class="ai-tile-title">未讀早報</div><div class="ai-tile-sub">P0/P1/P2 優先分級</div></div>
+              <div><div class="ai-tile-title">未讀早報</div><div class="ai-tile-sub">P0/P1/P2 分級</div></div>
+            </button>
+            <button class="ai-action-tile" onclick="aiRiskRadar()">
+              <span class="ai-tile-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>
+              <div><div class="ai-tile-title">風險雷達</div><div class="ai-tile-sub">遺漏 @ 與阻塞</div></div>
+            </button>
+            <button class="ai-action-tile" onclick="aiMeetingNotes()">
+              <span class="ai-tile-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></span>
+              <div><div class="ai-tile-title">會議紀要</div><div class="ai-tile-sub">一鍵產週報</div></div>
             </button>
             <button class="ai-action-tile" onclick="aiDraftReply()">
               <span class="ai-tile-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></span>
-              <div><div class="ai-tile-title">智慧擬稿</div><div class="ai-tile-sub">依語氣生成回覆</div></div>
+              <div><div class="ai-tile-title">智慧擬稿</div><div class="ai-tile-sub">依角色語氣回覆</div></div>
             </button>
             <button class="ai-action-tile" onclick="aiBatchTranscribe()">
               <span class="ai-tile-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg></span>
-              <div><div class="ai-tile-title">語音轉寫</div><div class="ai-tile-sub">批次解析語音列</div></div>
+              <div><div class="ai-tile-title">語音轉寫</div><div class="ai-tile-sub">批次解析語音</div></div>
             </button>
             <button class="ai-action-tile" onclick="aiShowCachedMedia()">
               <span class="ai-tile-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="2" y="4" width="20" height="16" rx="2"/><polygon points="10 9 15 12 10 15 10 9"/></svg></span>
-              <div><div class="ai-tile-title">快取媒體</div><div class="ai-tile-sub">零滑鼠瀏覽影片/檔案</div></div>
+              <div><div class="ai-tile-title">快取與文件</div><div class="ai-tile-sub">0滑鼠讀/總結檔</div></div>
             </button>
+          </div>
+
+          <div class="persona-bar">
+            <div class="persona-pills" title="AI 角色視角">
+              <button class="persona-pill active" data-persona="default" onclick="setAiPersona('default')">預設</button>
+              <button class="persona-pill" data-persona="tech_review" onclick="setAiPersona('tech_review')">技術審查</button>
+              <button class="persona-pill" data-persona="project_pm" onclick="setAiPersona('project_pm')">專案推進</button>
+              <button class="persona-pill" data-persona="external_biz" onclick="setAiPersona('external_biz')">商務對外</button>
+            </div>
+            <div style="display:flex;gap:4px;">
+              <button class="mini-act" style="height:22px;padding:0 7px;font-size:10.5px;" onclick="exportAiThreadMd()" title="匯出全部 AI 紀錄為 Markdown">匯出</button>
+              <button class="mini-act" style="height:22px;padding:0 7px;font-size:10.5px;" onclick="clearAiThread()" title="清空目前 AI 紀錄">清空</button>
+            </div>
           </div>
         </div>
 
@@ -2126,8 +2391,8 @@
               <span class="ai-entry-meta"><span id="aiWelcomeBadge" class="ai-provider-chip">Local Harness</span></span>
             </div>
             <div class="ai-entry-body">
-              <p>直接點選上方技能卡片、滑鼠懸停任一訊息列點擊「譯／AI 回覆」，或按 <code>⌘K</code> 呼叫全局 AI 指令。</p>
-              <p style="color:var(--text-muted);font-size:12px;">支援直接調用本機已安裝的 Claude Code、Codex CLI、GitHub Copilot CLI、Gemini CLI、Ollama 等本地 Harness，無須重複填寫雲端 API Key。</p>
+              <p>直接點選上方技能卡片、滑鼠懸停任一訊息列點擊「AI 回覆／譯／解析」、在輸入框輸入 <code>/ai</code>，或按 <code>⌘K</code> 呼叫全局 AI 指令。</p>
+              <p style="color:var(--text-muted);font-size:12px;">支援本機 13+ 主流 Harness 一鍵安裝與切換，及 Cursor / Cline 級 OpenAI 相容 API 進階調參。</p>
             </div>
           </div>
         </div>
@@ -2143,10 +2408,16 @@
               <button class="tone-btn" data-tone="concise" onclick="setAiTone('concise')">極簡</button>
               <button class="tone-btn" data-tone="warm" onclick="setAiTone('warm')">親切</button>
             </div>
-            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;user-select:none;">
-              <input id="aiShadowMemToggle" type="checkbox" checked style="margin:0;" />
-              <span>跨對話記憶</span>
-            </label>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;user-select:none;" title="切換會話時自動生成 3 則建議回覆">
+                <input id="aiAutoQrToggle" type="checkbox" style="margin:0;" onchange="toggleAutoQuickReplies(this.checked)" />
+                <span>自動建議</span>
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;user-select:none;">
+                <input id="aiShadowMemToggle" type="checkbox" checked style="margin:0;" />
+                <span>跨對話記憶</span>
+              </label>
+            </div>
           </div>
         </div>
       </div>
@@ -2210,13 +2481,13 @@
     <img id="lightboxImg" class="lightbox-img" src="" alt="preview" onclick="event.stopPropagation()" />
   </div>
 
-  <!-- Local AI Harness & Engine Studio Modal -->
+  <!-- Local AI Harness Store & Cline-Grade OpenAI API Studio Modal -->
   <div id="aiSettingsModal" class="modal-backdrop" onclick="closeAiSettings()">
     <div class="modal-card wide" onclick="event.stopPropagation()">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px;">
         <div style="display:flex;align-items:center;gap:9px;">
           <span class="ai-orb" style="width:14px;height:14px;"></span>
-          <span style="font-size:16px;font-weight:650;letter-spacing:-0.015em;">本機 AI Harness 設定</span>
+          <span style="font-size:16px;font-weight:650;letter-spacing:-0.015em;">AI 引擎與本機 Harness 中心</span>
         </div>
         <div style="display:flex;align-items:center;gap:6px;">
           <button class="ghost-pill" style="padding:3px 10px;font-size:11.5px;" onclick="loadHarnesses(true)">重新掃描本機</button>
@@ -2225,55 +2496,147 @@
           </button>
         </div>
       </div>
-      <div style="font-size:12px;color:var(--text-secondary);line-height:1.45;">
-        Web 控制台運行於你的本機，優先直接呼叫本機已登入的 AI Harness（免重填 API Key、對話資料僅經本機 CLI）。
+
+      <div class="modal-seg-tabs">
+        <button id="aiModalTabLocal" class="modal-seg-tab active" type="button" onclick="switchAiModalTab('local')">本機 Harness 商店（一鍵安裝）</button>
+        <button id="aiModalTabApi" class="modal-seg-tab" type="button" onclick="switchAiModalTab('api')">OpenAI 相容 API（Cursor / Cline 級）</button>
       </div>
 
-      <div id="harnessCardsGrid" class="harness-grid"></div>
-
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-        <div class="field" style="margin-bottom:10px;">
-          <label>指定模型（選填，留空用 Harness 預設）</label>
-          <input id="aiModelOverride" type="text" placeholder="如 sonnet / o4-mini / qwen2.5" />
+      <!-- Tab A: Local Harness Store -->
+      <div id="aiModalPaneLocal">
+        <div style="font-size:12px;color:var(--text-secondary);line-height:1.45;">
+          優先調用本機已登入的主流 AI Harness（免填 API Key）；未安裝的點一下 <strong>一鍵安裝</strong> 即可在背景傻瓜式自動下載。
         </div>
-        <div class="field" style="margin-bottom:10px;">
-          <label>輸出語言</label>
-          <select id="aiLangSelect" style="width:100%;height:36px;border-radius:10px;border:1px solid var(--border);background:var(--bg-input);color:var(--text-primary);padding:0 11px;font-size:13px;outline:none;cursor:pointer;">
-            <option value="zh-Hant">繁體中文</option>
-            <option value="zh-Hans">简体中文</option>
-            <option value="en">English</option>
-          </select>
-        </div>
-      </div>
+        <div id="installLogBox" class="install-log-box"></div>
+        <div id="harnessCardsGrid" class="harness-grid"></div>
 
-      <div id="customCmdSection" class="field" style="display:none;">
-        <label>自訂本機 Harness 命令（從 stdin 讀 Prompt，stdout 輸出結果）</label>
-        <input id="aiCustomCmd" type="text" placeholder="例如：llm -m claude-3.5-sonnet 或 fabric -p summarize" />
-      </div>
-
-      <div id="openaiApiSection" style="display:none;padding:12px;border-radius:12px;background:var(--bg-input);border:1px solid var(--border);margin-bottom:12px;">
-        <div style="font-size:12px;font-weight:600;margin-bottom:8px;color:var(--text-secondary);">OpenAI 相容端點設定（僅儲存於本機 ~/.wecom-agent/ai_config.json，權限 0600）</div>
-        <div class="field">
-          <label>API Base URL</label>
-          <input id="llmBaseUrl" type="text" placeholder="https://api.openai.com/v1 或 http://127.0.0.1:11434/v1" />
-        </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-          <div class="field" style="margin-bottom:0;">
-            <label>API Key</label>
-            <input id="llmApiKey" type="password" placeholder="sk-..." />
+          <div class="field" style="margin-bottom:10px;">
+            <label>指定模型（選填，留空使用 Harness 預設）</label>
+            <input id="aiModelOverride" type="text" placeholder="如 sonnet / o4-mini / gemini-2.5-pro / qwen2.5" />
           </div>
-          <div class="field" style="margin-bottom:0;">
-            <label>API Model</label>
-            <input id="llmModel" type="text" placeholder="gpt-4o-mini / deepseek-chat" />
+          <div class="field" style="margin-bottom:10px;">
+            <label>輸出語言</label>
+            <select id="aiLangSelect" style="width:100%;height:36px;border-radius:10px;border:1px solid var(--border);background:var(--bg-input);color:var(--text-primary);padding:0 11px;font-size:13px;outline:none;cursor:pointer;">
+              <option value="zh-Hant">繁體中文</option>
+              <option value="zh-Hans">简体中文</option>
+              <option value="en">English</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="customCmdSection" class="field" style="display:none;">
+          <label>自訂本機 Harness 命令（從 stdin 讀 Prompt，stdout 輸出結果）</label>
+          <input id="aiCustomCmd" type="text" placeholder="例如：llm -m claude-3.5-sonnet 或 fabric -p summarize" />
+        </div>
+      </div>
+
+      <!-- Tab B: Cline / Cursor-grade OpenAI-Compatible API Studio -->
+      <div id="aiModalPaneApi" style="display:none;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+          <span style="font-size:12px;font-weight:600;color:var(--text-secondary);">供應商快速預設（一鍵填入端點與模型）</span>
+          <div style="display:flex;align-items:center;gap:5px;">
+            <select id="apiProfileSelect" onchange="applySavedApiProfile(this.value)" style="height:26px;border-radius:7px;border:1px solid var(--border);background:var(--bg-input);color:var(--text-primary);font-size:11.5px;padding:0 7px;max-width:160px;">
+              <option value="">已儲存設定檔 (0)</option>
+            </select>
+            <button type="button" class="mini-act" onclick="saveCurrentAsApiProfile()" title="將目前 API 參數存成命名設定檔">+ 存檔</button>
+            <button type="button" class="mini-act" onclick="deleteSelectedApiProfile()" title="刪除選取的設定檔">刪</button>
+          </div>
+        </div>
+
+        <div id="apiPresetChips" class="preset-chips"></div>
+
+        <div class="field">
+          <label>API Base URL（相容 `/v1/chat/completions` 與 `/v1/models`）</label>
+          <input id="llmBaseUrl" type="text" placeholder="https://api.openai.com/v1 或 https://openrouter.ai/api/v1" />
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div class="field">
+            <label>API Key（本機 0600 加密權限儲存）</label>
+            <div style="display:flex;gap:5px;">
+              <input id="llmApiKey" type="password" placeholder="sk-..." style="flex:1;" />
+              <button type="button" class="mini-act" style="height:36px;padding:0 9px;" onclick="toggleApiKeyVis()">顯示</button>
+            </div>
+          </div>
+          <div class="field">
+            <label>模型 ID（可手動輸入或一鍵拉取）</label>
+            <div style="display:flex;gap:5px;">
+              <input id="llmModel" type="text" list="llmModelsDatalist" placeholder="gpt-4o-mini / deepseek-chat" style="flex:1;" />
+              <datalist id="llmModelsDatalist"></datalist>
+              <button type="button" id="fetchModelsBtn" class="mini-act" style="height:36px;padding:0 10px;white-space:nowrap;" onclick="fetchApiModelsList()">拉取模型</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="param-grid">
+          <div class="param-box">
+            <div class="param-box-head"><span>Temperature</span><span id="valTemp" class="param-box-val">0.4</span></div>
+            <input id="llmTemp" type="range" min="0" max="2" step="0.05" value="0.4" oninput="document.getElementById('valTemp').textContent=this.value" />
+          </div>
+          <div class="param-box">
+            <div class="param-box-head"><span>Top-P</span><span id="valTopP" class="param-box-val">1.0</span></div>
+            <input id="llmTopP" type="range" min="0.1" max="1" step="0.05" value="1.0" oninput="document.getElementById('valTopP').textContent=this.value" />
+          </div>
+          <div class="param-box">
+            <div class="param-box-head"><span>Max Tokens</span></div>
+            <input id="llmMaxTokens" type="number" min="128" max="32768" step="128" value="2048" />
+          </div>
+          <div class="param-box">
+            <div class="param-box-head"><span>思考強度 (Reasoning)</span></div>
+            <select id="llmReasoningEffort">
+              <option value="">預設 / 關閉</option>
+              <option value="low">Low（極速）</option>
+              <option value="medium">Medium（均衡）</option>
+              <option value="high">High（深度推理）</option>
+            </select>
+          </div>
+          <div class="param-box">
+            <div class="param-box-head"><span>對話上下文條數</span><span id="valCtxMsgs" class="param-box-val">60</span></div>
+            <input id="llmCtxMsgs" type="range" min="10" max="200" step="10" value="60" oninput="document.getElementById('valCtxMsgs').textContent=this.value" />
+          </div>
+          <div class="param-box">
+            <div class="param-box-head"><span>逾時秒數 (Timeout)</span></div>
+            <input id="llmTimeoutSec" type="number" min="15" max="240" step="5" value="90" />
+          </div>
+          <div class="param-box">
+            <div class="param-box-head"><span>Freq Penalty</span><span id="valFreqP" class="param-box-val">0.0</span></div>
+            <input id="llmFreqPenalty" type="range" min="-2" max="2" step="0.1" value="0" oninput="document.getElementById('valFreqP').textContent=this.value" />
+          </div>
+          <div class="param-box">
+            <div class="param-box-head"><span>Presence Penalty</span><span id="valPresP" class="param-box-val">0.0</span></div>
+            <input id="llmPresPenalty" type="range" min="-2" max="2" step="0.1" value="0" oninput="document.getElementById('valPresP').textContent=this.value" />
+          </div>
+          <div class="param-box" style="display:flex;align-items:center;justify-content:center;">
+            <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-secondary);cursor:pointer;">
+              <input id="llmStripThink" type="checkbox" style="margin:0;" />
+              <span>隱藏 &lt;think&gt; 思考鏈</span>
+            </label>
+          </div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div class="field" style="margin-bottom:6px;">
+            <label>自訂 HTTP Headers（JSON）</label>
+            <input id="llmCustomHeaders" type="text" placeholder='{"HTTP-Referer":"http://127.0.0.1:8766","X-Title":"wecom-agent"}' style="font-family:ui-monospace,monospace;font-size:11.5px;" />
+          </div>
+          <div class="field" style="margin-bottom:6px;">
+            <label>全域系統提示前綴（個人風格）</label>
+            <input id="llmSysPrefix" type="text" placeholder="例如：回覆簡明扼要，技術問題附帶結論與風險" />
           </div>
         </div>
       </div>
 
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:14px;">
-        <button class="btn" onclick="resetAiToAuto()">重設為自動推薦</button>
+      <div id="aiTestResultBar" class="test-result-bar"></div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
+        <div style="display:flex;gap:6px;">
+          <button type="button" class="btn" id="aiTestConnBtn" onclick="testSelectedAiEngine()">測試連通</button>
+          <button type="button" class="btn" onclick="resetAiToAuto()">重設自動</button>
+        </div>
         <div style="display:flex;gap:8px;">
-          <button class="btn" onclick="closeAiSettings()">取消</button>
-          <button class="btn btn-primary" onclick="saveAiSettings()">套用設定</button>
+          <button type="button" class="btn" onclick="closeAiSettings()">取消</button>
+          <button type="button" class="btn btn-primary" onclick="saveAiSettings()">套用設定</button>
         </div>
       </div>
     </div>
@@ -2353,12 +2716,19 @@
       applyTheme(saved || (preferDark ? "dark" : "light"));
     })();
 
-    // --- Drawer & Tabs ---
+    // --- Drawer & Tabs (Desktop + <=1120px Slide-Over Overlay) ---
     function toggleDrawer() {
       const shell = document.getElementById("appShell");
       const btn = document.getElementById("drawerToggleBtn");
-      const collapsed = shell.classList.toggle("drawer-collapsed");
-      btn.classList.toggle("active", !collapsed);
+      if (window.innerWidth <= 1120) {
+        const opened = shell.classList.toggle("drawer-open-mobile");
+        shell.classList.remove("drawer-collapsed");
+        btn.classList.toggle("active", opened);
+      } else {
+        const collapsed = shell.classList.toggle("drawer-collapsed");
+        shell.classList.remove("drawer-open-mobile");
+        btn.classList.toggle("active", !collapsed);
+      }
     }
     function switchDrawerTab(tab) {
       document.querySelectorAll(".dtab").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
@@ -2367,11 +2737,42 @@
       if (tab === "dev") loadAudit();
     }
 
-    // --- Local Harness & AI Engine State ---
-    let aiDiscovery = { harnesses: [], recommended: "builtin", selected: "auto", resolved: "builtin", installed_local_count: 0 };
-    let aiConfig = { engine: "auto", model: "", custom_command: "", tone: "professional", language: "zh-Hant", llm: { base_url: "", api_key: "", model: "gpt-4o-mini" } };
+    // --- Local Harness Store & Cline-Grade OpenAI API State ---
+    let aiDiscovery = { harnesses: [], presets: [], recommended: "builtin", selected: "auto", resolved: "builtin", installed_local_count: 0 };
+    let aiConfig = {
+      engine: "auto",
+      model: "",
+      custom_command: "",
+      tone: "professional",
+      language: "zh-Hant",
+      persona: "default",
+      auto_quick_replies: false,
+      timeout_seconds: 90,
+      llm: {
+        provider_preset: "openai",
+        base_url: "",
+        api_key: "",
+        model: "gpt-4o-mini",
+        temperature: 0.4,
+        top_p: 1.0,
+        max_tokens: 2048,
+        frequency_penalty: 0.0,
+        presence_penalty: 0.0,
+        reasoning_effort: "",
+        custom_headers: {},
+        system_prompt_prefix: "",
+        strip_think_tags: false,
+        context_messages: 60,
+        profiles: [],
+      },
+    };
     let modalSelectedEngine = "auto";
-    let aiEntriesStore = {}; // entryId -> raw text
+    let modalActiveTab = "local";
+    let modalSelectedPreset = "openai";
+    let modalProfiles = [];
+    let activeInstallJobId = null;
+    let activeInstallPollTimer = null;
+    let aiEntriesStore = {}; // entryId -> { title, text, provider }
     let aiEntrySeq = 0;
 
     function getActiveHarnessInfo() {
@@ -2382,7 +2783,9 @@
     function renderHarnessUI() {
       const active = getActiveHarnessInfo();
       const isLocal = active.kind === "local_harness" || active.kind === "local_model";
-      const label = active.name + (aiConfig.model && active.supports_model ? ` · ${aiConfig.model}` : "");
+      const apiModel = (aiConfig.llm && aiConfig.llm.model) || "";
+      const effModel = active.id === "openai_api" ? apiModel : (aiConfig.model && active.supports_model ? aiConfig.model : "");
+      const label = active.name + (effModel ? ` · ${effModel}` : "");
 
       const hdrName = document.getElementById("headerHarnessName");
       const hdrDot = document.getElementById("headerHarnessDot");
@@ -2391,13 +2794,13 @@
       const welcomeBadge = document.getElementById("aiWelcomeBadge");
       const cmdkFoot = document.getElementById("cmdkEngineFoot");
 
-      if (hdrName) hdrName.textContent = label;
+      if (hdrName) hdrName.textContent = label.length > 26 ? label.slice(0, 25) + "…" : label;
       if (hdrDot) hdrDot.className = "harness-dot" + (active.id === "builtin" ? " fallback" : "");
       if (sbDot) sbDot.className = "harness-dot" + (active.id === "builtin" ? " fallback" : "");
       if (heroSub) {
         heroSub.textContent = isLocal
           ? `本機 Harness · ${aiDiscovery.installed_local_count || 0} 個已就緒`
-          : (active.kind === "api" ? "OpenAI 相容端點模式" : "零依賴本機規則模式");
+          : (active.kind === "api" ? `相容 API · ${apiModel || "自訂模型"}` : "零依賴本機規則模式");
       }
       if (welcomeBadge) welcomeBadge.textContent = label;
       if (cmdkFoot) cmdkFoot.textContent = `引擎：${label}`;
@@ -2409,17 +2812,22 @@
         const recName = recSpec ? recSpec.name : "內建極速摘要";
         const opts = [`<option value="auto"${aiConfig.engine === "auto" ? " selected" : ""}>自動推薦 (${esc(recName)})</option>`];
         for (const h of (aiDiscovery.harnesses || [])) {
-          const mark = h.available ? "" : "（未安裝 / 未設定）";
-          const ver = h.version ? ` · ${h.version.slice(0, 22)}` : "";
-          opts.push(`<option value="${esc(h.id)}"${aiConfig.engine === h.id ? " selected" : ""}${(!h.available && h.id !== "openai_api" && h.id !== "custom_cmd") ? " disabled" : ""}>${esc(h.name)}${esc(ver)}${mark}</option>`);
+          const mark = h.available ? "" : (h.installable ? "（點設定可一鍵安裝）" : "（未設定）");
+          const ver = h.version ? ` · ${h.version.slice(0, 20)}` : "";
+          opts.push(`<option value="${esc(h.id)}"${aiConfig.engine === h.id ? " selected" : ""}>${esc(h.name)}${esc(ver)}${mark}</option>`);
         }
         sel.innerHTML = opts.join("");
       }
 
-      // Sync tone buttons
+      // Sync tone, persona, and auto-quick-replies controls
       document.querySelectorAll(".tone-btn[data-tone]").forEach(b => {
         b.classList.toggle("active", b.dataset.tone === (aiConfig.tone || "professional"));
       });
+      document.querySelectorAll(".persona-pill[data-persona]").forEach(b => {
+        b.classList.toggle("active", b.dataset.persona === (aiConfig.persona || "default"));
+      });
+      const autoQr = document.getElementById("aiAutoQrToggle");
+      if (autoQr) autoQr.checked = !!aiConfig.auto_quick_replies;
     }
 
     async function loadHarnesses(refresh = false) {
@@ -2430,6 +2838,7 @@
         renderHarnessUI();
         if (document.getElementById("aiSettingsModal").classList.contains("show")) {
           renderHarnessCardsModal();
+          renderApiPresets();
         }
         if (refresh) toast(`已掃描本機：偵測到 ${data.installed_local_count || 0} 個可用 Harness`);
       } catch (e) {
@@ -2439,11 +2848,17 @@
 
     async function onQuickHarnessChange(val) {
       if (val === "openai_api" && !(aiConfig.llm && aiConfig.llm.base_url)) {
-        openAiSettings("openai_api");
+        openAiSettings("openai_api", "api");
         return;
       }
       if (val === "custom_cmd" && !aiConfig.custom_command) {
-        openAiSettings("custom_cmd");
+        openAiSettings("custom_cmd", "local");
+        return;
+      }
+      const spec = (aiDiscovery.harnesses || []).find(h => h.id === val);
+      if (spec && !spec.available && spec.installable) {
+        openAiSettings(val, "local");
+        toast(`${spec.name} 尚未安裝，可直接在商店一鍵安裝`);
         return;
       }
       try {
@@ -2460,46 +2875,146 @@
     async function setAiTone(tone) {
       aiConfig.tone = tone;
       renderHarnessUI();
-      try {
-        await api("/api/ai/config", { method: "POST", body: JSON.stringify({ tone }) });
-      } catch (_) {}
+      try { await api("/api/ai/config", { method: "POST", body: JSON.stringify({ tone }) }); } catch (_) {}
+    }
+
+    async function setAiPersona(persona) {
+      aiConfig.persona = persona;
+      renderHarnessUI();
+      const labels = { default: "預設助理", tech_review: "技術審查", project_pm: "專案推進", external_biz: "商務對外" };
+      toast(`AI 角色已切換：${labels[persona] || persona}`);
+      try { await api("/api/ai/config", { method: "POST", body: JSON.stringify({ persona }) }); } catch (_) {}
+    }
+
+    async function toggleAutoQuickReplies(enabled) {
+      aiConfig.auto_quick_replies = !!enabled;
+      toast(enabled ? "已開啟：切換會話自動生成建議回覆" : "已關閉自動建議回覆");
+      try { await api("/api/ai/config", { method: "POST", body: JSON.stringify({ auto_quick_replies: !!enabled }) }); } catch (_) {}
+    }
+
+    function switchAiModalTab(tab) {
+      modalActiveTab = tab;
+      document.getElementById("aiModalTabLocal").classList.toggle("active", tab === "local");
+      document.getElementById("aiModalTabApi").classList.toggle("active", tab === "api");
+      document.getElementById("aiModalPaneLocal").style.display = tab === "local" ? "block" : "none";
+      document.getElementById("aiModalPaneApi").style.display = tab === "api" ? "block" : "none";
+      if (tab === "api") {
+        modalSelectedEngine = "openai_api";
+        renderApiPresets();
+        renderApiProfiles();
+      } else {
+        if (modalSelectedEngine === "openai_api") modalSelectedEngine = aiConfig.engine === "openai_api" ? "auto" : (aiConfig.engine || "auto");
+        renderHarnessCardsModal();
+      }
     }
 
     function renderHarnessCardsModal() {
       const grid = document.getElementById("harnessCardsGrid");
       if (!grid) return;
       const recSpec = (aiDiscovery.harnesses || []).find(h => h.id === aiDiscovery.recommended);
+      const localItems = (aiDiscovery.harnesses || []).filter(h => h.id !== "openai_api");
       const cards = [
         {
           id: "auto",
-          name: "自動選擇本機最佳",
-          tagline: `目前自動鎖定：${recSpec ? recSpec.name : "內建極速摘要"}`,
+          name: "自動選擇本機最佳（智慧容錯）",
+          tagline: `目前優先鎖定：${recSpec ? recSpec.name : "內建極速摘要"}（若遇未登入或失敗將自動切至下一個可用 Harness）`,
           available: true,
-          version: `${aiDiscovery.installed_local_count || 0} 個本機 Harness 可用`,
+          installable: false,
+          version: `本機已偵測 ${aiDiscovery.installed_local_count || 0} 個可用 Harness`,
         },
-        ...(aiDiscovery.harnesses || []),
+        ...localItems,
       ];
       grid.innerHTML = cards.map(h => {
         const isSel = modalSelectedEngine === h.id;
-        const canConfigure = h.id === "openai_api" || h.id === "custom_cmd";
+        const canConfigure = h.id === "custom_cmd";
         const cls = `harness-card${h.id === "auto" ? " hero" : ""}${isSel ? " selected" : ""}${(!h.available && !canConfigure) ? " unavailable" : ""}`;
         const badge = h.available
           ? `<span class="harness-status-tag ready">已就緒</span>`
           : (canConfigure ? `<span class="harness-status-tag missing">需設定</span>` : `<span class="harness-status-tag missing">未安裝</span>`);
+
+        let footRight = "";
+        if (!h.available && h.installable) {
+          const isInst = activeInstallJobId && window._activeInstallHarness === h.id;
+          footRight = `<button type="button" class="harness-install-btn" ${isInst ? "disabled" : ""} onclick="event.stopPropagation(); installLocalHarness('${esc(h.id)}')">${isInst ? "安裝中..." : "一鍵安裝"}</button>`;
+        } else if (h.available && h.login_hint && h.id !== "auto") {
+          footRight = `<button type="button" class="mini-act" style="height:21px;padding:0 7px;font-size:10px;" title="${esc(h.login_hint)}" onclick="event.stopPropagation(); copyLoginHint('${esc(h.login_hint)}')">登入指引</button>`;
+        }
+        const footLeft = h.version || (h.available ? (h.binary ? h.binary.split("/").pop() : "ready") : (h.install_hint || ""));
         return `
-          <button type="button" class="${cls}" onclick="selectHarnessCard('${esc(h.id)}')">
-            <div class="harness-card-top">
-              <span class="harness-card-name">${esc(h.name)}</span>
-              ${badge}
+          <div role="button" tabindex="0" class="${cls}" onclick="selectHarnessCard('${esc(h.id)}')">
+            <div>
+              <div class="harness-card-top">
+                <span class="harness-card-name">${esc(h.name)}</span>
+                ${badge}
+              </div>
+              <div class="harness-card-sub">${esc(h.tagline || "")}</div>
             </div>
-            <div class="harness-card-sub">${esc(h.tagline || "")}</div>
-            ${h.version ? `<div class="harness-card-ver">${esc(h.version)}</div>` : ""}
-          </button>
+            ${(footLeft || footRight) ? `<div class="harness-card-foot"><span class="harness-card-ver" title="${esc(footLeft)}">${esc(footLeft)}</span>${footRight}</div>` : ""}
+          </div>
         `;
       }).join("");
 
       document.getElementById("customCmdSection").style.display = modalSelectedEngine === "custom_cmd" ? "block" : "none";
-      document.getElementById("openaiApiSection").style.display = modalSelectedEngine === "openai_api" ? "block" : "none";
+    }
+
+    function copyLoginHint(hint) {
+      if (navigator.clipboard) navigator.clipboard.writeText(hint).catch(() => {});
+      toast("登入指引：" + hint);
+    }
+
+    async function installLocalHarness(harnessId) {
+      const box = document.getElementById("installLogBox");
+      box.classList.add("show");
+      box.textContent = `正在啟動 ${harnessId} 一鍵安裝...`;
+      window._activeInstallHarness = harnessId;
+      renderHarnessCardsModal();
+      try {
+        const job = await api("/api/ai/harnesses/install", {
+          method: "POST",
+          body: JSON.stringify({ harness_id: harnessId }),
+        });
+        activeInstallJobId = job.job_id;
+        box.textContent = (job.lines || []).join("\n");
+        box.scrollTop = box.scrollHeight;
+        clearInterval(activeInstallPollTimer);
+        activeInstallPollTimer = setInterval(() => pollInstallJob(job.job_id, harnessId), 1200);
+      } catch (e) {
+        window._activeInstallHarness = null;
+        activeInstallJobId = null;
+        box.textContent = "無法啟動自動安裝：" + e.message;
+        renderHarnessCardsModal();
+        toast("安裝啟動失敗：" + e.message);
+      }
+    }
+
+    async function pollInstallJob(jobId, harnessId) {
+      try {
+        const job = await api(`/api/ai/harnesses/install/${encodeURIComponent(jobId)}`);
+        const box = document.getElementById("installLogBox");
+        box.classList.add("show");
+        box.textContent = (job.lines || []).join("\n");
+        box.scrollTop = box.scrollHeight;
+        if (job.status === "done" || job.status === "error") {
+          clearInterval(activeInstallPollTimer);
+          activeInstallPollTimer = null;
+          activeInstallJobId = null;
+          window._activeInstallHarness = null;
+          if (job.status === "done") {
+            if (job.discovery) aiDiscovery = { ...aiDiscovery, ...job.discovery };
+            else await loadHarnesses(true);
+            if (job.available) {
+              modalSelectedEngine = harnessId;
+              toast(`${job.harness_name} 安裝完成！${job.login_hint ? "（" + job.login_hint + "）" : ""}`);
+            } else {
+              toast(`${job.harness_name} 安裝程序已結束`);
+            }
+          } else {
+            toast(`${job.harness_name} 安裝失敗：` + (job.error || ""));
+          }
+          renderHarnessUI();
+          renderHarnessCardsModal();
+        }
+      } catch (_) {}
     }
 
     function selectHarnessCard(id) {
@@ -2507,33 +3022,243 @@
       renderHarnessCardsModal();
     }
 
-    function openAiSettings(focusEngine = null) {
+    function renderApiPresets() {
+      const wrap = document.getElementById("apiPresetChips");
+      if (!wrap) return;
+      const presets = aiDiscovery.presets || [];
+      wrap.innerHTML = presets.map(p => `
+        <button type="button" class="preset-chip${modalSelectedPreset === p.id ? " active" : ""}" onclick="applyApiPreset('${esc(p.id)}')">${esc(p.name)}</button>
+      `).join("");
+    }
+
+    function populateModelsDatalist(models) {
+      const dl = document.getElementById("llmModelsDatalist");
+      if (!dl) return;
+      dl.innerHTML = (models || []).map(m => `<option value="${esc(m)}"></option>`).join("");
+    }
+
+    function applyApiPreset(presetId) {
+      const p = (aiDiscovery.presets || []).find(x => x.id === presetId);
+      if (!p) return;
+      modalSelectedPreset = presetId;
+      if (p.base_url) document.getElementById("llmBaseUrl").value = p.base_url;
+      if (p.default_model) document.getElementById("llmModel").value = p.default_model;
+      if (p.default_headers) {
+        document.getElementById("llmCustomHeaders").value = JSON.stringify(p.default_headers);
+      }
+      populateModelsDatalist(p.models || []);
+      renderApiPresets();
+      toast(`已套用預設：${p.name}`);
+    }
+
+    function renderApiProfiles() {
+      const sel = document.getElementById("apiProfileSelect");
+      if (!sel) return;
+      sel.innerHTML = `<option value="">已儲存設定檔 (${modalProfiles.length})</option>` +
+        modalProfiles.map(pr => `<option value="${esc(pr.id)}">${esc(pr.name)} (${esc(pr.model || "")})</option>`).join("");
+    }
+
+    function applySavedApiProfile(pid) {
+      const pr = modalProfiles.find(x => x.id === pid);
+      if (!pr) return;
+      modalSelectedPreset = pr.provider_preset || "custom";
+      document.getElementById("llmBaseUrl").value = pr.base_url || "";
+      document.getElementById("llmApiKey").value = pr.api_key || "";
+      document.getElementById("llmModel").value = pr.model || "";
+      document.getElementById("llmTemp").value = pr.temperature ?? 0.4;
+      document.getElementById("valTemp").textContent = String(pr.temperature ?? 0.4);
+      document.getElementById("llmTopP").value = pr.top_p ?? 1.0;
+      document.getElementById("valTopP").textContent = String(pr.top_p ?? 1.0);
+      document.getElementById("llmMaxTokens").value = pr.max_tokens || 2048;
+      document.getElementById("llmReasoningEffort").value = pr.reasoning_effort || "";
+      document.getElementById("llmCustomHeaders").value = pr.custom_headers && Object.keys(pr.custom_headers).length ? JSON.stringify(pr.custom_headers) : "";
+      renderApiPresets();
+      toast(`已載入設定檔：${pr.name}`);
+    }
+
+    function saveCurrentAsApiProfile() {
+      const defaultName = `${modalSelectedPreset} · ${(document.getElementById("llmModel").value || "model").trim()}`;
+      const name = window.prompt("輸入此 API 設定檔名稱：", defaultName);
+      if (!name || !name.trim()) return;
+      let headersObj = {};
+      try {
+        const rawH = document.getElementById("llmCustomHeaders").value.trim();
+        if (rawH) headersObj = JSON.parse(rawH);
+      } catch (_) {}
+      const pr = {
+        id: `prof_${Date.now().toString(36)}`,
+        name: name.trim(),
+        provider_preset: modalSelectedPreset,
+        base_url: document.getElementById("llmBaseUrl").value.trim(),
+        api_key: document.getElementById("llmApiKey").value.trim(),
+        model: document.getElementById("llmModel").value.trim(),
+        temperature: parseFloat(document.getElementById("llmTemp").value) || 0.4,
+        top_p: parseFloat(document.getElementById("llmTopP").value) || 1.0,
+        max_tokens: parseInt(document.getElementById("llmMaxTokens").value, 10) || 2048,
+        reasoning_effort: document.getElementById("llmReasoningEffort").value,
+        custom_headers: headersObj,
+      };
+      modalProfiles.push(pr);
+      renderApiProfiles();
+      document.getElementById("apiProfileSelect").value = pr.id;
+      toast(`已新增設定檔「${pr.name}」（點擊「套用設定」寫入磁碟）`);
+    }
+
+    function deleteSelectedApiProfile() {
+      const sel = document.getElementById("apiProfileSelect");
+      const pid = sel.value;
+      if (!pid) { toast("請先從下拉選單選擇要刪除的設定檔"); return; }
+      modalProfiles = modalProfiles.filter(x => x.id !== pid);
+      renderApiProfiles();
+      toast("已移除設定檔（點擊「套用設定」保存）");
+    }
+
+    function toggleApiKeyVis() {
+      const inp = document.getElementById("llmApiKey");
+      inp.type = inp.type === "password" ? "text" : "password";
+    }
+
+    async function fetchApiModelsList() {
+      const btn = document.getElementById("fetchModelsBtn");
+      btn.disabled = true;
+      btn.textContent = "拉取中...";
+      try {
+        let customHeaders = {};
+        const rawH = document.getElementById("llmCustomHeaders").value.trim();
+        if (rawH) customHeaders = JSON.parse(rawH);
+        const res = await api("/api/ai/models", {
+          method: "POST",
+          body: JSON.stringify({
+            base_url: document.getElementById("llmBaseUrl").value.trim(),
+            api_key: document.getElementById("llmApiKey").value.trim(),
+            custom_headers: customHeaders,
+            provider_preset: modalSelectedPreset,
+          }),
+        });
+        populateModelsDatalist(res.models || []);
+        toast(`已拉取 ${res.count || 0} 個模型（${res.source === "live" ? "端點即時清單" : "預設推薦清單"}）`);
+        if (res.models && res.models.length && !document.getElementById("llmModel").value.trim()) {
+          document.getElementById("llmModel").value = res.models[0];
+        }
+      } catch (e) {
+        toast("拉取模型失敗：" + e.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "拉取模型";
+      }
+    }
+
+    function buildModalLlmPayload() {
+      let customHeaders = {};
+      const rawH = document.getElementById("llmCustomHeaders").value.trim();
+      if (rawH) {
+        try { customHeaders = JSON.parse(rawH); } catch (_) { throw new Error("自訂 HTTP Headers 必須是合法 JSON 物件"); }
+      }
+      return {
+        provider_preset: modalSelectedPreset,
+        base_url: document.getElementById("llmBaseUrl").value.trim(),
+        api_key: document.getElementById("llmApiKey").value.trim(),
+        model: document.getElementById("llmModel").value.trim() || "gpt-4o-mini",
+        temperature: parseFloat(document.getElementById("llmTemp").value),
+        top_p: parseFloat(document.getElementById("llmTopP").value),
+        max_tokens: parseInt(document.getElementById("llmMaxTokens").value, 10) || 2048,
+        frequency_penalty: parseFloat(document.getElementById("llmFreqPenalty").value) || 0,
+        presence_penalty: parseFloat(document.getElementById("llmPresPenalty").value) || 0,
+        reasoning_effort: document.getElementById("llmReasoningEffort").value,
+        custom_headers: customHeaders,
+        system_prompt_prefix: document.getElementById("llmSysPrefix").value.trim(),
+        strip_think_tags: !!document.getElementById("llmStripThink").checked,
+        context_messages: parseInt(document.getElementById("llmCtxMsgs").value, 10) || 60,
+        profiles: modalProfiles,
+      };
+    }
+
+    async function testSelectedAiEngine() {
+      const btn = document.getElementById("aiTestConnBtn");
+      const bar = document.getElementById("aiTestResultBar");
+      btn.disabled = true;
+      btn.textContent = "測試中...";
+      bar.className = "test-result-bar show";
+      bar.textContent = "正在發送實際連通性與延遲探針...";
+      try {
+        const llmObj = buildModalLlmPayload();
+        const eng = modalActiveTab === "api" ? "openai_api" : modalSelectedEngine;
+        const res = await api("/api/ai/test", {
+          method: "POST",
+          body: JSON.stringify({
+            engine: eng,
+            model: modalActiveTab === "api" ? llmObj.model : document.getElementById("aiModelOverride").value.trim(),
+            custom_command: document.getElementById("aiCustomCmd").value.trim(),
+            llm: llmObj,
+          }),
+        });
+        if (res.ok) {
+          const sec = ((res.elapsed_ms || 0) / 1000).toFixed(2);
+          bar.className = "test-result-bar show ok";
+          bar.textContent = `✓ 連線成功！引擎：${res.provider} · 延遲 ${sec}s · 回覆：「${res.sample || "OK"}」`;
+        } else {
+          bar.className = "test-result-bar show err";
+          bar.textContent = `✗ 連線失敗（${res.provider}）：${res.error || "未知錯誤"}` + (res.remediation ? `｜建議：${res.remediation}` : "");
+        }
+      } catch (e) {
+        bar.className = "test-result-bar show err";
+        bar.textContent = `✗ 測試失敗：${e.message}`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "測試連通";
+      }
+    }
+
+    function openAiSettings(focusEngine = null, focusTab = null) {
       modalSelectedEngine = focusEngine || aiConfig.engine || "auto";
+      const llm = aiConfig.llm || {};
+      modalSelectedPreset = llm.provider_preset || "openai";
+      modalProfiles = JSON.parse(JSON.stringify(llm.profiles || []));
       document.getElementById("aiModelOverride").value = aiConfig.model || "";
       document.getElementById("aiLangSelect").value = aiConfig.language || "zh-Hant";
       document.getElementById("aiCustomCmd").value = aiConfig.custom_command || "";
-      document.getElementById("llmBaseUrl").value = (aiConfig.llm && aiConfig.llm.base_url) || "";
-      document.getElementById("llmApiKey").value = (aiConfig.llm && aiConfig.llm.api_key) || "";
-      document.getElementById("llmModel").value = (aiConfig.llm && aiConfig.llm.model) || "gpt-4o-mini";
-      renderHarnessCardsModal();
+      document.getElementById("llmBaseUrl").value = llm.base_url || "";
+      document.getElementById("llmApiKey").value = llm.api_key || "";
+      document.getElementById("llmModel").value = llm.model || "gpt-4o-mini";
+      document.getElementById("llmTemp").value = llm.temperature ?? 0.4;
+      document.getElementById("valTemp").textContent = String(llm.temperature ?? 0.4);
+      document.getElementById("llmTopP").value = llm.top_p ?? 1.0;
+      document.getElementById("valTopP").textContent = String(llm.top_p ?? 1.0);
+      document.getElementById("llmMaxTokens").value = llm.max_tokens || 2048;
+      document.getElementById("llmFreqPenalty").value = llm.frequency_penalty ?? 0;
+      document.getElementById("valFreqP").textContent = String(llm.frequency_penalty ?? 0);
+      document.getElementById("llmPresPenalty").value = llm.presence_penalty ?? 0;
+      document.getElementById("valPresP").textContent = String(llm.presence_penalty ?? 0);
+      document.getElementById("llmReasoningEffort").value = llm.reasoning_effort || "";
+      document.getElementById("llmCtxMsgs").value = llm.context_messages || 60;
+      document.getElementById("valCtxMsgs").textContent = String(llm.context_messages || 60);
+      document.getElementById("llmTimeoutSec").value = aiConfig.timeout_seconds || 90;
+      document.getElementById("llmCustomHeaders").value = llm.custom_headers && Object.keys(llm.custom_headers).length ? JSON.stringify(llm.custom_headers) : "";
+      document.getElementById("llmSysPrefix").value = llm.system_prompt_prefix || "";
+      document.getElementById("llmStripThink").checked = !!llm.strip_think_tags;
+      const presetSpec = (aiDiscovery.presets || []).find(p => p.id === modalSelectedPreset);
+      if (presetSpec) populateModelsDatalist(presetSpec.models || []);
+      document.getElementById("aiTestResultBar").className = "test-result-bar";
+
+      const targetTab = focusTab || (modalSelectedEngine === "openai_api" ? "api" : "local");
+      switchAiModalTab(targetTab);
       document.getElementById("aiSettingsModal").classList.add("show");
     }
 
     function closeAiSettings() { document.getElementById("aiSettingsModal").classList.remove("show"); }
 
     async function saveAiSettings() {
-      const payload = {
-        engine: modalSelectedEngine,
-        model: document.getElementById("aiModelOverride").value.trim(),
-        language: document.getElementById("aiLangSelect").value,
-        custom_command: document.getElementById("aiCustomCmd").value.trim(),
-        llm: {
-          base_url: document.getElementById("llmBaseUrl").value.trim(),
-          api_key: document.getElementById("llmApiKey").value.trim(),
-          model: document.getElementById("llmModel").value.trim() || "gpt-4o-mini",
-        },
-      };
       try {
+        const llmObj = buildModalLlmPayload();
+        const eng = modalActiveTab === "api" ? "openai_api" : modalSelectedEngine;
+        const payload = {
+          engine: eng,
+          model: document.getElementById("aiModelOverride").value.trim(),
+          language: document.getElementById("aiLangSelect").value,
+          custom_command: document.getElementById("aiCustomCmd").value.trim(),
+          timeout_seconds: parseInt(document.getElementById("llmTimeoutSec").value, 10) || 90,
+          llm: llmObj,
+        };
         const res = await api("/api/ai/config", { method: "POST", body: JSON.stringify(payload) });
         aiDiscovery = res;
         if (res.config) aiConfig = res.config;
@@ -2547,6 +3272,7 @@
 
     async function resetAiToAuto() {
       modalSelectedEngine = "auto";
+      modalActiveTab = "local";
       document.getElementById("aiModelOverride").value = "";
       await saveAiSettings();
     }
@@ -3061,6 +3787,10 @@
           pickedMentions.clear();
           clearComposerQuote();
           closeMentionPopup();
+          document.getElementById("smartRepliesBar")?.classList.remove("show");
+          if (aiConfig.auto_quick_replies && currentMessages.length) {
+            setTimeout(() => { if (mySeq === chatLoadSeq && currentChat === name) aiQuickReplies(); }, 420);
+          }
           return;
         }
 
@@ -3095,8 +3825,12 @@
         pickedMentions.clear();
         clearComposerQuote();
         closeMentionPopup();
+        document.getElementById("smartRepliesBar")?.classList.remove("show");
         // Defer non-critical group member prefetch so rapid session switching never contends on AX
         const chatForPrefetch = currentChat;
+        if (aiConfig.auto_quick_replies && currentMessages.length) {
+          setTimeout(() => { if (mySeq === chatLoadSeq && currentChat === chatForPrefetch) aiQuickReplies(); }, 500);
+        }
         setTimeout(() => {
           if (mySeq === chatLoadSeq && currentChat === chatForPrefetch) {
             prefetchGroupMembers(chatForPrefetch);
@@ -3361,13 +4095,15 @@
           bubbleExtraCls = "bubble-card";
           const c = m.card || { title: m.content.replace(/^\[檔案\]\s*/, ""), subtitle: "", file_type: "file" };
           const ft = c.file_type || "file";
-          const badgeColors = { video: "#2F80ED", pdf: "#E53935", sheet: "#1E8E3E", doc: "#2563EB", zip: "#7C3AED", file: "#64748B" };
+          const badgeColors = { video: "#2F80ED", pdf: "#E53935", ppt: "#D24726", sheet: "#1E8E3E", doc: "#2563EB", zip: "#7C3AED", code: "#4F46E5", file: "#64748B" };
           const badgeIcons = {
             video: `<svg width="22" height="22" viewBox="0 0 24 24" fill="#fff"><path d="M15 8v8H5V8h10m1-2H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3.5l4 4v-11l-4 4V7a1 1 0 0 0-1-1z"/></svg>`,
             pdf: `PDF`,
+            ppt: `<span style="font-size:17px;font-weight:800;">P</span>`,
             sheet: `XLS`,
             doc: `DOC`,
             zip: `ZIP`,
+            code: `&lt;/&gt;`,
             file: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`,
           };
           inner = `<div class="wecom-card wecom-file-card" data-act="open-wecom" title="點擊在企業微信開啟檔案"><div class="wecom-file-meta"><div class="wecom-file-title">${esc(c.title || m.content)}</div>${c.subtitle ? `<div class="wecom-file-sub">${esc(c.subtitle)}</div>` : ""}</div><div class="wecom-file-badge" style="background:${badgeColors[ft] || badgeColors.file};">${badgeIcons[ft] || badgeIcons.file}</div></div>`;
@@ -3413,9 +4149,37 @@
             inner = `<div class="file-card" style="cursor:pointer;" data-act="extract-media"><div class="file-icon">🖼️</div><div><div style="font-weight:500;font-size:13px;">${esc(m.content)}</div><div style="font-size:11px;opacity:.78;">${isLoading ? "正在載入圖片／媒體..." : "載入圖片中（點擊可看原圖）"}</div></div></div>`;
           }
         } else {
-          const quoteHtml = (m.quote && (m.quote.author || m.quote.text))
-            ? `<div class="quote-block">${m.quote.author ? `<div class="quote-author">${esc(m.quote.author)}</div>` : ""}${m.quote.text ? `<div class="quote-body">${esc(m.quote.text)}</div>` : ""}</div>`
-            : "";
+          let quoteHtml = "";
+          if (m.quote && (m.quote.author || m.quote.text || m.quote.card)) {
+            let qBodyHtml = "";
+            if (m.quote.card && m.quote.card.kind === "file") {
+              const qc = m.quote.card;
+              const qft = qc.file_type || "file";
+              const qColors = { video: "#2F80ED", pdf: "#E53935", ppt: "#D24726", sheet: "#1E8E3E", doc: "#2563EB", zip: "#7C3AED", code: "#4F46E5", file: "#64748B" };
+              const qIcons = {
+                video: `<svg width="16" height="16" viewBox="0 0 24 24" fill="#fff"><polygon points="6 4 20 12 6 20 6 4"/></svg>`,
+                pdf: `PDF`,
+                ppt: `P`,
+                sheet: `X`,
+                doc: `W`,
+                zip: `Z`,
+                code: `&lt;/&gt;`,
+                file: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`,
+              };
+              qBodyHtml = `
+                <div class="quote-file-card" data-act="open-wecom" title="點擊在企業微信檢視所引用檔案">
+                  <div class="wecom-file-meta">
+                    <div class="quote-file-title">${esc(qc.title || m.quote.text || "[檔案]")}</div>
+                    ${qc.subtitle ? `<div class="quote-file-sub">${esc(qc.subtitle)}</div>` : ""}
+                  </div>
+                  <div class="quote-file-badge" style="background:${qColors[qft] || qColors.file};">${qIcons[qft] || qIcons.file}</div>
+                </div>
+              `;
+            } else if (m.quote.text) {
+              qBodyHtml = `<div class="quote-body">${esc(m.quote.text)}</div>`;
+            }
+            quoteHtml = `<div class="quote-block">${m.quote.author ? `<div class="quote-author">${esc(m.quote.author)}</div>` : ""}${qBodyHtml}</div>`;
+          }
           inner = `${quoteHtml}<div class="msg-text">${esc(m.content)}</div>`;
         }
 
@@ -3426,6 +4190,7 @@
             <button class="mini-act" data-act="copy">複製</button>
             <button class="mini-act" data-act="ai-reply" title="用本機 AI 針對此則擬回覆">AI 回覆</button>
             ${m.msg_type === "text" ? `<button class="mini-act" data-act="ai-translate" title="用本機 AI 雙語翻譯">譯</button>` : ""}
+            <button class="mini-act" data-act="ai-explain" title="用本機 AI 解析脈絡與意圖">解析</button>
             ${m.msg_type === "voice" ? `<button class="mini-act" data-act="transcribe">轉文字</button>` : ""}
             ${isMediaMsg ? `<button class="mini-act" data-act="open-wecom">企業微信開啟</button>` : ""}
           </div>
@@ -3487,8 +4252,9 @@
       const act = target.getAttribute("data-act");
       if (act === "quote") quotePrompt(idx);
       else if (act === "copy") copyMsg(idx);
-      else if (act === "ai-reply") aiReplyToMessage(idx);
-      else if (act === "ai-translate") aiTranslateMessage(idx);
+      else if (act === "ai-reply") aiReplyToMessage(idx, grp);
+      else if (act === "ai-translate") aiTranslateMessage(idx, grp);
+      else if (act === "ai-explain") aiExplainMessage(idx, grp);
       else if (act === "transcribe") transcribeOne(idx);
       else if (act === "open-wecom") openWeComMedia(idx);
       else if (act === "extract-image-zoom") extractMedia(idx, "image", true);
@@ -3874,6 +4640,23 @@
 
       if (!rawContent.trim() && !stagedFiles.length) return;
 
+      // Local Slash AI commands right from the main chat composer (never sent to WeCom!)
+      const trimmedCmd = rawContent.trim();
+      if (!stagedFiles.length && trimmedCmd.startsWith("/")) {
+        const lower = trimmedCmd.toLowerCase();
+        if (lower.startsWith("/ai ")) {
+          input.value = "";
+          aiAskQuestion(trimmedCmd.slice(4).trim());
+          return;
+        }
+        if (lower === "/sum" || lower === "/summary") { input.value = ""; aiSummarizeWeek(); return; }
+        if (lower === "/todo" || lower === "/todos") { input.value = ""; aiExtractTodos(); return; }
+        if (lower === "/risk") { input.value = ""; aiRiskRadar(); return; }
+        if (lower === "/notes" || lower === "/minutes") { input.value = ""; aiMeetingNotes(); return; }
+        if (lower === "/reply") { input.value = ""; aiQuickReplies(); return; }
+        if (lower === "/unread") { input.value = ""; aiUnreadDigest(); return; }
+      }
+
       // Detect inline @mentions picked via the popup (or @所有人)
       const at_members = [];
       let sendBody = rawContent;
@@ -4060,7 +4843,15 @@
 
     function ensureAiDrawerOpen() {
       const shell = document.getElementById("appShell");
-      if (shell.classList.contains("drawer-collapsed")) toggleDrawer();
+      const btn = document.getElementById("drawerToggleBtn");
+      if (window.innerWidth <= 1120) {
+        shell.classList.add("drawer-open-mobile");
+        shell.classList.remove("drawer-collapsed");
+        if (btn) btn.classList.add("active");
+      } else if (shell.classList.contains("drawer-collapsed")) {
+        shell.classList.remove("drawer-collapsed");
+        if (btn) btn.classList.add("active");
+      }
       switchDrawerTab("ai");
     }
 
@@ -4093,34 +4884,39 @@
       return id;
     }
 
-    function finishAiEntry(id, { title = null, provider = "", elapsedMs = null, text = "", customHtml = null, warning = null, error = null }) {
+    function finishAiEntry(id, { title = null, provider = "", elapsedMs = null, text = "", reasoning = "", usage = null, customHtml = null, warning = null, error = null }) {
       const card = document.getElementById(id);
       if (!card) return;
       if (card._timer) { clearInterval(card._timer); card._timer = null; }
-      aiEntriesStore[id] = text || "";
+      const headTitleText = title || (card.querySelector(".ai-entry-title")?.textContent || "AI 回應");
+      aiEntriesStore[id] = { title: headTitleText, text: text || "", provider: provider || "" };
       const sec = elapsedMs != null ? `${(elapsedMs / 1000).toFixed(1)}s` : "";
-      const headTitle = title ? esc(title) : card.querySelector(".ai-entry-title").textContent;
+      const tokStr = (usage && usage.total_tokens) ? `${usage.total_tokens >= 1000 ? (usage.total_tokens / 1000).toFixed(1) + "k" : usage.total_tokens} tok` : "";
       if (error) {
         card.innerHTML = `
           <div class="ai-entry-head">
-            <span class="ai-entry-title" style="color:var(--red);">${headTitle}</span>
+            <span class="ai-entry-title" style="color:var(--red);">${esc(headTitleText)}</span>
             <span class="ai-entry-meta">失敗</span>
           </div>
           <div class="ai-entry-body" style="color:var(--red);font-size:12.5px;">${esc(error)}</div>
         `;
         return;
       }
+      const thinkHtml = reasoning
+        ? `<details class="ai-think-box"><summary>檢視思考過程（${reasoning.length} 字）</summary><pre>${esc(reasoning)}</pre></details>`
+        : "";
       const bodyHtml = customHtml !== null ? customHtml : renderMarkdown(text);
       const warnHtml = warning ? `<div style="margin-top:8px;padding:6px 8px;border-radius:8px;background:var(--bg-input);border:1px solid var(--border);font-size:10.5px;color:var(--text-muted);line-height:1.45;" title="${esc(warning)}">已自動容錯切換引擎（${esc(warning.slice(0, 90))}${warning.length > 90 ? "…" : ""}）</div>` : "";
       card.innerHTML = `
         <div class="ai-entry-head">
-          <span class="ai-entry-title">${headTitle}</span>
+          <span class="ai-entry-title">${esc(headTitleText)}</span>
           <span class="ai-entry-meta">
             ${provider ? `<span class="ai-provider-chip">${esc(provider)}</span>` : ""}
+            ${tokStr ? `<span>${esc(tokStr)}</span>` : ""}
             ${sec ? `<span>${esc(sec)}</span>` : ""}
           </span>
         </div>
-        <div class="ai-entry-body">${bodyHtml}${warnHtml}</div>
+        <div class="ai-entry-body">${thinkHtml}${bodyHtml}${warnHtml}</div>
         ${text ? `
           <div class="ai-entry-foot">
             <button class="mini-act" onclick="copyAiEntry('${id}')">複製</button>
@@ -4131,20 +4927,53 @@
       `;
     }
 
+    // Make TODO checkboxes inside AI Studio cards interactively clickable!
+    document.getElementById("aiThread").addEventListener("click", (e) => {
+      const todo = e.target.closest(".ai-todo");
+      if (todo) todo.classList.toggle("checked");
+    });
+
+    function clearAiThread() {
+      aiEntriesStore = {};
+      const active = getActiveHarnessInfo();
+      document.getElementById("aiThread").innerHTML = `
+        <div class="ai-entry">
+          <div class="ai-entry-head">
+            <span class="ai-entry-title">已清空</span>
+            <span class="ai-entry-meta"><span id="aiWelcomeBadge" class="ai-provider-chip">${esc(active.name)}</span></span>
+          </div>
+          <div class="ai-entry-body"><p style="color:var(--text-muted);font-size:12px;">點擊上方 AI 技能卡片、任一訊息列「AI 回覆／譯／解析」，或按 <code>⌘K</code> 開始新對話。</p></div>
+        </div>
+      `;
+      toast("已清空 AI 對話紀錄");
+    }
+
+    function exportAiThreadMd() {
+      const entries = Object.values(aiEntriesStore).filter(x => x && x.text);
+      if (!entries.length) { toast("目前沒有可匯出的 AI 結果"); return; }
+      const md = entries.map(e => `## ${e.title}${e.provider ? ` (${e.provider})` : ""}\n\n${e.text}`).join("\n\n---\n\n");
+      if (navigator.clipboard) navigator.clipboard.writeText(md).catch(() => {});
+      toast(`已複製 ${entries.length} 則 AI 紀錄（Markdown）`);
+    }
+
+    function _getAiEntryText(id) {
+      const rec = aiEntriesStore[id];
+      return typeof rec === "string" ? rec : (rec ? rec.text : "");
+    }
     function copyAiEntry(id) {
-      const txt = aiEntriesStore[id] || "";
+      const txt = _getAiEntryText(id);
       if (navigator.clipboard) navigator.clipboard.writeText(txt).catch(() => {});
       toast("已複製 AI 結果");
     }
     function applyAiEntry(id) {
-      const txt = aiEntriesStore[id] || "";
+      const txt = _getAiEntryText(id);
       const inp = document.getElementById("msgInput");
       inp.value = txt;
       inp.focus();
       toast("已填入輸入框");
     }
     async function draftAiEntry(id) {
-      const txt = aiEntriesStore[id] || "";
+      const txt = _getAiEntryText(id);
       if (!txt) return;
       try {
         await api("/api/messages/draft", { method: "POST", body: JSON.stringify({ target: currentChat, content: txt }) });
@@ -4162,6 +4991,7 @@
           messages: currentMessages,
           tone: aiConfig.tone || "professional",
           language: aiConfig.language || "zh-Hant",
+          persona: aiConfig.persona || "default",
           ...body,
         }),
       });
@@ -4179,7 +5009,7 @@
           chat: hist.chat || currentChat,
           messages: hist.messages || currentMessages,
         });
-        finishAiEntry(eid, { title: `近 7 天摘要 · ${hist.chat || currentChat}`, provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, warning: ai.warning });
+        finishAiEntry(eid, { title: `近 7 天摘要 · ${hist.chat || currentChat}`, provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
       } catch (e) {
         finishAiEntry(eid, { error: e.message });
       }
@@ -4189,7 +5019,27 @@
       const eid = startAiEntry(`抽取待辦 · ${currentChat}`, "本機 Harness 正在解析決議與 Action Items...");
       try {
         const ai = await callWebAi({ mode: "todos" });
-        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, warning: ai.warning });
+        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
+      } catch (e) {
+        finishAiEntry(eid, { error: e.message });
+      }
+    }
+
+    async function aiRiskRadar() {
+      const eid = startAiEntry(`風險與承諾雷達 · ${currentChat}`, "正在掃描未回覆 @ 提及、阻塞與臨近截止日...");
+      try {
+        const ai = await callWebAi({ mode: "risk_radar" });
+        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
+      } catch (e) {
+        finishAiEntry(eid, { error: e.message });
+      }
+    }
+
+    async function aiMeetingNotes() {
+      const eid = startAiEntry(`會議紀要 / 週報 · ${currentChat}`, "正在將對話討論整理成可發布的結構化紀要...");
+      try {
+        const ai = await callWebAi({ mode: "meeting_notes" });
+        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
       } catch (e) {
         finishAiEntry(eid, { error: e.message });
       }
@@ -4199,7 +5049,7 @@
       const eid = startAiEntry("AI 未讀早報", "正在背景巡檢未讀會話並依 P0/P1/P2 優先級歸納...");
       try {
         const ai = await callWebAi({ mode: "unread_brief", messages: [] });
-        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, warning: ai.warning });
+        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
       } catch (e) {
         finishAiEntry(eid, { error: e.message });
       }
@@ -4223,12 +5073,29 @@
       }
     }
 
+    function resolveMsgByDom(idx, grpEl = null) {
+      let m = (currentMessages || []).find(x => Number(x.index) === Number(idx));
+      if (!m && grpEl) {
+        const sig = grpEl.getAttribute("data-msg-sig");
+        if (sig) m = (currentMessages || []).find(x => msgSignature(x) === sig);
+      }
+      if (!m && grpEl) {
+        const txt = (grpEl.querySelector(".msg-text")?.textContent || grpEl.querySelector(".wecom-file-title")?.textContent || grpEl.querySelector(".bubble")?.textContent || "").trim();
+        const sender = (grpEl.querySelector(".msg-sender")?.textContent || "").trim();
+        if (txt) m = { index: idx, sender, msg_type: "text", content: txt };
+      }
+      return m || null;
+    }
+
     async function aiDraftReply(targetMessage = null) {
-      const label = targetMessage ? `針對訊息擬回覆` : `智慧擬稿 · ${currentChat}`;
-      const eid = startAiEntry(label, "正在以指定語氣草擬回覆...");
+      const snippet = targetMessage && targetMessage.content ? `「${String(targetMessage.content).replace(/\s+/g, " ").slice(0, 18)}」` : "";
+      const label = targetMessage ? `針對訊息擬回覆 ${snippet}` : `智慧擬稿 · ${currentChat}`;
+      const activeName = getActiveHarnessInfo().name;
+      toast(`${activeName} 正在草擬回覆...`);
+      const eid = startAiEntry(label, `正由 ${activeName} 結合對話脈絡與指定語氣草擬回覆...`);
       try {
         const ai = await callWebAi({ mode: "draft", target_message: targetMessage });
-        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, warning: ai.warning });
+        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
       } catch (e) {
         finishAiEntry(eid, { error: e.message });
       }
@@ -4310,32 +5177,50 @@
       const eid = startAiEntry(`雙語翻譯 · ${currentChat}`, "正在翻譯近期重點對話...");
       try {
         const ai = await callWebAi({ mode: "translate" });
-        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, warning: ai.warning });
+        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
       } catch (e) {
         finishAiEntry(eid, { error: e.message });
       }
     }
 
-    async function aiTranslateMessage(idx) {
-      const m = (currentMessages || []).find(x => x.index === idx);
+    async function aiTranslateMessage(idx, grpEl = null) {
+      const m = resolveMsgByDom(idx, grpEl);
       if (!m || !m.content) { toast("此訊息沒有可翻譯文字"); return; }
+      toast(`${getActiveHarnessInfo().name} 翻譯中...`);
       const eid = startAiEntry(`翻譯訊息 #${idx}`, "本機 Harness 翻譯中...");
       try {
         const ai = await callWebAi({ mode: "translate", target_message: m });
-        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, warning: ai.warning });
+        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
       } catch (e) {
         finishAiEntry(eid, { error: e.message });
       }
     }
 
-    async function aiReplyToMessage(idx) {
-      const m = (currentMessages || []).find(x => x.index === idx);
-      if (!m) return;
+    async function aiExplainMessage(idx, grpEl = null) {
+      const m = resolveMsgByDom(idx, grpEl);
+      if (!m || !m.content) { toast("此訊息沒有可解析內容"); return; }
+      toast(`${getActiveHarnessInfo().name} 正在解析脈絡...`);
+      const eid = startAiEntry(`深度解析 · ${String(m.content).slice(0, 18)}`, "正結合上下文解讀意圖、術語與建議動作...");
+      try {
+        const ai = await callWebAi({ mode: "explain", target_message: m });
+        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
+      } catch (e) {
+        finishAiEntry(eid, { error: e.message });
+      }
+    }
+
+    async function aiReplyToMessage(idx, grpEl = null) {
+      const m = resolveMsgByDom(idx, grpEl);
+      if (!m) {
+        toast("找不到該則訊息內容，已改為針對目前會話擬稿");
+        await aiDraftReply(null);
+        return;
+      }
       await aiDraftReply(m);
     }
 
     async function aiShowCachedMedia() {
-      const eid = startAiEntry("本機快取媒體（零滑鼠）", "正在讀取本機明文快取索引...");
+      const eid = startAiEntry("本機快取媒體與文件（零滑鼠）", "正在讀取本機明文快取索引...");
       try {
         const data = await api("/v1/execute", {
           method: "POST",
@@ -4346,20 +5231,25 @@
           finishAiEntry(eid, { provider: "Local Cache", text: "目前未偵測到本機明文快取媒體檔案。" });
           return;
         }
-        window._aiCachedMediaPaths = items.map(it => it.path || "");
+        window._aiCachedMediaItems = items;
         const fmtSize = (b) => b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`;
+        const analyzableRe = /\.(?:txt|md|log|json|csv|ya?ml|py|js|ts|tsx|go|rs|java|sql|sh|html|css|docx|pptx)$/i;
         const html = items.map((it, idx) => {
           const dur = it.duration_seconds ? ` · ${Math.round(it.duration_seconds)}s` : "";
+          const canAnalyze = analyzableRe.test(it.filename || "");
           return `
             <div class="cache-media-item">
               <div style="min-width:0;display:flex;align-items:center;gap:7px;">
                 <span class="cache-media-kind">${esc(it.kind || "file")}</span>
                 <div style="min-width:0;">
-                  <div style="font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:190px;" title="${esc(it.filename)}">${esc(it.filename)}</div>
+                  <div style="font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:165px;" title="${esc(it.filename)}">${esc(it.filename)}</div>
                   <div style="font-size:10.5px;color:var(--text-muted);">${fmtSize(it.size_bytes || 0)}${dur} · ${esc((it.mtime || "").slice(5, 16))}</div>
                 </div>
               </div>
-              <button class="mini-act" onclick="copyCachedMediaPath(${idx})">路徑</button>
+              <div style="display:flex;gap:4px;flex-shrink:0;">
+                ${canAnalyze ? `<button class="mini-act" style="color:var(--accent);border-color:var(--accent);" onclick="aiAnalyzeCachedFile(${idx})">AI 總結</button>` : ""}
+                <button class="mini-act" onclick="copyCachedMediaPath(${idx})">路徑</button>
+              </div>
             </div>
           `;
         }).join("");
@@ -4374,8 +5264,21 @@
       }
     }
 
+    async function aiAnalyzeCachedFile(idx) {
+      const it = (window._aiCachedMediaItems || [])[idx];
+      if (!it || !it.path) return;
+      const eid = startAiEntry(`AI 解析檔案 · ${it.filename}`, `正在零滑鼠直讀本機檔案並由 ${getActiveHarnessInfo().name} 提煉重點...`);
+      try {
+        const ai = await callWebAi({ mode: "analyze_file", file_path: it.path });
+        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
+      } catch (e) {
+        finishAiEntry(eid, { error: e.message });
+      }
+    }
+
     function copyCachedMediaPath(idx) {
-      const p = (window._aiCachedMediaPaths || [])[idx] || "";
+      const it = (window._aiCachedMediaItems || [])[idx];
+      const p = it ? (it.path || "") : "";
       if (p && navigator.clipboard) navigator.clipboard.writeText(p).catch(() => {});
       toast("已複製本機路徑");
     }
@@ -4389,7 +5292,7 @@
       const eid = startAiEntry(q.slice(0, 32), `正在由 ${getActiveHarnessInfo().name} 結合對話脈絡推理...`);
       try {
         const ai = await callWebAi({ mode: "ask", prompt: q, include_shadow_search: useMem });
-        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, warning: ai.warning });
+        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
       } catch (e) {
         finishAiEntry(eid, { error: e.message });
       }
@@ -4402,12 +5305,15 @@
 
     const CMDK_STATIC_ACTIONS = [
       { id: "sum", title: "總結目前會話（近 7 天）", sub: "透過本機 Harness 產出核心結論與待辦", tag: "AI 技能", run: () => aiSummarizeWeek() },
-      { id: "todo", title: "抽取待辦與決議事項", sub: "產出帶核取方塊的 Action Items 清單", tag: "AI 技能", run: () => aiExtractTodos() },
+      { id: "todo", title: "抽取待辦與決議事項", sub: "產出可勾選的 Action Items 清單", tag: "AI 技能", run: () => aiExtractTodos() },
+      { id: "risk", title: "掃描風險、阻塞與未回覆 @ 提及", sub: "AI 風險雷達主動揪出遺漏承諾", tag: "AI 技能", run: () => aiRiskRadar() },
+      { id: "notes", title: "一鍵生成會議紀要 / 週報", sub: "整理群組討論為可直接貼上的結構化紀要", tag: "AI 技能", run: () => aiMeetingNotes() },
       { id: "unread", title: "生成 AI 未讀早報（P0/P1/P2）", sub: "背景巡檢未讀並按緊急程度排序", tag: "AI 技能", run: () => aiUnreadDigest() },
       { id: "qr", title: "生成 3 則智慧回覆建議", sub: "在輸入框上方顯示可一鍵填入的回覆氣泡", tag: "AI 技能", run: () => aiQuickReplies() },
       { id: "trans", title: "雙語翻譯目前會話", sub: "中英自動雙向精準翻譯", tag: "AI 技能", run: () => aiTranslateChat() },
-      { id: "media", title: "瀏覽本機快取媒體（影片 / 圖片 / 檔案）", sub: "零滑鼠、零焦點直讀企業微信明文快取", tag: "零 UI", run: () => aiShowCachedMedia() },
-      { id: "harness", title: "切換本機 AI Harness / 模型設定", sub: "選擇 Claude Code / Codex / Copilot / Ollama / API", tag: "引擎", run: () => openAiSettings() },
+      { id: "media", title: "瀏覽本機快取媒體並一鍵 AI 總結文件", sub: "零滑鼠、零焦點直讀企業微信明文快取 (.pptx/.docx/.md)", tag: "零 UI", run: () => aiShowCachedMedia() },
+      { id: "harness", title: "本機 AI Harness 商店（一鍵安裝 / 切換）", sub: "支援 Claude Code / Codex / Copilot / Gemini / Cursor / OpenCode / Ollama 等 13+ 主流工具", tag: "商店", run: () => openAiSettings(null, "local") },
+      { id: "api", title: "OpenAI 相容 API 進階設定（Cursor / Cline 級）", sub: "多供應商預設、設定檔切換、即時拉取模型、溫度/思考強度調參", tag: "API", run: () => openAiSettings("openai_api", "api") },
     ];
 
     function openCmdK() {

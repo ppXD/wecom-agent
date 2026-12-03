@@ -203,6 +203,103 @@ class TestLocalHarnessRunner(unittest.TestCase):
         self.assertTrue(res.get("fallback"))
         self.assertIn("Codex 摘要", res["text"])
 
+    def test_cline_grade_openai_params_profiles_think_extraction_and_pptx_analysis(self) -> None:
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "ai_config.json"
+            saved = local_runner.save_ai_config(
+                {
+                    "engine": "openai_api",
+                    "persona": "tech_review",
+                    "auto_quick_replies": True,
+                    "llm": {
+                        "provider_preset": "openrouter",
+                        "base_url": "https://openrouter.ai/api/v1",
+                        "api_key": "sk-or-secret-999",
+                        "model": "deepseek/deepseek-r1",
+                        "temperature": 0.65,
+                        "top_p": 0.9,
+                        "max_tokens": 4096,
+                        "frequency_penalty": 0.2,
+                        "presence_penalty": 0.1,
+                        "reasoning_effort": "high",
+                        "custom_headers": {"HTTP-Referer": "http://127.0.0.1:8766", "X-Title": "wecom-agent"},
+                        "system_prompt_prefix": "請直接給出結論",
+                        "context_messages": 100,
+                        "profiles": [
+                            {
+                                "id": "prof_1",
+                                "name": "OpenRouter R1",
+                                "provider_preset": "openrouter",
+                                "base_url": "https://openrouter.ai/api/v1",
+                                "api_key": "sk-prof-secret",
+                                "model": "deepseek/deepseek-r1",
+                            }
+                        ],
+                    },
+                },
+                config_path=cfg_path,
+            )
+            pub = local_runner.public_ai_config(saved)
+            self.assertEqual(pub["llm"]["api_key"], "••••••••")
+            self.assertEqual(pub["llm"]["profiles"][0]["api_key"], "••••••••")
+            self.assertEqual(pub["llm"]["reasoning_effort"], "high")
+            self.assertEqual(pub["llm"]["max_tokens"], 4096)
+
+            # Re-saving with masked profile key preserves real profile key
+            saved2 = local_runner.save_ai_config(
+                {"llm": {"profiles": [{"id": "prof_1", "name": "OpenRouter R1", "api_key": "••••••••", "model": "deepseek/deepseek-r1"}]}},
+                config_path=cfg_path,
+            )
+            self.assertEqual(saved2["llm"]["profiles"][0]["api_key"], "sk-prof-secret")
+
+            # Test <think> extraction
+            ans, reason = local_runner._extract_thinking("<think>先分析進度</think>\n### 核心結論\n一切正常")
+            self.assertEqual(reason, "先分析進度")
+            self.assertIn("核心結論", ans)
+
+            # Test stdlib-only .pptx text extraction + analyze_file mode
+            pptx_p = Path(tmp) / "weekly.pptx"
+            with zipfile.ZipFile(str(pptx_p), "w") as zf:
+                zf.writestr(
+                    "ppt/slides/slide1.xml",
+                    '<?xml version="1.0"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><a:t>Uranus 週報核心目標</a:t></p:sld>',
+                )
+            txt = local_runner.extract_local_file_text(str(pptx_p))
+            self.assertIn("Uranus 週報核心目標", txt)
+
+            res_file = local_runner.execute_web_ai(
+                mode="analyze_file",
+                chat="YESMEAL",
+                messages=[],
+                engine="builtin",
+                file_path=str(pptx_p),
+                config_path=cfg_path,
+            )
+            self.assertIn("Uranus 週報核心目標", res_file["text"])
+
+            # Verify new AI modes work in builtin mode too
+            for m_mode in ("risk_radar", "meeting_notes", "explain"):
+                r = local_runner.execute_web_ai(
+                    mode=m_mode,
+                    chat="YESMEAL",
+                    messages=[{"sender": "KE.S", "msg_type": "text", "content": "@BANS.C 阻塞問題需確認"}],
+                    target_message={"sender": "KE.S", "content": "@BANS.C 阻塞問題需確認"},
+                    engine="builtin",
+                    config_path=cfg_path,
+                )
+                self.assertTrue(r["text"])
+
+    def test_harness_install_recipe_whitelist_and_rejects_unknown(self) -> None:
+        with self.assertRaises(ValueError):
+            local_runner.start_harness_install("rm -rf /")
+        with mock.patch.object(local_runner, "_find_binary", side_effect=lambda names: "/usr/local/bin/npm" if "npm" in names else None):
+            method, argv, preview = local_runner._resolve_install_recipe("gemini_cli")
+            self.assertEqual(method, "npm")
+            self.assertEqual(argv, ["/usr/local/bin/npm", "install", "-g", "@google/gemini-cli"])
+            self.assertIn("@google/gemini-cli", preview)
+
 
 class TestHttpLocalHarnessEndpoints(unittest.TestCase):
     def test_http_ai_harnesses_config_and_run_endpoints(self) -> None:
@@ -232,14 +329,23 @@ class TestHttpLocalHarnessEndpoints(unittest.TestCase):
 
             try:
                 with mock.patch.object(local_runner, "default_ai_config_path", return_value=cfg_path):
-                    # 1. GET /api/ai/harnesses
+                    # 1. GET /api/ai/harnesses (includes 13+ local harnesses & 13 Cline-grade API presets)
                     h_resp = _req("GET", "/api/ai/harnesses")
                     self.assertTrue(h_resp["ok"])
                     ids = [h["id"] for h in h_resp["data"]["harnesses"]]
-                    self.assertIn("claude_code", ids)
-                    self.assertIn("codex", ids)
-                    self.assertIn("copilot", ids)
-                    self.assertIn("builtin", ids)
+                    for expected_id in ("claude_code", "codex", "copilot", "gemini_cli", "cursor_agent", "opencode", "qwen_code", "kimi_cli", "cline_cli", "aider", "ollama", "lmstudio", "builtin"):
+                        self.assertIn(expected_id, ids)
+                    preset_ids = [p["id"] for p in h_resp["data"]["presets"]]
+                    self.assertIn("openrouter", preset_ids)
+                    self.assertIn("deepseek", preset_ids)
+
+                    # 1b. POST /api/ai/test (builtin zero-latency health check) & /api/ai/models (preset fallback)
+                    t_resp = _req("POST", "/api/ai/test", {"engine": "builtin"})
+                    self.assertTrue(t_resp["ok"])
+                    self.assertTrue(t_resp["data"]["ok"])
+                    m_resp = _req("POST", "/api/ai/models", {"base_url": "", "provider_preset": "deepseek"})
+                    self.assertTrue(m_resp["ok"])
+                    self.assertIn("deepseek-chat", m_resp["data"]["models"])
 
                     # 2. POST /api/ai/config & GET /api/ai/config
                     c_resp = _req("POST", "/api/ai/config", {"engine": "builtin", "tone": "concise", "language": "zh-Hant"})

@@ -314,6 +314,55 @@ class TestWeComMacAdapterRealLogic(unittest.TestCase):
                 ad._resolve_verified_msg_index(0, "completely different message")
             self.assertEqual(ctx_stale.exception.code, "STALE_MESSAGE_INDEX")
 
+    def test_quoted_file_message_preserves_reply_text_and_ppt_card(self) -> None:
+        """Regression test: quoting a .pptx file must preserve reply text (@BANS.C OK) and embed the file card in quote."""
+        fake_ax = FakeAXBackend()
+        rows = [
+            # Row 0: Standalone .pptx file card
+            _make_row(
+                [
+                    FakeAXNode("AXImage", pos=(1380.0, 300.0), size=(30.0, 30.0)),
+                    FakeAXNode("AXButton", title="BANS.C", pos=(1420.0, 295.0), size=(60.0, 16.0)),
+                    FakeAXNode("AXImage", description="file_ppt", pos=(1580.0, 320.0), size=(36.0, 36.0)),
+                    FakeAXNode("AXStaticText", value="Uranus组项目周汇报 - 1203.pptx"),
+                    FakeAXNode("AXStaticText", value="27K"),
+                ],
+                y=290.0,
+            ),
+            # Row 1: KE.S quotes BANS.C's .pptx file and replies "@BANS.C OK"
+            _make_row(
+                [
+                    FakeAXNode("AXImage", pos=(1380.0, 460.0), size=(30.0, 30.0)),
+                    FakeAXNode("AXButton", title="KE.S", pos=(1420.0, 455.0), size=(50.0, 16.0)),
+                    FakeAXNode("AXImage", description="file_ppt", pos=(1580.0, 480.0), size=(32.0, 32.0)),
+                    FakeAXNode("AXStaticText", value="BANS.C:"),
+                    FakeAXNode("AXStaticText", value="Uranus组项目周汇报 - 1203.pptx"),
+                    FakeAXNode("AXStaticText", value="27K"),
+                    FakeAXNode("AXTextArea", value="@BANS.C OK", pos=(1420.0, 540.0), size=(110.0, 22.0)),
+                ],
+                y=450.0,
+            ),
+        ]
+        ad, _ = _make_adapter(fake_ax, rows, chat_title="NB SOLAR YESMEAL LINE", is_group=True)
+        with mock.patch("wecom_agent.adapters.wecom_mac.adapter.ax", fake_ax):
+            msgs = ad.get_messages(limit=0)
+        self.assertEqual(len(msgs), 2)
+        # Standalone PPT file card
+        self.assertEqual(msgs[0].msg_type, "file")
+        self.assertEqual(msgs[0].card["file_type"], "ppt")
+        self.assertEqual(msgs[0].card["title"], "Uranus组项目周汇报 - 1203.pptx")
+        self.assertEqual(msgs[0].card["subtitle"], "27K")
+        # Quoted PPT file + reply text
+        self.assertEqual(msgs[1].msg_type, "text")
+        self.assertEqual(msgs[1].sender, "KE.S")
+        self.assertEqual(msgs[1].content, "@BANS.C OK")
+        self.assertIsNotNone(msgs[1].quote)
+        self.assertEqual(msgs[1].quote["author"], "BANS.C:")
+        self.assertEqual(msgs[1].quote["card"]["kind"], "file")
+        self.assertEqual(msgs[1].quote["card"]["title"], "Uranus组项目周汇报 - 1203.pptx")
+        self.assertEqual(msgs[1].quote["card"]["subtitle"], "27K")
+        self.assertEqual(msgs[1].quote["card"]["file_type"], "ppt")
+
 
 if __name__ == "__main__":
     unittest.main()
