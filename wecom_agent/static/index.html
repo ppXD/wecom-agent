@@ -426,7 +426,7 @@
     }
     .chat-header {
       height: 60px;
-      padding: 0 20px;
+      padding: 0 16px;
       border-bottom: 1px solid var(--border);
       background: var(--bg-glass);
       backdrop-filter: blur(20px) saturate(1.4);
@@ -434,28 +434,32 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
+      gap: 8px;
       flex-shrink: 0;
       z-index: 5;
     }
-    .chat-header-left { display: flex; align-items: center; gap: 11px; min-width: 0; }
-    .chat-header-title { font-size: 15px; font-weight: 600; letter-spacing: -0.015em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .chat-header-left { display: flex; align-items: center; gap: 10px; min-width: 120px; flex: 1; }
+    .chat-header-title { font-size: 14.5px; font-weight: 600; letter-spacing: -0.015em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .chat-header-sub { font-size: 11.5px; color: var(--text-muted); margin-top: 1px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .chat-header-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .chat-header-actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
 
     /* Header Harness Pill & Cmd+K Pill */
     .harness-pill {
-      height: 30px;
-      padding: 0 11px;
+      height: 29px;
+      padding: 0 9px;
       border-radius: var(--radius-pill);
       border: 1px solid var(--border);
       background: var(--bg-surface);
       color: var(--text-primary);
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 500;
       display: inline-flex;
       align-items: center;
-      gap: 7px;
+      gap: 6px;
+      max-width: 165px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
       cursor: pointer;
       transition: all 0.18s var(--ease);
     }
@@ -549,9 +553,10 @@
     .msg-group {
       display: flex;
       flex-direction: column;
-      max-width: 72%;
+      max-width: 84%;
       animation: msgIn 0.24s var(--ease) both;
       position: relative;
+      overflow: visible;
     }
     .msg-group.no-anim { animation: none !important; }
     .msg-group.me { align-self: flex-end; align-items: flex-end; }
@@ -653,24 +658,39 @@
     }
     .perm-banner button:hover { opacity: 0.9; }
 
-    /* Hover micro-actions next to bubble */
+    /* Hover micro-actions floating pill above bubble (zero width theft from .bubble) */
     .msg-actions {
+      position: absolute;
+      top: -18px;
+      left: max(96px, calc(100% - 240px));
+      z-index: 8;
       opacity: 0;
-      transform: translateY(2px);
+      pointer-events: none;
+      transform: translateY(3px);
       display: flex;
+      align-items: center;
       gap: 3px;
-      transition: opacity 0.15s var(--ease), transform 0.15s var(--ease);
-      flex-shrink: 0;
+      padding: 2px 3px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-glass);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow-sm);
+      white-space: nowrap;
+      transition: opacity 0.14s var(--ease), transform 0.14s var(--ease);
     }
-    .msg-group:hover .msg-actions { opacity: 1; transform: translateY(0); }
+    .msg-group.me .msg-actions { left: auto; right: 36px; }
+    .msg-group:hover .msg-actions, .msg-actions:focus-within { opacity: 1; pointer-events: auto; transform: translateY(0); }
     .mini-act {
-      height: 26px;
+      height: 24px;
       padding: 0 8px;
       border-radius: var(--radius-pill);
       border: 1px solid var(--border);
       background: var(--bg-surface);
       color: var(--text-secondary);
       font-size: 11px;
+      white-space: nowrap;
       cursor: pointer;
       transition: all 0.14s var(--ease);
     }
@@ -1427,6 +1447,11 @@
     .ai-harness-select {
       flex: 1;
       min-width: 0;
+      height: 26px;
+      line-height: 26px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
       border: none;
       background: transparent;
       color: var(--text-primary);
@@ -1476,21 +1501,178 @@
     .ai-tile-title { font-size: 12.5px; font-weight: 600; letter-spacing: -0.01em; }
     .ai-tile-sub { font-size: 10.5px; color: var(--text-muted); margin-top: 2px; line-height: 1.3; }
 
+    /* Humanized Per-Chat & Multi-Thread AI Studio UI */
+    .ai-top-compact {
+      padding: 10px 11px;
+      border-radius: 14px;
+      background: var(--ai-soft);
+      border: 1px solid var(--border);
+      flex-shrink: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .ai-skills-tray {
+      display: none;
+      margin-top: 2px;
+      padding-top: 8px;
+      border-top: 1px dashed var(--border);
+    }
+    .ai-skills-tray.open { display: block; animation: msgIn 0.16s var(--ease) both; }
+    .ai-skills-tray .ai-grid { margin-top: 0; gap: 6px; }
+    .ai-skills-tray .ai-action-tile { padding: 8px 9px; }
+
+    .ai-conv-bar {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 7px 9px;
+      border-radius: 12px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .ai-scope-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .ai-scope-seg {
+      display: inline-flex;
+      background: var(--bg-input);
+      padding: 2.5px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      min-width: 0;
+      flex: 1;
+    }
+    .ai-scope-btn {
+      flex: 1;
+      height: 24px;
+      padding: 0 8px;
+      border: none;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 11px;
+      font-weight: 550;
+      cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      transition: all 0.14s var(--ease);
+    }
+    .ai-scope-btn.active {
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      box-shadow: var(--shadow-sm);
+    }
+    .ai-thread-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .ai-thread-select {
+      flex: 1;
+      min-width: 0;
+      height: 26px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-input);
+      color: var(--text-primary);
+      font-size: 11.5px;
+      padding: 0 7px;
+      outline: none;
+      cursor: pointer;
+    }
+    .ai-quick-strip {
+      display: flex;
+      gap: 4px;
+      overflow-x: auto;
+      padding-bottom: 1px;
+      scrollbar-width: none;
+      flex-shrink: 0;
+    }
+    .ai-quick-strip::-webkit-scrollbar { display: none; }
+    .ai-qpill {
+      height: 24px;
+      padding: 0 9px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-secondary);
+      font-size: 11px;
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: all 0.14s var(--ease);
+    }
+    .ai-qpill:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+
     /* Conversational AI Thread & Rendered Markdown */
     .ai-thread {
       flex: 1;
       overflow-y: auto;
       display: flex;
       flex-direction: column;
-      gap: 10px;
-      min-height: 120px;
-      padding-right: 2px;
+      gap: 11px;
+      min-height: 150px;
+      padding: 2px 3px 4px 1px;
     }
-    .ai-entry {
-      border-radius: 14px;
+    .ai-turn-user {
+      align-self: flex-end;
+      max-width: 88%;
+      border-radius: 14px 14px 4px 14px;
+      background: var(--accent-soft);
+      border: 1px solid rgba(99, 102, 241, 0.22);
+      padding: 8px 11px;
+      animation: msgIn 0.18s var(--ease) both;
+    }
+    .ai-turn-user-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 3px;
+      font-size: 10px;
+      color: var(--text-muted);
+    }
+    .ai-turn-skill-tag {
+      font-size: 10px;
+      font-weight: 650;
+      color: var(--accent);
       background: var(--bg-surface);
       border: 1px solid var(--border);
-      padding: 12px 13px;
+      padding: 0.5px 6px;
+      border-radius: var(--radius-pill);
+    }
+    .ai-turn-user-body {
+      font-size: 12.5px;
+      line-height: 1.48;
+      color: var(--text-primary);
+      word-break: break-word;
+    }
+    .ai-turn-ctx-chip {
+      margin-top: 4px;
+      font-size: 10.5px;
+      color: var(--text-secondary);
+      padding: 3px 7px;
+      border-radius: 7px;
+      background: var(--bg-surface);
+      border-left: 2px solid var(--accent);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 100%;
+    }
+    .ai-entry {
+      align-self: stretch;
+      border-radius: 14px 14px 14px 4px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      padding: 11px 13px;
       box-shadow: var(--shadow-sm);
       animation: msgIn 0.22s var(--ease) both;
     }
@@ -1683,8 +1865,37 @@
     .tone-btn:hover { color: var(--text-primary); background: var(--bg-surface-hover); }
     .tone-btn.active { color: var(--accent); background: var(--accent-soft); font-weight: 600; }
 
-    /* Local Harness Store & Cline-Grade API Studio Modal */
-    .modal-card.wide { width: 650px; max-width: 95vw; max-height: 88vh; overflow-y: auto; }
+    /* Local Harness Store & Cline-Grade API Studio Modal (Sticky Header + Scroll Body + Sticky Footer) */
+    .modal-card.wide {
+      width: 660px;
+      max-width: 95vw;
+      max-height: 88vh;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .modal-head-sticky {
+      flex-shrink: 0;
+      padding: 16px 20px 10px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-surface);
+      z-index: 2;
+    }
+    .modal-body-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 14px 20px 16px;
+    }
+    .modal-foot-sticky {
+      flex-shrink: 0;
+      padding: 11px 20px 14px;
+      border-top: 1px solid var(--border);
+      background: var(--bg-surface);
+      box-shadow: 0 -8px 24px -10px rgba(0, 0, 0, 0.14);
+      z-index: 2;
+    }
     .modal-seg-tabs {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -2286,7 +2497,9 @@
                   <button class="polish-opt" onclick="aiPolishDraft('專業得體、簡潔俐落')">潤飾 · 專業得體</button>
                   <button class="polish-opt" onclick="aiPolishDraft('極簡精煉、一兩句講清重點')">潤飾 · 極簡精煉</button>
                   <button class="polish-opt" onclick="aiPolishDraft('親切禮貌、有溫度')">潤飾 · 親切禮貌</button>
+                  <button class="polish-opt" onclick="aiPolishDraft('把口語想法整理成適合向主管或客戶彙報的正式商務表達')">潤飾 · 口語轉正式彙報</button>
                   <button class="polish-opt" onclick="aiPolishDraft('擴寫成邏輯清晰、帶條列重點的完整回覆')">擴寫 · 結構化條列</button>
+                  <button class="polish-opt" onclick="aiPolishDraft('輸出繁體中文與自然英文對照的雙語商務版本')">改寫 · 中英雙語對照</button>
                   <button class="polish-opt" onclick="aiPolishDraft('翻譯為自然道地的商務英文')">改寫 · 商務英文</button>
                   <button class="polish-opt" onclick="aiPolishDraft('翻譯為流暢自然的繁體中文')">改寫 · 繁體中文</button>
                 </div>
@@ -2316,90 +2529,101 @@
         </button>
       </div>
 
-      <!-- Tab 1: Local-Harness AI Copilot Studio -->
+      <!-- Tab 1: Humanized Per-Chat & Multi-Thread Local AI Studio -->
       <div id="tab-ai" class="drawer-pane active">
-        <div class="ai-hero-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-            <div style="display:flex;align-items:center;gap:9px;min-width:0;">
-              <span class="ai-orb"></span>
-              <div style="min-width:0;">
-                <div style="font-size:13px;font-weight:650;letter-spacing:-0.015em;">Local AI Copilot</div>
-                <div id="aiHeroSub" style="font-size:11px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">本機 Harness 驅動 · 隱私不出機</div>
+        <!-- Compact Engine + Collapsible Skills Tray -->
+        <div class="ai-top-compact">
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span class="ai-orb" style="width:14px;height:14px;"></span>
+            <div class="ai-harness-bar" style="margin-top:0;flex:1;min-width:0;height:30px;">
+              <span id="sidebarHarnessDot" class="harness-dot"></span>
+              <select id="quickHarnessSelect" class="ai-harness-select" onchange="onQuickHarnessChange(this.value)" title="選擇本機 AI Harness"></select>
+            </div>
+            <button id="aiSkillsToggleBtn" class="ghost-pill" style="padding:3px 9px;font-size:11px;flex-shrink:0;" onclick="toggleAiSkillsTray()" title="展開或收合全部 AI 技能面板">技能 ▾</button>
+            <button class="ghost-pill" style="padding:3px 9px;font-size:11px;flex-shrink:0;" onclick="openAiSettings()">設定</button>
+          </div>
+
+          <div id="aiHeroSub" style="display:none;"></div>
+
+          <div id="aiSkillsTray" class="ai-skills-tray">
+            <div class="ai-grid">
+              <button class="ai-action-tile" onclick="aiSummarizeWeek()">
+                <span class="ai-tile-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 6h16M4 12h12M4 18h8"/></svg></span>
+                <div><div class="ai-tile-title">對話摘要</div><div class="ai-tile-sub">近 7 天核心結論</div></div>
+              </button>
+              <button class="ai-action-tile" onclick="aiExtractTodos()">
+                <span class="ai-tile-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span>
+                <div><div class="ai-tile-title">抽取待辦</div><div class="ai-tile-sub">可勾選 Action Items</div></div>
+              </button>
+              <button class="ai-action-tile" onclick="aiUnreadDigest()">
+                <span class="ai-tile-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2"/></svg></span>
+                <div><div class="ai-tile-title">未讀早報</div><div class="ai-tile-sub">全域 P0/P1/P2</div></div>
+              </button>
+              <button class="ai-action-tile" onclick="aiDailyReport()">
+                <span class="ai-tile-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></span>
+                <div><div class="ai-tile-title">今日日報</div><div class="ai-tile-sub">彙整全群進度</div></div>
+              </button>
+              <button class="ai-action-tile" onclick="aiRiskRadar()">
+                <span class="ai-tile-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>
+                <div><div class="ai-tile-title">風險雷達</div><div class="ai-tile-sub">遺漏 @ 與阻塞</div></div>
+              </button>
+              <button class="ai-action-tile" onclick="aiMeetingNotes()">
+                <span class="ai-tile-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></span>
+                <div><div class="ai-tile-title">會議紀要</div><div class="ai-tile-sub">一鍵產結構週報</div></div>
+              </button>
+              <button class="ai-action-tile" onclick="aiBatchTranscribe()">
+                <span class="ai-tile-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg></span>
+                <div><div class="ai-tile-title">語音轉寫</div><div class="ai-tile-sub">批次解析語音</div></div>
+              </button>
+              <button class="ai-action-tile" onclick="aiShowCachedMedia()">
+                <span class="ai-tile-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="2" y="4" width="20" height="16" rx="2"/><polygon points="10 9 15 12 10 15 10 9"/></svg></span>
+                <div><div class="ai-tile-title">影片與檔案</div><div class="ai-tile-sub">AI總結/轉寫/識圖</div></div>
+              </button>
+            </div>
+            <div class="persona-bar" style="margin-top:8px;">
+              <div class="persona-pills" title="AI 角色視角">
+                <button class="persona-pill active" data-persona="default" onclick="setAiPersona('default')">預設</button>
+                <button class="persona-pill" data-persona="tech_review" onclick="setAiPersona('tech_review')">技術審查</button>
+                <button class="persona-pill" data-persona="project_pm" onclick="setAiPersona('project_pm')">專案推進</button>
+                <button class="persona-pill" data-persona="external_biz" onclick="setAiPersona('external_biz')">商務對外</button>
               </div>
-            </div>
-            <button class="ghost-pill" style="padding:3px 10px;font-size:11px;flex-shrink:0;" onclick="openAiSettings()">設定</button>
-          </div>
-
-          <div class="ai-harness-bar">
-            <span id="sidebarHarnessDot" class="harness-dot"></span>
-            <select id="quickHarnessSelect" class="ai-harness-select" onchange="onQuickHarnessChange(this.value)" title="選擇本機 AI Harness"></select>
-          </div>
-
-          <div class="ai-grid">
-            <button class="ai-action-tile" onclick="aiSummarizeWeek()">
-              <span class="ai-tile-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 6h16M4 12h12M4 18h8"/></svg></span>
-              <div><div class="ai-tile-title">對話摘要</div><div class="ai-tile-sub">近 7 天核心結論</div></div>
-            </button>
-            <button class="ai-action-tile" onclick="aiExtractTodos()">
-              <span class="ai-tile-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span>
-              <div><div class="ai-tile-title">抽取待辦</div><div class="ai-tile-sub">決議與 Action Items</div></div>
-            </button>
-            <button class="ai-action-tile" onclick="aiUnreadDigest()">
-              <span class="ai-tile-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2"/></svg></span>
-              <div><div class="ai-tile-title">未讀早報</div><div class="ai-tile-sub">P0/P1/P2 分級</div></div>
-            </button>
-            <button class="ai-action-tile" onclick="aiRiskRadar()">
-              <span class="ai-tile-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>
-              <div><div class="ai-tile-title">風險雷達</div><div class="ai-tile-sub">遺漏 @ 與阻塞</div></div>
-            </button>
-            <button class="ai-action-tile" onclick="aiMeetingNotes()">
-              <span class="ai-tile-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></span>
-              <div><div class="ai-tile-title">會議紀要</div><div class="ai-tile-sub">一鍵產週報</div></div>
-            </button>
-            <button class="ai-action-tile" onclick="aiDraftReply()">
-              <span class="ai-tile-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></span>
-              <div><div class="ai-tile-title">智慧擬稿</div><div class="ai-tile-sub">依角色語氣回覆</div></div>
-            </button>
-            <button class="ai-action-tile" onclick="aiBatchTranscribe()">
-              <span class="ai-tile-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg></span>
-              <div><div class="ai-tile-title">語音轉寫</div><div class="ai-tile-sub">批次解析語音</div></div>
-            </button>
-            <button class="ai-action-tile" onclick="aiShowCachedMedia()">
-              <span class="ai-tile-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="2" y="4" width="20" height="16" rx="2"/><polygon points="10 9 15 12 10 15 10 9"/></svg></span>
-              <div><div class="ai-tile-title">快取與文件</div><div class="ai-tile-sub">0滑鼠讀/總結檔</div></div>
-            </button>
-          </div>
-
-          <div class="persona-bar">
-            <div class="persona-pills" title="AI 角色視角">
-              <button class="persona-pill active" data-persona="default" onclick="setAiPersona('default')">預設</button>
-              <button class="persona-pill" data-persona="tech_review" onclick="setAiPersona('tech_review')">技術審查</button>
-              <button class="persona-pill" data-persona="project_pm" onclick="setAiPersona('project_pm')">專案推進</button>
-              <button class="persona-pill" data-persona="external_biz" onclick="setAiPersona('external_biz')">商務對外</button>
-            </div>
-            <div style="display:flex;gap:4px;">
-              <button class="mini-act" style="height:22px;padding:0 7px;font-size:10.5px;" onclick="exportAiThreadMd()" title="匯出全部 AI 紀錄為 Markdown">匯出</button>
-              <button class="mini-act" style="height:22px;padding:0 7px;font-size:10.5px;" onclick="clearAiThread()" title="清空目前 AI 紀錄">清空</button>
             </div>
           </div>
         </div>
 
-        <div id="aiThread" class="ai-thread">
-          <div class="ai-entry">
-            <div class="ai-entry-head">
-              <span class="ai-entry-title">就緒</span>
-              <span class="ai-entry-meta"><span id="aiWelcomeBadge" class="ai-provider-chip">Local Harness</span></span>
+        <!-- Distinct Per-Chat Scope + Multi-Thread Switcher -->
+        <div class="ai-conv-bar">
+          <div class="ai-scope-row">
+            <div class="ai-scope-seg" title="依目前會話自動隔離不同群組／聯絡人的 AI 對話">
+              <button id="aiScopeChatBtn" type="button" class="ai-scope-btn active" onclick="setAiScope('chat')">目前會話</button>
+              <button id="aiScopeGlobalBtn" type="button" class="ai-scope-btn" onclick="setAiScope('global')">全域助理</button>
             </div>
-            <div class="ai-entry-body">
-              <p>直接點選上方技能卡片、滑鼠懸停任一訊息列點擊「AI 回覆／譯／解析」、在輸入框輸入 <code>/ai</code>，或按 <code>⌘K</code> 呼叫全局 AI 指令。</p>
-              <p style="color:var(--text-muted);font-size:12px;">支援本機 13+ 主流 Harness 一鍵安裝與切換，及 Cursor / Cline 級 OpenAI 相容 API 進階調參。</p>
-            </div>
+            <button type="button" class="mini-act" style="height:26px;padding:0 9px;font-weight:600;color:var(--accent);border-color:var(--accent);" onclick="createNewAiThread()" title="在此範圍開啟全新空白 AI 對話串">+ 新對話</button>
           </div>
+          <div class="ai-thread-row">
+            <select id="aiThreadSelect" class="ai-thread-select" onchange="selectAiThread(this.value)" title="切換同一會話下的不同 AI 對話主題"></select>
+            <button type="button" class="mini-act" style="height:26px;padding:0 7px;" onclick="exportAiThreadMd()" title="複製此對話串為 Markdown">匯出</button>
+            <button type="button" class="mini-act" style="height:26px;padding:0 7px;" onclick="deleteOrClearAiThread()" title="清空或刪除此對話串">清空</button>
+          </div>
+        </div>
+
+        <!-- Clean Chronological Conversation Stream (User Bubbles + AI Cards) -->
+        <div id="aiThread" class="ai-thread"></div>
+
+        <!-- One-row Quick Action Strip above AI Input -->
+        <div class="ai-quick-strip">
+          <button type="button" class="ai-qpill" onclick="aiSummarizeWeek()">摘要</button>
+          <button type="button" class="ai-qpill" onclick="aiExtractTodos()">待辦</button>
+          <button type="button" class="ai-qpill" onclick="aiRiskRadar()">風險</button>
+          <button type="button" class="ai-qpill" onclick="aiMeetingNotes()">紀要</button>
+          <button type="button" class="ai-qpill" onclick="aiUnreadDigest()">早報</button>
+          <button type="button" class="ai-qpill" onclick="aiDailyReport()">日報</button>
+          <button type="button" class="ai-qpill" onclick="aiShowCachedMedia()">影片/檔案</button>
         </div>
 
         <div class="ai-ask-shell">
           <div class="ai-ask-row">
-            <input id="aiAskInput" type="text" placeholder="向本機 Harness 提問目前對話或全歷史..." onkeydown="if(event.key==='Enter') aiAskQuestion()" />
+            <input id="aiAskInput" type="text" placeholder="針對此會話提問或繼續追問..." onkeydown="if(event.key==='Enter') aiAskQuestion()" />
             <button class="btn btn-ai" style="height:30px;padding:0 12px;font-size:12px;" onclick="aiAskQuestion()">送出</button>
           </div>
           <div class="ai-ask-opts">
@@ -2481,27 +2705,30 @@
     <img id="lightboxImg" class="lightbox-img" src="" alt="preview" onclick="event.stopPropagation()" />
   </div>
 
-  <!-- Local AI Harness Store & Cline-Grade OpenAI API Studio Modal -->
+  <!-- Local AI Harness Store & Cline-Grade OpenAI API Studio Modal (Sticky Header + Scrollable Body + Floating Sticky Footer) -->
   <div id="aiSettingsModal" class="modal-backdrop" onclick="closeAiSettings()">
     <div class="modal-card wide" onclick="event.stopPropagation()">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px;">
-        <div style="display:flex;align-items:center;gap:9px;">
-          <span class="ai-orb" style="width:14px;height:14px;"></span>
-          <span style="font-size:16px;font-weight:650;letter-spacing:-0.015em;">AI 引擎與本機 Harness 中心</span>
+      <div class="modal-head-sticky">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px;">
+          <div style="display:flex;align-items:center;gap:9px;">
+            <span class="ai-orb" style="width:14px;height:14px;"></span>
+            <span style="font-size:16px;font-weight:650;letter-spacing:-0.015em;">AI 引擎與本機 Harness 中心</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button class="ghost-pill" style="padding:3px 10px;font-size:11.5px;" onclick="loadHarnesses(true)">重新掃描本機</button>
+            <button class="icon-btn" style="width:28px;height:28px;" title="關閉" onclick="closeAiSettings()">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+          </div>
         </div>
-        <div style="display:flex;align-items:center;gap:6px;">
-          <button class="ghost-pill" style="padding:3px 10px;font-size:11.5px;" onclick="loadHarnesses(true)">重新掃描本機</button>
-          <button class="icon-btn" style="width:28px;height:28px;" title="關閉" onclick="closeAiSettings()">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-          </button>
+
+        <div class="modal-seg-tabs" style="margin:10px 0 0;">
+          <button id="aiModalTabLocal" class="modal-seg-tab active" type="button" onclick="switchAiModalTab('local')">本機 Harness 商店（一鍵安裝）</button>
+          <button id="aiModalTabApi" class="modal-seg-tab" type="button" onclick="switchAiModalTab('api')">OpenAI 相容 API（Cursor / Cline 級）</button>
         </div>
       </div>
 
-      <div class="modal-seg-tabs">
-        <button id="aiModalTabLocal" class="modal-seg-tab active" type="button" onclick="switchAiModalTab('local')">本機 Harness 商店（一鍵安裝）</button>
-        <button id="aiModalTabApi" class="modal-seg-tab" type="button" onclick="switchAiModalTab('api')">OpenAI 相容 API（Cursor / Cline 級）</button>
-      </div>
-
+      <div class="modal-body-scroll">
       <!-- Tab A: Local Harness Store -->
       <div id="aiModalPaneLocal">
         <div style="font-size:12px;color:var(--text-secondary);line-height:1.45;">
@@ -2626,17 +2853,20 @@
           </div>
         </div>
       </div>
+      </div><!-- /.modal-body-scroll -->
 
-      <div id="aiTestResultBar" class="test-result-bar"></div>
-
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
-        <div style="display:flex;gap:6px;">
-          <button type="button" class="btn" id="aiTestConnBtn" onclick="testSelectedAiEngine()">測試連通</button>
-          <button type="button" class="btn" onclick="resetAiToAuto()">重設自動</button>
-        </div>
-        <div style="display:flex;gap:8px;">
-          <button type="button" class="btn" onclick="closeAiSettings()">取消</button>
-          <button type="button" class="btn btn-primary" onclick="saveAiSettings()">套用設定</button>
+      <div class="modal-foot-sticky">
+        <div id="aiTestResultBar" class="test-result-bar" style="margin-top:0;margin-bottom:9px;"></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+            <button type="button" class="btn" id="aiTestConnBtn" onclick="testSelectedAiEngine()">測試連通</button>
+            <button type="button" class="btn" onclick="resetAiToAuto()">重設自動</button>
+            <span id="modalPendingEngineHint" style="font-size:11px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-left:4px;"></span>
+          </div>
+          <div style="display:flex;gap:8px;flex-shrink:0;">
+            <button type="button" class="btn" onclick="closeAiSettings()">取消</button>
+            <button type="button" class="btn btn-primary" onclick="saveAiSettings()">套用設定</button>
+          </div>
         </div>
       </div>
     </div>
@@ -2892,6 +3122,23 @@
       try { await api("/api/ai/config", { method: "POST", body: JSON.stringify({ auto_quick_replies: !!enabled }) }); } catch (_) {}
     }
 
+    function updateModalPendingHint() {
+      const el = document.getElementById("modalPendingEngineHint");
+      if (!el) return;
+      if (modalActiveTab === "api") {
+        const m = (document.getElementById("llmModel")?.value || "").trim() || "gpt-4o-mini";
+        el.textContent = `將套用：相容 API · ${m}`;
+        return;
+      }
+      if (modalSelectedEngine === "auto") {
+        const rec = (aiDiscovery.harnesses || []).find(h => h.id === aiDiscovery.recommended);
+        el.textContent = `將套用：自動推薦（${rec ? rec.name : "內建"}）`;
+      } else {
+        const h = (aiDiscovery.harnesses || []).find(x => x.id === modalSelectedEngine);
+        el.textContent = `將套用：${h ? h.name : modalSelectedEngine}`;
+      }
+    }
+
     function switchAiModalTab(tab) {
       modalActiveTab = tab;
       document.getElementById("aiModalTabLocal").classList.toggle("active", tab === "local");
@@ -2906,6 +3153,7 @@
         if (modalSelectedEngine === "openai_api") modalSelectedEngine = aiConfig.engine === "openai_api" ? "auto" : (aiConfig.engine || "auto");
         renderHarnessCardsModal();
       }
+      updateModalPendingHint();
     }
 
     function renderHarnessCardsModal() {
@@ -3020,6 +3268,7 @@
     function selectHarnessCard(id) {
       modalSelectedEngine = id;
       renderHarnessCardsModal();
+      updateModalPendingHint();
     }
 
     function renderApiPresets() {
@@ -3344,6 +3593,7 @@
       av.style.background = hashColor(title);
       const sess = sessionsCache.find(s => s.name === title);
       av.innerHTML = renderAvatarInner(title, sess ? sess.avatar_rect : null);
+      if (typeof syncAiStudioToActiveChat === "function") syncAiStudioToActiveChat();
     }
 
     function setSessionFilterMode(mode) {
@@ -4269,14 +4519,25 @@
         }
 
         const isMediaMsg = ["image", "video", "media", "attachment", "file", "forward", "card"].includes(m.msg_type);
+        const hasQuotedFile = !!(m.quote && m.quote.card && m.quote.card.kind === "file");
+        let mediaAiBtns = "";
+        if (m.msg_type === "video") {
+          mediaAiBtns = `<button class="mini-act" style="color:var(--accent);border-color:var(--accent);" data-act="ai-video-sum" title="零滑鼠提取語音與關鍵幀 OCR 並 AI 總結影片">AI 總結影片</button><button class="mini-act" data-act="ai-video-tx" title="提取影片語音與畫面逐字稿">影片轉文字</button>`;
+        } else if (m.msg_type === "image" || m.msg_type === "media") {
+          mediaAiBtns = `<button class="mini-act" style="color:var(--accent);border-color:var(--accent);" data-act="ai-image" title="本地 Vision OCR + AI 識圖解讀">AI 識圖</button>`;
+        } else if (m.msg_type === "voice") {
+          mediaAiBtns = `<button class="mini-act" data-act="transcribe">轉文字</button><button class="mini-act" style="color:var(--accent);border-color:var(--accent);" data-act="ai-voice" title="轉寫並提煉重點、待辦與回覆草稿">AI 提煉</button>`;
+        } else if (m.msg_type === "file" || hasQuotedFile) {
+          mediaAiBtns = `<button class="mini-act" style="color:var(--accent);border-color:var(--accent);" data-act="ai-file" title="零滑鼠讀取快取檔案（pptx/docx/xlsx/pdf/md）並 AI 總結">AI 總結檔案</button>`;
+        }
         const actions = side !== "system" ? `
           <div class="msg-actions">
+            ${mediaAiBtns}
             <button class="mini-act" data-act="quote">引用</button>
             <button class="mini-act" data-act="copy">複製</button>
             <button class="mini-act" data-act="ai-reply" title="用本機 AI 針對此則擬回覆">AI 回覆</button>
             ${m.msg_type === "text" ? `<button class="mini-act" data-act="ai-translate" title="用本機 AI 雙語翻譯">譯</button>` : ""}
-            <button class="mini-act" data-act="ai-explain" title="用本機 AI 解析脈絡與意圖">解析</button>
-            ${m.msg_type === "voice" ? `<button class="mini-act" data-act="transcribe">轉文字</button>` : ""}
+            ${m.msg_type === "text" ? `<button class="mini-act" data-act="ai-explain" title="用本機 AI 解析脈絡與意圖">解析</button>` : ""}
             ${isMediaMsg ? `<button class="mini-act" data-act="open-wecom">企業微信開啟</button>` : ""}
           </div>
         ` : "";
@@ -4340,6 +4601,11 @@
       else if (act === "ai-reply") aiReplyToMessage(idx, grp);
       else if (act === "ai-translate") aiTranslateMessage(idx, grp);
       else if (act === "ai-explain") aiExplainMessage(idx, grp);
+      else if (act === "ai-video-sum") aiAnalyzeVideoMessage(idx, grp, "analyze_video");
+      else if (act === "ai-video-tx") aiAnalyzeVideoMessage(idx, grp, "transcribe_video");
+      else if (act === "ai-image") aiAnalyzeImageMessage(idx, grp);
+      else if (act === "ai-voice") aiAnalyzeVoiceMessage(idx, grp);
+      else if (act === "ai-file") aiAnalyzeFileMessage(idx, grp);
       else if (act === "transcribe") transcribeOne(idx);
       else if (act === "open-wecom") openWeComMedia(idx);
       else if (act === "extract-image-zoom") extractMedia(idx, "image", true);
@@ -4740,6 +5006,8 @@
         if (lower === "/notes" || lower === "/minutes") { input.value = ""; aiMeetingNotes(); return; }
         if (lower === "/reply") { input.value = ""; aiQuickReplies(); return; }
         if (lower === "/unread") { input.value = ""; aiUnreadDigest(); return; }
+        if (lower === "/daily" || lower === "/report") { input.value = ""; aiDailyReport(); return; }
+        if (lower.startsWith("/find ")) { input.value = ""; aiCrossChatAsk(trimmedCmd.slice(6).trim()); return; }
       }
 
       // Detect inline @mentions picked via the popup (or @所有人)
@@ -4956,6 +5224,284 @@
       return html || "<p>(空白輸出)</p>";
     }
 
+    // --- Humanized Per-Chat & Multi-Thread AI Studio Conversation Engine ---
+    const AI_THREADS_LS_KEY = "wecom_ai_threads_v2";
+    let aiConvState = {
+      scope: "chat", // "chat" | "global"
+      threadsByScope: {}, // scopeKey -> [{ id, title, createdAt, updatedAt, turns: [] }]
+      activeThreadByScope: {}, // scopeKey -> threadId
+    };
+    let activeTimersByEntry = {};
+
+    (function loadAiThreadsFromStorage() {
+      try {
+        const raw = localStorage.getItem(AI_THREADS_LS_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object" && parsed.threadsByScope) {
+            aiConvState.threadsByScope = parsed.threadsByScope || {};
+            aiConvState.activeThreadByScope = parsed.activeThreadByScope || {};
+          }
+        }
+      } catch (_) {}
+    })();
+
+    function persistAiThreads() {
+      try {
+        const slim = { threadsByScope: {}, activeThreadByScope: aiConvState.activeThreadByScope };
+        const keys = Object.keys(aiConvState.threadsByScope).slice(-24);
+        for (const k of keys) {
+          const list = (aiConvState.threadsByScope[k] || []).slice(-8).map(th => ({
+            id: th.id,
+            title: th.title,
+            createdAt: th.createdAt,
+            updatedAt: th.updatedAt,
+            turns: (th.turns || []).filter(t => !t.loading).slice(-30).map(t => ({
+              ...t,
+              customHtml: undefined, // keep storage lean; text is always preserved
+            })),
+          }));
+          slim.threadsByScope[k] = list;
+        }
+        localStorage.setItem(AI_THREADS_LS_KEY, JSON.stringify(slim));
+      } catch (_) {}
+    }
+
+    function _scopeKeyFor(scopeOverride = null, chatOverride = null) {
+      const sc = scopeOverride || aiConvState.scope || "chat";
+      if (sc === "global") return "__global__";
+      const ch = (chatOverride !== null ? chatOverride : currentChat) || "";
+      return ch ? `chat::${ch}` : "__global__";
+    }
+
+    function _ensureThreadForScope(scopeKey) {
+      if (!aiConvState.threadsByScope[scopeKey] || !aiConvState.threadsByScope[scopeKey].length) {
+        const tid = `th_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+        aiConvState.threadsByScope[scopeKey] = [
+          { id: tid, title: "預設對話", createdAt: Date.now(), updatedAt: Date.now(), turns: [] },
+        ];
+        aiConvState.activeThreadByScope[scopeKey] = tid;
+      }
+      const list = aiConvState.threadsByScope[scopeKey];
+      const activeId = aiConvState.activeThreadByScope[scopeKey];
+      let cur = list.find(t => t.id === activeId);
+      if (!cur) {
+        cur = list[list.length - 1];
+        aiConvState.activeThreadByScope[scopeKey] = cur.id;
+      }
+      return cur;
+    }
+
+    function toggleAiSkillsTray() {
+      const tray = document.getElementById("aiSkillsTray");
+      const btn = document.getElementById("aiSkillsToggleBtn");
+      if (!tray) return;
+      const open = tray.classList.toggle("open");
+      if (btn) btn.textContent = open ? "技能 ▴" : "技能 ▾";
+    }
+
+    function setAiScope(scope) {
+      aiConvState.scope = scope === "global" ? "global" : "chat";
+      renderAiConversationUI();
+    }
+
+    function syncAiStudioToActiveChat() {
+      const btn = document.getElementById("aiScopeChatBtn");
+      if (btn) {
+        const shortName = currentChat ? (currentChat.length > 10 ? currentChat.slice(0, 10) + "…" : currentChat) : "目前會話";
+        btn.textContent = currentChat ? `目前 · ${shortName}` : "目前會話";
+        btn.title = currentChat ? `目前會話專屬 AI 對話：${currentChat}` : "目前會話";
+      }
+      if (aiConvState.scope === "chat") {
+        renderAiConversationUI();
+      }
+    }
+
+    function createNewAiThread(customTitle = null, scopeOverride = null) {
+      if (scopeOverride) aiConvState.scope = scopeOverride;
+      const sk = _scopeKeyFor(aiConvState.scope);
+      if (!aiConvState.threadsByScope[sk]) aiConvState.threadsByScope[sk] = [];
+      const n = aiConvState.threadsByScope[sk].length + 1;
+      const tid = `th_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      aiConvState.threadsByScope[sk].push({
+        id: tid,
+        title: customTitle || `新對話 #${n}`,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        turns: [],
+      });
+      aiConvState.activeThreadByScope[sk] = tid;
+      persistAiThreads();
+      renderAiConversationUI();
+      if (!customTitle) {
+        toast("已開啟全新 AI 對話串");
+        document.getElementById("aiAskInput")?.focus();
+      }
+      return tid;
+    }
+
+    function selectAiThread(tid) {
+      const sk = _scopeKeyFor(aiConvState.scope);
+      aiConvState.activeThreadByScope[sk] = tid;
+      persistAiThreads();
+      renderAiConversationUI();
+    }
+
+    function deleteOrClearAiThread() {
+      const sk = _scopeKeyFor(aiConvState.scope);
+      const list = aiConvState.threadsByScope[sk] || [];
+      const activeId = aiConvState.activeThreadByScope[sk];
+      if (list.length > 1) {
+        aiConvState.threadsByScope[sk] = list.filter(t => t.id !== activeId);
+        aiConvState.activeThreadByScope[sk] = aiConvState.threadsByScope[sk][aiConvState.threadsByScope[sk].length - 1].id;
+        toast("已刪除此對話串");
+      } else if (list.length === 1) {
+        list[0].turns = [];
+        list[0].title = "預設對話";
+        toast("已清空目前對話串");
+      }
+      persistAiThreads();
+      renderAiConversationUI();
+    }
+
+    function getActiveThreadHistory() {
+      const sk = _scopeKeyFor(aiConvState.scope);
+      const th = _ensureThreadForScope(sk);
+      const out = [];
+      for (const t of (th.turns || []).slice(-10)) {
+        if (t.loading || t.error) continue;
+        if (t.role === "user" && t.text) out.push({ role: "user", content: t.text });
+        else if (t.role === "assistant" && t.text) out.push({ role: "assistant", content: t.text });
+      }
+      return out.slice(-6);
+    }
+
+    function renderAiTurnHtml(t) {
+      if (t.role === "user") {
+        return `
+          <div class="ai-turn-user" id="${esc(t.id)}">
+            <div class="ai-turn-user-head">
+              ${t.skillTag ? `<span class="ai-turn-skill-tag">${esc(t.skillTag)}</span>` : `<span>提問</span>`}
+              <span>${esc(t.time || "")}</span>
+            </div>
+            <div class="ai-turn-user-body">${esc(t.text || "")}</div>
+            ${t.ctxChip ? `<div class="ai-turn-ctx-chip" title="${esc(t.ctxChip)}">${esc(t.ctxChip)}</div>` : ""}
+          </div>
+        `;
+      }
+      if (t.loading) {
+        return `
+          <div class="ai-entry" id="${esc(t.id)}">
+            <div class="ai-entry-head">
+              <span class="ai-entry-title" style="display:inline-flex;align-items:center;gap:6px;"><span class="ai-orb" style="width:11px;height:11px;"></span>${esc(t.title || "AI 推理中")}</span>
+              <span class="ai-entry-meta">
+                <span class="ai-provider-chip">${esc(t.provider || getActiveHarnessInfo().name)}</span>
+                <span class="ai-timer">0.0s</span>
+              </span>
+            </div>
+            <div class="ai-thinking-bar"></div>
+            <div class="ai-entry-body" style="color:var(--text-secondary);font-size:12.5px;">${esc(t.statusText || "本機 Harness 推理中...")}</div>
+          </div>
+        `;
+      }
+      if (t.error) {
+        return `
+          <div class="ai-entry" id="${esc(t.id)}">
+            <div class="ai-entry-head">
+              <span class="ai-entry-title" style="color:var(--red);">${esc(t.title || "執行失敗")}</span>
+              <span class="ai-entry-meta">失敗</span>
+            </div>
+            <div class="ai-entry-body" style="color:var(--red);font-size:12.5px;">${esc(t.error)}</div>
+          </div>
+        `;
+      }
+      const sec = t.elapsedMs != null ? `${(t.elapsedMs / 1000).toFixed(1)}s` : "";
+      const tokStr = (t.usage && t.usage.total_tokens) ? `${t.usage.total_tokens >= 1000 ? (t.usage.total_tokens / 1000).toFixed(1) + "k" : t.usage.total_tokens} tok` : "";
+      const thinkHtml = t.reasoning
+        ? `<details class="ai-think-box"><summary>檢視思考過程（${t.reasoning.length} 字）</summary><pre>${esc(t.reasoning)}</pre></details>`
+        : "";
+      let mediaRawHtml = "";
+      if (t.mediaMeta && t.mediaMeta.extracted_text) {
+        const mLabel = t.mediaMeta.kind === "video"
+          ? `檢視影片原始逐字稿與畫面 OCR（${t.mediaMeta.duration_seconds ? Math.round(t.mediaMeta.duration_seconds) + "s" : "已提取"}）`
+          : (t.mediaMeta.kind === "image" ? `檢視本地 Vision OCR 原文` : `檢視檔案提取原文（${t.mediaMeta.filename || ""}）`);
+        mediaRawHtml = `<details class="ai-think-box"><summary>${esc(mLabel)}</summary><pre>${esc(t.mediaMeta.extracted_text.slice(0, 5000))}</pre></details>`;
+      }
+      const bodyHtml = t.customHtml ? t.customHtml : renderMarkdown(t.text || "");
+      const warnHtml = t.warning ? `<div style="margin-top:8px;padding:6px 8px;border-radius:8px;background:var(--bg-input);border:1px solid var(--border);font-size:10.5px;color:var(--text-muted);line-height:1.45;" title="${esc(t.warning)}">已自動容錯切換引擎（${esc(t.warning.slice(0, 90))}${t.warning.length > 90 ? "…" : ""}）</div>` : "";
+      aiEntriesStore[t.id] = { title: t.title || "AI 回應", text: t.text || "", provider: t.provider || "" };
+      return `
+        <div class="ai-entry" id="${esc(t.id)}">
+          <div class="ai-entry-head">
+            <span class="ai-entry-title" style="display:inline-flex;align-items:center;gap:6px;"><span class="ai-orb" style="width:10px;height:10px;"></span>${esc(t.title || "AI 回應")}</span>
+            <span class="ai-entry-meta">
+              ${t.provider ? `<span class="ai-provider-chip">${esc(t.provider)}</span>` : ""}
+              ${tokStr ? `<span>${esc(tokStr)}</span>` : ""}
+              ${sec ? `<span>${esc(sec)}</span>` : ""}
+            </span>
+          </div>
+          <div class="ai-entry-body">${thinkHtml}${mediaRawHtml}${bodyHtml}${warnHtml}</div>
+          ${t.text ? `
+            <div class="ai-entry-foot">
+              <button class="mini-act" onclick="copyAiEntry('${esc(t.id)}')">複製</button>
+              <button class="mini-act" onclick="applyAiEntry('${esc(t.id)}')">填入輸入框</button>
+              <button class="mini-act" onclick="draftAiEntry('${esc(t.id)}')">存草稿</button>
+              <button class="mini-act" style="color:var(--accent);" onclick="followUpAiEntry('${esc(t.id)}')">追問</button>
+            </div>
+          ` : ""}
+        </div>
+      `;
+    }
+
+    function renderAiConversationUI() {
+      const sk = _scopeKeyFor(aiConvState.scope);
+      const th = _ensureThreadForScope(sk);
+      const list = aiConvState.threadsByScope[sk] || [];
+
+      document.getElementById("aiScopeChatBtn")?.classList.toggle("active", aiConvState.scope === "chat");
+      document.getElementById("aiScopeGlobalBtn")?.classList.toggle("active", aiConvState.scope === "global");
+
+      const sel = document.getElementById("aiThreadSelect");
+      if (sel) {
+        sel.innerHTML = list.slice().reverse().map(item => {
+          const cnt = (item.turns || []).filter(x => x.role === "assistant").length;
+          return `<option value="${esc(item.id)}"${item.id === th.id ? " selected" : ""}>${esc(item.title)} (${cnt})</option>`;
+        }).join("");
+      }
+
+      const askInp = document.getElementById("aiAskInput");
+      if (askInp) {
+        askInp.placeholder = aiConvState.scope === "global"
+          ? "向全域助理提問（跨全部會話檢索、日報、早報）..."
+          : (currentChat ? `針對「${currentChat}」提問或繼續追問...` : "針對目前會話提問...");
+      }
+
+      const wrap = document.getElementById("aiThread");
+      if (!wrap) return;
+      if (!th.turns || !th.turns.length) {
+        const active = getActiveHarnessInfo();
+        const isGlobal = aiConvState.scope === "global";
+        wrap.innerHTML = `
+          <div class="ai-entry">
+            <div class="ai-entry-head">
+              <span class="ai-entry-title">${isGlobal ? "全域助理 · 跨會話工作區" : `專屬對話 · ${esc(currentChat || "目前會話")}`}</span>
+              <span class="ai-entry-meta"><span id="aiWelcomeBadge" class="ai-provider-chip">${esc(active.name)}</span></span>
+            </div>
+            <div class="ai-entry-body">
+              <p>${isGlobal
+                ? "此處專門存放跨群任務（<strong>未讀早報</strong>、<strong>今日工作日報</strong>、<strong>跨群問答</strong>、<strong>本機影片／檔案分析</strong>），不會與個別聯絡人混雜。"
+                : `每個企業微信會話都有<strong>獨立隔離</strong>的 AI 對話記憶，切回不同群組時自動切換；並支援點 <strong>+ 新對話</strong> 開啟多個主題。`}</p>
+              <p style="color:var(--text-muted);font-size:11.5px;">試試：懸停影片點擊「AI 總結影片／轉文字」、懸停圖片「AI 識圖」、懸停檔案「AI 總結檔案」，或在下方直接多輪追問。</p>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      wrap.innerHTML = th.turns.map(t => renderAiTurnHtml(t)).join("");
+      wrap.scrollTop = wrap.scrollHeight;
+    }
+
     function ensureAiDrawerOpen() {
       const shell = document.getElementById("appShell");
       const btn = document.getElementById("drawerToggleBtn");
@@ -4970,76 +5516,89 @@
       switchDrawerTab("ai");
     }
 
-    function startAiEntry(title, statusText = "本機 Harness 推理中...") {
+    function startAiEntry(title, statusText = "本機 Harness 推理中...", opts = {}) {
       ensureAiDrawerOpen();
+      const targetScope = opts.scope || "chat";
+      aiConvState.scope = targetScope;
+      const sk = _scopeKeyFor(targetScope);
+      const th = _ensureThreadForScope(sk);
+
+      // Name the thread automatically on its first turn for clear organization!
+      if ((!th.turns || th.turns.length === 0) && (opts.threadTitle || title)) {
+        th.title = String(opts.threadTitle || title).slice(0, 22);
+      }
+      th.updatedAt = Date.now();
+
+      const nowT = _nowHHMM();
+      const userText = opts.userText || title;
+      const uid = `ai_usr_${++aiEntrySeq}`;
+      th.turns.push({
+        id: uid,
+        role: "user",
+        skillTag: opts.skillTag || "AI 技能",
+        text: userText,
+        ctxChip: opts.ctxChip || "",
+        time: nowT,
+      });
+
       const id = `ai_ent_${++aiEntrySeq}`;
-      const thread = document.getElementById("aiThread");
       const active = getActiveHarnessInfo();
-      const card = document.createElement("div");
-      card.className = "ai-entry";
-      card.id = id;
-      card.innerHTML = `
-        <div class="ai-entry-head">
-          <span class="ai-entry-title">${esc(title)}</span>
-          <span class="ai-entry-meta">
-            <span class="ai-provider-chip">${esc(active.name)}</span>
-            <span class="ai-timer">0.0s</span>
-          </span>
-        </div>
-        <div class="ai-thinking-bar"></div>
-        <div class="ai-entry-body" style="color:var(--text-secondary);font-size:12.5px;">${esc(statusText)}</div>
-      `;
-      thread.prepend(card);
-      thread.scrollTop = 0;
+      const aTurn = {
+        id,
+        role: "assistant",
+        loading: true,
+        title,
+        provider: active.name,
+        statusText,
+        time: nowT,
+      };
+      th.turns.push(aTurn);
+      renderAiConversationUI();
+
       const t0 = performance.now();
-      card._timer = setInterval(() => {
-        const el = card.querySelector(".ai-timer");
+      activeTimersByEntry[id] = setInterval(() => {
+        const el = document.querySelector(`#${id} .ai-timer`);
         if (el) el.textContent = `${((performance.now() - t0) / 1000).toFixed(1)}s`;
       }, 150);
-      return id;
+
+      // Remember exact scopeKey + threadId so even if user switches chat mid-flight, the answer lands in the RIGHT thread!
+      return { id, scopeKey: sk, threadId: th.id };
     }
 
-    function finishAiEntry(id, { title = null, provider = "", elapsedMs = null, text = "", reasoning = "", usage = null, customHtml = null, warning = null, error = null }) {
-      const card = document.getElementById(id);
-      if (!card) return;
-      if (card._timer) { clearInterval(card._timer); card._timer = null; }
-      const headTitleText = title || (card.querySelector(".ai-entry-title")?.textContent || "AI 回應");
-      aiEntriesStore[id] = { title: headTitleText, text: text || "", provider: provider || "" };
-      const sec = elapsedMs != null ? `${(elapsedMs / 1000).toFixed(1)}s` : "";
-      const tokStr = (usage && usage.total_tokens) ? `${usage.total_tokens >= 1000 ? (usage.total_tokens / 1000).toFixed(1) + "k" : usage.total_tokens} tok` : "";
-      if (error) {
-        card.innerHTML = `
-          <div class="ai-entry-head">
-            <span class="ai-entry-title" style="color:var(--red);">${esc(headTitleText)}</span>
-            <span class="ai-entry-meta">失敗</span>
-          </div>
-          <div class="ai-entry-body" style="color:var(--red);font-size:12.5px;">${esc(error)}</div>
-        `;
-        return;
+    function finishAiEntry(ref, { title = null, provider = "", elapsedMs = null, text = "", reasoning = "", usage = null, mediaMeta = null, customHtml = null, warning = null, error = null }) {
+      const id = typeof ref === "string" ? ref : ref.id;
+      const sk = typeof ref === "string" ? _scopeKeyFor(aiConvState.scope) : ref.scopeKey;
+      const tid = typeof ref === "string" ? aiConvState.activeThreadByScope[sk] : ref.threadId;
+
+      if (activeTimersByEntry[id]) {
+        clearInterval(activeTimersByEntry[id]);
+        delete activeTimersByEntry[id];
       }
-      const thinkHtml = reasoning
-        ? `<details class="ai-think-box"><summary>檢視思考過程（${reasoning.length} 字）</summary><pre>${esc(reasoning)}</pre></details>`
-        : "";
-      const bodyHtml = customHtml !== null ? customHtml : renderMarkdown(text);
-      const warnHtml = warning ? `<div style="margin-top:8px;padding:6px 8px;border-radius:8px;background:var(--bg-input);border:1px solid var(--border);font-size:10.5px;color:var(--text-muted);line-height:1.45;" title="${esc(warning)}">已自動容錯切換引擎（${esc(warning.slice(0, 90))}${warning.length > 90 ? "…" : ""}）</div>` : "";
-      card.innerHTML = `
-        <div class="ai-entry-head">
-          <span class="ai-entry-title">${esc(headTitleText)}</span>
-          <span class="ai-entry-meta">
-            ${provider ? `<span class="ai-provider-chip">${esc(provider)}</span>` : ""}
-            ${tokStr ? `<span>${esc(tokStr)}</span>` : ""}
-            ${sec ? `<span>${esc(sec)}</span>` : ""}
-          </span>
-        </div>
-        <div class="ai-entry-body">${thinkHtml}${bodyHtml}${warnHtml}</div>
-        ${text ? `
-          <div class="ai-entry-foot">
-            <button class="mini-act" onclick="copyAiEntry('${id}')">複製</button>
-            <button class="mini-act" onclick="applyAiEntry('${id}')">填入輸入框</button>
-            <button class="mini-act" onclick="draftAiEntry('${id}')">存為草稿</button>
-          </div>
-        ` : ""}
-      `;
+
+      const list = aiConvState.threadsByScope[sk] || [];
+      const th = list.find(t => t.id === tid);
+      if (th) {
+        const turn = (th.turns || []).find(t => t.id === id);
+        if (turn) {
+          turn.loading = false;
+          if (title) turn.title = title;
+          turn.provider = provider || turn.provider;
+          turn.elapsedMs = elapsedMs;
+          turn.text = text || "";
+          turn.reasoning = reasoning || "";
+          turn.usage = usage || null;
+          turn.mediaMeta = mediaMeta || null;
+          turn.customHtml = customHtml || null;
+          turn.warning = warning || null;
+          turn.error = error || null;
+        }
+        th.updatedAt = Date.now();
+        persistAiThreads();
+      }
+      // Re-render only if user is still looking at that scope & thread
+      if (_scopeKeyFor(aiConvState.scope) === sk && aiConvState.activeThreadByScope[sk] === tid) {
+        renderAiConversationUI();
+      }
     }
 
     // Make TODO checkboxes inside AI Studio cards interactively clickable!
@@ -5048,27 +5607,26 @@
       if (todo) todo.classList.toggle("checked");
     });
 
-    function clearAiThread() {
-      aiEntriesStore = {};
-      const active = getActiveHarnessInfo();
-      document.getElementById("aiThread").innerHTML = `
-        <div class="ai-entry">
-          <div class="ai-entry-head">
-            <span class="ai-entry-title">已清空</span>
-            <span class="ai-entry-meta"><span id="aiWelcomeBadge" class="ai-provider-chip">${esc(active.name)}</span></span>
-          </div>
-          <div class="ai-entry-body"><p style="color:var(--text-muted);font-size:12px;">點擊上方 AI 技能卡片、任一訊息列「AI 回覆／譯／解析」，或按 <code>⌘K</code> 開始新對話。</p></div>
-        </div>
-      `;
-      toast("已清空 AI 對話紀錄");
+    function followUpAiEntry(id) {
+      const rec = aiEntriesStore[id];
+      const inp = document.getElementById("aiAskInput");
+      if (!inp) return;
+      inp.value = `針對剛剛「${(rec && rec.title) ? rec.title.slice(0, 14) : "這段結果"}」，幫我進一步：`;
+      inp.focus();
     }
 
     function exportAiThreadMd() {
-      const entries = Object.values(aiEntriesStore).filter(x => x && x.text);
-      if (!entries.length) { toast("目前沒有可匯出的 AI 結果"); return; }
-      const md = entries.map(e => `## ${e.title}${e.provider ? ` (${e.provider})` : ""}\n\n${e.text}`).join("\n\n---\n\n");
+      const sk = _scopeKeyFor(aiConvState.scope);
+      const th = _ensureThreadForScope(sk);
+      const turns = (th.turns || []).filter(t => !t.loading && !t.error && t.text);
+      if (!turns.length) { toast("目前對話串尚無可匯出內容"); return; }
+      const md = `# ${th.title}\n\n` + turns.map(t =>
+        t.role === "user"
+          ? `### 🧑 [${t.skillTag || "提問"}] ${t.text}`
+          : `### ✨ ${t.title || "AI 回應"}${t.provider ? ` (${t.provider})` : ""}\n\n${t.text}`
+      ).join("\n\n---\n\n");
       if (navigator.clipboard) navigator.clipboard.writeText(md).catch(() => {});
-      toast(`已複製 ${entries.length} 則 AI 紀錄（Markdown）`);
+      toast(`已複製對話串「${th.title}」（Markdown）`);
     }
 
     function _getAiEntryText(id) {
@@ -5113,7 +5671,9 @@
     }
 
     async function aiSummarizeWeek() {
-      const eid = startAiEntry("近 7 天對話摘要", "正在拉取近 7 天紀錄並交由本機 Harness 深度總結...");
+      const ref = startAiEntry("近 7 天對話摘要", "正在拉取近 7 天紀錄並交由本機 Harness 深度總結...", {
+        scope: "chat", skillTag: "對話摘要", userText: `整理「${currentChat || "目前會話"}」近 7 天核心結論與待辦`,
+      });
       try {
         const hist = await api("/api/messages/list_since", {
           method: "POST",
@@ -5124,67 +5684,103 @@
           chat: hist.chat || currentChat,
           messages: hist.messages || currentMessages,
         });
-        finishAiEntry(eid, { title: `近 7 天摘要 · ${hist.chat || currentChat}`, provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
+        finishAiEntry(ref, { title: `近 7 天摘要 · ${hist.chat || currentChat}`, provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
       } catch (e) {
-        finishAiEntry(eid, { error: e.message });
+        finishAiEntry(ref, { error: e.message });
       }
     }
 
     async function aiExtractTodos() {
-      const eid = startAiEntry(`抽取待辦 · ${currentChat}`, "本機 Harness 正在解析決議與 Action Items...");
+      const ref = startAiEntry(`抽取待辦`, "本機 Harness 正在解析決議與 Action Items...", {
+        scope: "chat", skillTag: "抽取待辦", userText: `抽取「${currentChat}」全部待辦與負責人`,
+      });
       try {
         const ai = await callWebAi({ mode: "todos" });
-        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
+        finishAiEntry(ref, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
       } catch (e) {
-        finishAiEntry(eid, { error: e.message });
+        finishAiEntry(ref, { error: e.message });
       }
     }
 
     async function aiRiskRadar() {
-      const eid = startAiEntry(`風險與承諾雷達 · ${currentChat}`, "正在掃描未回覆 @ 提及、阻塞與臨近截止日...");
+      const ref = startAiEntry(`風險與承諾雷達`, "正在掃描未回覆 @ 提及、阻塞與臨近截止日...", {
+        scope: "chat", skillTag: "風險雷達", userText: `掃描「${currentChat}」潛在風險、阻塞與遺漏回覆`,
+      });
       try {
         const ai = await callWebAi({ mode: "risk_radar" });
-        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
+        finishAiEntry(ref, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
       } catch (e) {
-        finishAiEntry(eid, { error: e.message });
+        finishAiEntry(ref, { error: e.message });
       }
     }
 
     async function aiMeetingNotes() {
-      const eid = startAiEntry(`會議紀要 / 週報 · ${currentChat}`, "正在將對話討論整理成可發布的結構化紀要...");
+      const ref = startAiEntry(`會議紀要 / 週報`, "正在將對話討論整理成可發布的結構化紀要...", {
+        scope: "chat", skillTag: "會議紀要", userText: `把「${currentChat}」整理成結構化會議紀要／週報`,
+      });
       try {
         const ai = await callWebAi({ mode: "meeting_notes" });
-        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
+        finishAiEntry(ref, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
       } catch (e) {
-        finishAiEntry(eid, { error: e.message });
+        finishAiEntry(ref, { error: e.message });
       }
     }
 
     async function aiUnreadDigest() {
-      const eid = startAiEntry("AI 未讀早報", "正在背景巡檢未讀會話並依 P0/P1/P2 優先級歸納...");
+      const ref = startAiEntry("AI 未讀早報（P0/P1/P2）", "正在背景巡檢未讀會話並依優先級歸納...", {
+        scope: "global", skillTag: "未讀早報", threadTitle: "全域早報與日報", userText: "生成今日全部未讀會話的優先級早報",
+      });
       try {
         const ai = await callWebAi({ mode: "unread_brief", messages: [] });
-        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
+        finishAiEntry(ref, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
       } catch (e) {
-        finishAiEntry(eid, { error: e.message });
+        finishAiEntry(ref, { error: e.message });
+      }
+    }
+
+    async function aiDailyReport() {
+      const ref = startAiEntry("今日全會話工作日報", "零 UI 讀取本地 Shadow 資料庫彙整今日所有群組進度...", {
+        scope: "global", skillTag: "今日日報", threadTitle: "全域早報與日報", userText: "彙整今日全部會話進度，生成可直接發布的工作日報",
+      });
+      try {
+        const ai = await callWebAi({ mode: "daily_report", messages: [] });
+        finishAiEntry(ref, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
+      } catch (e) {
+        finishAiEntry(ref, { error: e.message });
+      }
+    }
+
+    async function aiCrossChatAsk(q) {
+      if (!q) return;
+      const hist = getActiveThreadHistory();
+      const ref = startAiEntry(`跨群情報檢索`, `正在全域 Shadow FTS5 搜尋「${q}」並由 ${getActiveHarnessInfo().name} 綜合研判...`, {
+        scope: "global", skillTag: "跨群問答", threadTitle: `跨群 · ${q.slice(0, 14)}`, userText: q,
+      });
+      try {
+        const ai = await callWebAi({ mode: "cross_chat_qa", prompt: q, messages: [], history: hist });
+        finishAiEntry(ref, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
+      } catch (e) {
+        finishAiEntry(ref, { error: e.message });
       }
     }
 
     async function aiBatchTranscribe() {
-      const eid = startAiEntry("批次語音轉寫", "正在解析本會話語音訊息...");
+      const ref = startAiEntry("批次語音轉寫", "正在解析本會話語音訊息...", {
+        scope: "chat", skillTag: "語音轉寫", userText: `批次轉寫「${currentChat}」近期語音訊息`,
+      });
       try {
         const res = await api("/api/messages/transcribe_batch", {
           method: "POST",
           body: JSON.stringify({ max_count: 8 }),
         });
         if (!res.results || !res.results.length) {
-          finishAiEntry(eid, { provider: "WeCom ASR", text: "目前視窗中沒有語音訊息。" });
+          finishAiEntry(ref, { provider: "WeCom ASR", text: "目前視窗中沒有語音訊息。" });
           return;
         }
         const text = res.results.map(r => r.ok ? `- **#${r.msg_index}**：${r.text}` : `- **#${r.msg_index}**：(失敗) ${r.error}`).join("\n");
-        finishAiEntry(eid, { title: `已轉譯 ${res.count} 則語音`, provider: "WeCom ASR", text });
+        finishAiEntry(ref, { title: `已轉譯 ${res.count} 則語音`, provider: "WeCom ASR", text });
       } catch (e) {
-        finishAiEntry(eid, { error: e.message });
+        finishAiEntry(ref, { error: e.message });
       }
     }
 
@@ -5202,17 +5798,117 @@
       return m || null;
     }
 
+    async function aiAnalyzeVideoMessage(idx, grpEl = null, mode = "analyze_video") {
+      const m = resolveMsgByDom(idx, grpEl) || { index: idx, msg_type: "video", content: "[影片]" };
+      const isTx = mode === "transcribe_video";
+      const label = isTx ? "影片轉逐字稿" : "AI 影片深度總結";
+      toast(`${getActiveHarnessInfo().name} 正在解析影片音軌與關鍵幀 OCR...`);
+      const ref = startAiEntry(label, "正在零滑鼠讀取影片 → 提取音軌轉寫 + macOS Vision 關鍵幀 OCR → AI 分析...", {
+        scope: "chat",
+        skillTag: isTx ? "影片轉寫" : "影片總結",
+        userText: isTx ? `將影片訊息 #${idx} 轉寫成帶時間戳逐字稿` : `全面總結影片訊息 #${idx} 的語音與畫面重點`,
+        ctxChip: `${m.sender || currentChat}：${m.content || "[影片]"}`,
+      });
+      try {
+        const ai = await callWebAi({ mode, msg_index: idx, target_message: m });
+        finishAiEntry(ref, {
+          title: `${label}${ai.media_meta?.filename ? " · " + ai.media_meta.filename.slice(0, 18) : ""}`,
+          provider: ai.provider,
+          elapsedMs: ai.elapsed_ms,
+          text: ai.text,
+          reasoning: ai.reasoning,
+          usage: ai.usage,
+          mediaMeta: ai.media_meta,
+          warning: ai.warning,
+        });
+      } catch (e) {
+        finishAiEntry(ref, { error: e.message });
+      }
+    }
+
+    async function aiAnalyzeImageMessage(idx, grpEl = null) {
+      const m = resolveMsgByDom(idx, grpEl) || { index: idx, msg_type: "image", content: "[圖片]" };
+      toast(`${getActiveHarnessInfo().name} 正在執行本地 Vision OCR 與識圖...`);
+      const ref = startAiEntry("AI 識圖與 OCR 解讀", "正在零滑鼠提取圖片 → macOS Vision OCR → AI 解讀...", {
+        scope: "chat",
+        skillTag: "AI 識圖",
+        userText: `識別並解讀圖片訊息 #${idx} 的文字、圖表或異常資訊`,
+        ctxChip: `${m.sender || currentChat}：${m.content || "[圖片]"}`,
+      });
+      try {
+        const ai = await callWebAi({ mode: "analyze_image", msg_index: idx, target_message: m });
+        finishAiEntry(ref, {
+          provider: ai.provider,
+          elapsedMs: ai.elapsed_ms,
+          text: ai.text,
+          reasoning: ai.reasoning,
+          usage: ai.usage,
+          mediaMeta: ai.media_meta,
+          warning: ai.warning,
+        });
+      } catch (e) {
+        finishAiEntry(ref, { error: e.message });
+      }
+    }
+
+    async function aiAnalyzeVoiceMessage(idx, grpEl = null) {
+      const m = resolveMsgByDom(idx, grpEl) || { index: idx, msg_type: "voice", content: "[語音]" };
+      toast(`${getActiveHarnessInfo().name} 正在轉寫並提煉語音重點...`);
+      const ref = startAiEntry("語音重點提煉", "正在優先離線轉寫語音並提煉結論、待辦與回覆建議...", {
+        scope: "chat",
+        skillTag: "語音提煉",
+        userText: `轉寫並提煉語音訊息 #${idx} 的核心重點`,
+        ctxChip: `${m.sender || currentChat}：${m.content || "[語音]"}`,
+      });
+      try {
+        const ai = await callWebAi({ mode: "analyze_voice", msg_index: idx, target_message: m });
+        finishAiEntry(ref, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
+      } catch (e) {
+        finishAiEntry(ref, { error: e.message });
+      }
+    }
+
+    async function aiAnalyzeFileMessage(idx, grpEl = null) {
+      const m = resolveMsgByDom(idx, grpEl);
+      const fname = (m && m.card && m.card.title) || (m && m.quote && m.quote.card && m.quote.card.title) || (m && m.content) || "檔案";
+      toast(`${getActiveHarnessInfo().name} 正在解析本機快取檔案...`);
+      const ref = startAiEntry(`AI 總結檔案 · ${String(fname).slice(0, 20)}`, "正在零滑鼠查找快取並解析文件內容（支援 pptx/docx/xlsx/pdf/md/程式碼）...", {
+        scope: "chat",
+        skillTag: "檔案總結",
+        userText: `解析並總結檔案「${fname}」的核心結論與行動項`,
+        ctxChip: String(fname),
+      });
+      try {
+        const ai = await callWebAi({ mode: "analyze_file", msg_index: idx, filename: fname, target_message: m });
+        finishAiEntry(ref, {
+          provider: ai.provider,
+          elapsedMs: ai.elapsed_ms,
+          text: ai.text,
+          reasoning: ai.reasoning,
+          usage: ai.usage,
+          mediaMeta: ai.media_meta,
+          warning: ai.warning,
+        });
+      } catch (e) {
+        finishAiEntry(ref, { error: e.message });
+      }
+    }
+
     async function aiDraftReply(targetMessage = null) {
-      const snippet = targetMessage && targetMessage.content ? `「${String(targetMessage.content).replace(/\s+/g, " ").slice(0, 18)}」` : "";
-      const label = targetMessage ? `針對訊息擬回覆 ${snippet}` : `智慧擬稿 · ${currentChat}`;
+      const snippet = targetMessage && targetMessage.content ? String(targetMessage.content).replace(/\s+/g, " ").slice(0, 48) : "";
       const activeName = getActiveHarnessInfo().name;
       toast(`${activeName} 正在草擬回覆...`);
-      const eid = startAiEntry(label, `正由 ${activeName} 結合對話脈絡與指定語氣草擬回覆...`);
+      const ref = startAiEntry(targetMessage ? "針對訊息擬回覆" : `智慧擬稿`, `正由 ${activeName} 結合對話脈絡與指定語氣草擬回覆...`, {
+        scope: "chat",
+        skillTag: "AI 回覆",
+        userText: targetMessage ? `幫我草擬一則回覆給 ${targetMessage.sender || "對方"}` : `根據「${currentChat}」最新對話草擬回覆`,
+        ctxChip: snippet ? `${targetMessage.sender || "對方"}：${snippet}` : "",
+      });
       try {
         const ai = await callWebAi({ mode: "draft", target_message: targetMessage });
-        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
+        finishAiEntry(ref, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
       } catch (e) {
-        finishAiEntry(eid, { error: e.message });
+        finishAiEntry(ref, { error: e.message });
       }
     }
 
@@ -5289,12 +5985,14 @@
     }
 
     async function aiTranslateChat() {
-      const eid = startAiEntry(`雙語翻譯 · ${currentChat}`, "正在翻譯近期重點對話...");
+      const ref = startAiEntry(`雙語翻譯`, "正在翻譯近期重點對話...", {
+        scope: "chat", skillTag: "雙語翻譯", userText: `翻譯「${currentChat}」近期重點對話`,
+      });
       try {
         const ai = await callWebAi({ mode: "translate" });
-        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
+        finishAiEntry(ref, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
       } catch (e) {
-        finishAiEntry(eid, { error: e.message });
+        finishAiEntry(ref, { error: e.message });
       }
     }
 
@@ -5302,12 +6000,14 @@
       const m = resolveMsgByDom(idx, grpEl);
       if (!m || !m.content) { toast("此訊息沒有可翻譯文字"); return; }
       toast(`${getActiveHarnessInfo().name} 翻譯中...`);
-      const eid = startAiEntry(`翻譯訊息 #${idx}`, "本機 Harness 翻譯中...");
+      const ref = startAiEntry(`雙語翻譯`, "本機 Harness 翻譯中...", {
+        scope: "chat", skillTag: "翻譯", userText: "翻譯這則訊息", ctxChip: `${m.sender || "對方"}：${String(m.content).slice(0, 54)}`,
+      });
       try {
         const ai = await callWebAi({ mode: "translate", target_message: m });
-        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
+        finishAiEntry(ref, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
       } catch (e) {
-        finishAiEntry(eid, { error: e.message });
+        finishAiEntry(ref, { error: e.message });
       }
     }
 
@@ -5315,12 +6015,14 @@
       const m = resolveMsgByDom(idx, grpEl);
       if (!m || !m.content) { toast("此訊息沒有可解析內容"); return; }
       toast(`${getActiveHarnessInfo().name} 正在解析脈絡...`);
-      const eid = startAiEntry(`深度解析 · ${String(m.content).slice(0, 18)}`, "正結合上下文解讀意圖、術語與建議動作...");
+      const ref = startAiEntry(`深度解析`, "正結合上下文解讀意圖、術語與建議動作...", {
+        scope: "chat", skillTag: "深度解析", userText: "解讀這則訊息的背景脈絡與建議下一步", ctxChip: `${m.sender || "對方"}：${String(m.content).slice(0, 54)}`,
+      });
       try {
         const ai = await callWebAi({ mode: "explain", target_message: m });
-        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
+        finishAiEntry(ref, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
       } catch (e) {
-        finishAiEntry(eid, { error: e.message });
+        finishAiEntry(ref, { error: e.message });
       }
     }
 
@@ -5335,59 +6037,90 @@
     }
 
     async function aiShowCachedMedia() {
-      const eid = startAiEntry("本機快取媒體與文件（零滑鼠）", "正在讀取本機明文快取索引...");
+      const ref = startAiEntry("本機快取影片與文件（零滑鼠）", "正在讀取本機明文快取索引...", {
+        scope: "global", skillTag: "多媒體中心", threadTitle: "本機影片與檔案", userText: "列出本機快取的最新影片、圖片與文件以供 AI 分析",
+      });
       try {
         const data = await api("/v1/execute", {
           method: "POST",
-          body: JSON.stringify({ action: "media.cache.list", params: { include_duration: true, limit: 16 } }),
+          body: JSON.stringify({ action: "media.cache.list", params: { include_duration: true, limit: 18 } }),
         });
         const items = (data && data.media) || [];
         if (!items.length) {
-          finishAiEntry(eid, { provider: "Local Cache", text: "目前未偵測到本機明文快取媒體檔案。" });
+          finishAiEntry(ref, { provider: "Local Cache", text: "目前未偵測到本機明文快取媒體檔案。" });
           return;
         }
         window._aiCachedMediaItems = items;
         const fmtSize = (b) => b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`;
-        const analyzableRe = /\.(?:txt|md|log|json|csv|ya?ml|py|js|ts|tsx|go|rs|java|sql|sh|html|css|docx|pptx)$/i;
+        const docRe = /\.(?:txt|md|log|json|csv|ya?ml|py|js|ts|tsx|go|rs|java|sql|sh|html|css|docx|pptx|xlsx|pdf)$/i;
+        const vidRe = /\.(?:mp4|mov|mkv|avi|webm|m4v)$/i;
+        const imgRe = /\.(?:png|jpe?g|webp|gif|bmp)$/i;
         const html = items.map((it, idx) => {
           const dur = it.duration_seconds ? ` · ${Math.round(it.duration_seconds)}s` : "";
-          const canAnalyze = analyzableRe.test(it.filename || "");
+          const fn = it.filename || "";
+          const isVid = it.kind === "video" || vidRe.test(fn);
+          const isImg = it.kind === "image" || imgRe.test(fn);
+          const isDoc = docRe.test(fn);
+          let actBtns = "";
+          if (isVid) {
+            actBtns = `<button class="mini-act" style="color:var(--accent);border-color:var(--accent);" onclick="aiAnalyzeCachedMedia(${idx},'analyze_video')">AI 總結</button><button class="mini-act" onclick="aiAnalyzeCachedMedia(${idx},'transcribe_video')">轉寫</button>`;
+          } else if (isImg) {
+            actBtns = `<button class="mini-act" style="color:var(--accent);border-color:var(--accent);" onclick="aiAnalyzeCachedMedia(${idx},'analyze_image')">AI 識圖</button>`;
+          } else if (isDoc) {
+            actBtns = `<button class="mini-act" style="color:var(--accent);border-color:var(--accent);" onclick="aiAnalyzeCachedMedia(${idx},'analyze_file')">AI 總結</button>`;
+          }
           return `
             <div class="cache-media-item">
               <div style="min-width:0;display:flex;align-items:center;gap:7px;">
                 <span class="cache-media-kind">${esc(it.kind || "file")}</span>
                 <div style="min-width:0;">
-                  <div style="font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:165px;" title="${esc(it.filename)}">${esc(it.filename)}</div>
+                  <div style="font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:140px;" title="${esc(fn)}">${esc(fn)}</div>
                   <div style="font-size:10.5px;color:var(--text-muted);">${fmtSize(it.size_bytes || 0)}${dur} · ${esc((it.mtime || "").slice(5, 16))}</div>
                 </div>
               </div>
-              <div style="display:flex;gap:4px;flex-shrink:0;">
-                ${canAnalyze ? `<button class="mini-act" style="color:var(--accent);border-color:var(--accent);" onclick="aiAnalyzeCachedFile(${idx})">AI 總結</button>` : ""}
+              <div style="display:flex;gap:3px;flex-shrink:0;">
+                ${actBtns}
                 <button class="mini-act" onclick="copyCachedMediaPath(${idx})">路徑</button>
               </div>
             </div>
           `;
         }).join("");
-        finishAiEntry(eid, {
+        finishAiEntry(ref, {
           title: `本機快取媒體（最新 ${items.length} 筆）`,
           provider: "0 滑鼠直讀",
           text: items.map(i => `[${i.kind}] ${i.filename} -> ${i.path}`).join("\n"),
           customHtml: html,
         });
       } catch (e) {
-        finishAiEntry(eid, { error: e.message });
+        finishAiEntry(ref, { error: e.message });
       }
     }
 
-    async function aiAnalyzeCachedFile(idx) {
+    async function aiAnalyzeCachedMedia(idx, mode = "analyze_file") {
       const it = (window._aiCachedMediaItems || [])[idx];
       if (!it || !it.path) return;
-      const eid = startAiEntry(`AI 解析檔案 · ${it.filename}`, `正在零滑鼠直讀本機檔案並由 ${getActiveHarnessInfo().name} 提煉重點...`);
+      const meta = {
+        analyze_video: { tag: "影片總結", title: `影片總結 · ${it.filename}`, status: "正在提取影片音軌轉寫 + 關鍵幀 Vision OCR → AI 深度總結..." },
+        transcribe_video: { tag: "影片轉寫", title: `影片逐字稿 · ${it.filename}`, status: "正在提取影片語音與畫面時間軸逐字稿..." },
+        analyze_image: { tag: "AI 識圖", title: `識圖解讀 · ${it.filename}`, status: "正在執行本地 macOS Vision OCR 與 AI 視覺解讀..." },
+        analyze_file: { tag: "檔案總結", title: `文件總結 · ${it.filename}`, status: "正在零滑鼠直讀本機檔案並提煉核心重點..." },
+      }[mode] || { tag: "多媒體分析", title: it.filename, status: "分析中..." };
+      const ref = startAiEntry(meta.title, meta.status, {
+        scope: "global", skillTag: meta.tag, threadTitle: meta.title.slice(0, 22), userText: `對本機快取檔案「${it.filename}」執行${meta.tag}`, ctxChip: it.path,
+      });
       try {
-        const ai = await callWebAi({ mode: "analyze_file", file_path: it.path });
-        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
+        const ai = await callWebAi({ mode, file_path: it.path });
+        finishAiEntry(ref, {
+          provider: ai.provider,
+          elapsedMs: ai.elapsed_ms,
+          text: ai.text,
+          reasoning: ai.reasoning,
+          usage: ai.usage,
+          mediaMeta: ai.media_meta,
+          warning: ai.warning,
+        });
       } catch (e) {
-        finishAiEntry(eid, { error: e.message });
+        finishAiEntry(ref, { error: e.message });
       }
     }
 
@@ -5403,15 +6136,25 @@
       const q = (customQ !== null ? customQ : inp.value).trim();
       if (!q) return;
       if (customQ === null) inp.value = "";
+      if (aiConvState.scope === "global") {
+        await aiCrossChatAsk(q);
+        return;
+      }
       const useMem = !!document.getElementById("aiShadowMemToggle")?.checked;
-      const eid = startAiEntry(q.slice(0, 32), `正在由 ${getActiveHarnessInfo().name} 結合對話脈絡推理...`);
+      const hist = getActiveThreadHistory();
+      const ref = startAiEntry(q.slice(0, 28), `正在由 ${getActiveHarnessInfo().name} 結合多輪對話脈絡推理...`, {
+        scope: "chat", skillTag: hist.length ? "連續追問" : "對話提問", threadTitle: q.slice(0, 20), userText: q,
+      });
       try {
-        const ai = await callWebAi({ mode: "ask", prompt: q, include_shadow_search: useMem });
-        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
+        const ai = await callWebAi({ mode: "ask", prompt: q, include_shadow_search: useMem, history: hist });
+        finishAiEntry(ref, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text, reasoning: ai.reasoning, usage: ai.usage, warning: ai.warning });
       } catch (e) {
-        finishAiEntry(eid, { error: e.message });
+        finishAiEntry(ref, { error: e.message });
       }
     }
+
+    // Initialize AI conversation panel on load
+    renderAiConversationUI();
 
     // --- Raycast-style Cmd+K Spotlight Command Palette ---
     let cmdkItems = [];
@@ -5423,11 +6166,13 @@
       { id: "todo", title: "抽取待辦與決議事項", sub: "產出可勾選的 Action Items 清單", tag: "AI 技能", run: () => aiExtractTodos() },
       { id: "risk", title: "掃描風險、阻塞與未回覆 @ 提及", sub: "AI 風險雷達主動揪出遺漏承諾", tag: "AI 技能", run: () => aiRiskRadar() },
       { id: "notes", title: "一鍵生成會議紀要 / 週報", sub: "整理群組討論為可直接貼上的結構化紀要", tag: "AI 技能", run: () => aiMeetingNotes() },
-      { id: "unread", title: "生成 AI 未讀早報（P0/P1/P2）", sub: "背景巡檢未讀並按緊急程度排序", tag: "AI 技能", run: () => aiUnreadDigest() },
+      { id: "daily", title: "一鍵生成今日全會話工作日報", sub: "零 UI 彙整今日所有活躍群組進度（全域助理）", tag: "全域 AI", run: () => aiDailyReport() },
+      { id: "unread", title: "生成 AI 未讀早報（P0/P1/P2）", sub: "背景巡檢未讀並按緊急程度排序", tag: "全域 AI", run: () => aiUnreadDigest() },
       { id: "qr", title: "生成 3 則智慧回覆建議", sub: "在輸入框上方顯示可一鍵填入的回覆氣泡", tag: "AI 技能", run: () => aiQuickReplies() },
       { id: "trans", title: "雙語翻譯目前會話", sub: "中英自動雙向精準翻譯", tag: "AI 技能", run: () => aiTranslateChat() },
-      { id: "media", title: "瀏覽本機快取媒體並一鍵 AI 總結文件", sub: "零滑鼠、零焦點直讀企業微信明文快取 (.pptx/.docx/.md)", tag: "零 UI", run: () => aiShowCachedMedia() },
-      { id: "harness", title: "本機 AI Harness 商店（一鍵安裝 / 切換）", sub: "支援 Claude Code / Codex / Copilot / Gemini / Cursor / OpenCode / Ollama 等 13+ 主流工具", tag: "商店", run: () => openAiSettings(null, "local") },
+      { id: "media", title: "本機影片／圖片／檔案 AI 總結與轉寫", sub: "零滑鼠直讀快取：影片 ASR+OCR、圖片識圖、pptx/docx/xlsx/pdf", tag: "多媒體", run: () => aiShowCachedMedia() },
+      { id: "newth", title: "開啟全新 AI 對話串（目前範圍）", sub: "為新主題建立獨立乾淨的多輪對話記憶", tag: "對話", run: () => createNewAiThread() },
+      { id: "harness", title: "本機 AI Harness 商店（一鍵安裝 / 切換）", sub: "支援 Claude Code / Antigravity / Codex / Copilot / Gemini / Cursor 等 14+ 主流工具", tag: "商店", run: () => openAiSettings(null, "local") },
       { id: "api", title: "OpenAI 相容 API 進階設定（Cursor / Cline 級）", sub: "多供應商預設、設定檔切換、即時拉取模型、溫度/思考強度調參", tag: "API", run: () => openAiSettings("openai_api", "api") },
     ];
 

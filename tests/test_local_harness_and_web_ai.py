@@ -7,6 +7,7 @@ import os
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List
@@ -16,7 +17,7 @@ from wecom_agent.adapters.mock import MockAdapter
 from wecom_agent.core.bus import CommandBus
 from wecom_agent.core.policy import PolicyConfig, PolicyEngine
 from wecom_agent.core.shadow import ShadowStore
-from wecom_agent.harnesses import local_runner
+from wecom_agent.harnesses import local_runner, media_ai
 from wecom_agent.transports import http_server
 
 
@@ -309,6 +310,213 @@ class TestLocalHarnessRunner(unittest.TestCase):
             self.assertEqual(argv, ["/usr/local/bin/npm", "install", "-g", "@google/gemini-cli"])
             self.assertIn("@google/gemini-cli", preview)
 
+    def test_media_ai_xlsx_docx_pdf_and_video_pipeline(self) -> None:
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Real .xlsx extraction (sharedStrings + numbers + inline string)
+            xlsx_p = Path(tmp) / "budget.xlsx"
+            with zipfile.ZipFile(str(xlsx_p), "w") as zf:
+                zf.writestr(
+                    "xl/sharedStrings.xml",
+                    '<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    "<si><t>專案名稱</t></si><si><t>Uranus AI 升級</t></si></sst>",
+                )
+                zf.writestr(
+                    "xl/worksheets/sheet1.xml",
+                    '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+                    '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="inlineStr"><is><t>預算</t></is></c></row>'
+                    '<row r="2"><c r="A2" t="s"><v>1</v></c><c r="B2"><v>88000</v></c></row>'
+                    "</sheetData></worksheet>",
+                )
+            xlsx_txt = media_ai.extract_document_text(str(xlsx_p))
+            self.assertIn("專案名稱", xlsx_txt)
+            self.assertIn("Uranus AI 升級", xlsx_txt)
+            self.assertIn("88000", xlsx_txt)
+
+            # 2. Real .docx extraction
+            docx_p = Path(tmp) / "spec.docx"
+            with zipfile.ZipFile(str(docx_p), "w") as zf:
+                zf.writestr(
+                    "word/document.xml",
+                    '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                    "<w:body><w:p><w:r><w:t>零滑鼠 AI 多媒體架構規格</w:t></w:r></w:p></w:body></w:document>",
+                )
+            self.assertIn("零滑鼠 AI 多媒體架構規格", media_ai.extract_document_text(str(docx_p)))
+
+            # 3. .pdf extraction (mocked pdftotext)
+            pdf_p = Path(tmp) / "report.pdf"
+            pdf_p.write_bytes(b"%PDF-1.4 dummy")
+            fake_pdf_proc = mock.MagicMock(returncode=0, stdout="Q4 季度營收成長 32%\n", stderr="")
+            with (
+                mock.patch.object(media_ai.shutil, "which", side_effect=lambda n: "/opt/homebrew/bin/pdftotext" if n == "pdftotext" else None),
+                mock.patch.object(media_ai.subprocess, "run", return_value=fake_pdf_proc),
+            ):
+                self.assertIn("Q4 季度營收成長 32%", media_ai.extract_document_text(str(pdf_p)))
+
+            # 4. Video pipeline (mocked ffprobe + ffmpeg + ASR + batched Vision OCR)
+            vid_p = Path(tmp) / "demo.mp4"
+            vid_p.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+            ffprobe_json = json.dumps(
+                {
+                    "format": {"duration": "32.5"},
+                    "streams": [
+                        {"codec_type": "video", "codec_name": "h264", "width": 1280, "height": 720},
+                        {"codec_type": "audio", "codec_name": "aac"},
+                    ],
+                }
+            )
+
+            def _fake_subproc(cmd, **kwargs):
+                exe = Path(cmd[0]).name
+                m = mock.MagicMock(returncode=0, stdout="", stderr="")
+                if exe == "ffprobe":
+                    m.stdout = ffprobe_json
+                elif exe == "ffmpeg":
+                    out_p = Path(cmd[-1])
+                    out_p.write_bytes(b"RIFF" + b"\x00" * 512)
+                return m
+
+            with (
+                mock.patch.object(media_ai.shutil, "which", side_effect=lambda n: f"/opt/homebrew/bin/{n}" if n in ("ffprobe", "ffmpeg") else None),
+                mock.patch.object(media_ai.subprocess, "run", side_effect=_fake_subproc),
+                mock.patch("wecom_agent.adapters.wecom_mac.voice_asr.transcribe_wav_whisper", return_value=None),
+                mock.patch("wecom_agent.adapters.wecom_mac.voice_asr.transcribe_wav_macos_speech", return_value={"ok": True, "text": "這是一段產品發布會錄屏講解", "engine": "macos_speech"}),
+                mock.patch.object(
+                    media_ai,
+                    "batch_ocr_images_local",
+                    side_effect=lambda paths, **kw: [
+                        {"path": p, "ok": True, "text": "發布清單 v2.4" if i == 0 else "發布清單 v2.4" if i == 1 else "Q&A 聯絡窗口", "engine": "macos_vision"}
+                        for i, p in enumerate(paths)
+                    ],
+                ),
+            ):
+                ctx = media_ai.extract_video_context(str(vid_p), max_frames=3)
+            self.assertEqual(ctx["resolution"], "1280×720")
+            self.assertTrue(ctx["has_audio"])
+            self.assertIn("這是一段產品發布會錄屏講解", ctx["transcript"])
+            # Duplicate OCR frames are deduplicated (3 frames -> 2 unique OCR entries)
+            self.assertEqual(len(ctx["keyframe_ocr"]), 2)
+            self.assertIn("發布清單 v2.4", ctx["combined_context"])
+            self.assertIn("Q&A 聯絡窗口", ctx["combined_context"])
+
+    def test_multimedia_modes_history_and_openai_vision_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "ai_config.json"
+            vid_p = Path(tmp) / "clip.mp4"
+            vid_p.write_bytes(b"0" * 64)
+            img_p = Path(tmp) / "shot.png"
+            img_p.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+
+            fake_vid_ctx = {
+                "filename": "clip.mp4",
+                "duration_seconds": 18.0,
+                "resolution": "1920×1080",
+                "has_audio": True,
+                "transcript": "今天我們同步上線排程",
+                "asr_engine": "macos_speech",
+                "keyframe_ocr": [{"timestamp": "00:05", "text": "週五 18:00 灰階上線"}],
+                "combined_context": "檔案：clip.mp4\n【語音轉寫】今天我們同步上線排程\n【畫面文字】週五 18:00 灰階上線",
+            }
+            with (
+                mock.patch.object(media_ai, "extract_video_context", return_value=fake_vid_ctx),
+                mock.patch.object(media_ai, "ocr_image_local", return_value={"ok": True, "text": "帳單總額 NT$12,500", "engine": "macos_vision"}),
+            ):
+                # 1. analyze_video & transcribe_video (builtin + media_meta returned)
+                r_vid = local_runner.execute_web_ai(
+                    mode="analyze_video", chat="Uranus", messages=[], engine="builtin", file_path=str(vid_p), config_path=cfg_path
+                )
+                self.assertIn("clip.mp4", r_vid["text"])
+                self.assertEqual(r_vid["media_meta"]["transcript"], "今天我們同步上線排程")
+                self.assertEqual(len(r_vid["media_meta"]["keyframe_ocr"]), 1)
+
+                r_vtx = local_runner.execute_web_ai(
+                    mode="transcribe_video", chat="Uranus", messages=[], engine="builtin", file_path=str(vid_p), config_path=cfg_path
+                )
+                self.assertIn("今天我們同步上線排程", r_vtx["text"])
+
+                # 2. analyze_image & analyze_voice & daily_report & cross_chat_qa (builtin)
+                r_img = local_runner.execute_web_ai(
+                    mode="analyze_image", chat="Uranus", messages=[], engine="builtin", file_path=str(img_p), config_path=cfg_path
+                )
+                self.assertIn("帳單總額 NT$12,500", r_img["text"])
+
+                r_voice = local_runner.execute_web_ai(
+                    mode="analyze_voice",
+                    chat="Uranus",
+                    messages=[],
+                    engine="builtin",
+                    target_message={"sender": "KE.S", "msg_type": "voice", "_transcript": "明天十點開評審會"},
+                    config_path=cfg_path,
+                )
+                self.assertIn("明天十點開評審會", r_voice["text"])
+
+                r_daily = local_runner.execute_web_ai(
+                    mode="daily_report",
+                    chat="",
+                    messages=[],
+                    engine="builtin",
+                    daily_chats=[{"chat": "Uranus", "messages": [{"sender": "BANS.C", "content": "完成壓測報告"}]}],
+                    config_path=cfg_path,
+                )
+                self.assertIn("工作日報", r_daily["text"])
+                self.assertIn("Uranus", r_daily["text"])
+
+                r_cross = local_runner.execute_web_ai(
+                    mode="cross_chat_qa",
+                    chat="",
+                    messages=[],
+                    prompt="壓測",
+                    engine="builtin",
+                    shadow_hits=[{"chat_name": "Uranus", "sender": "BANS.C", "content": "壓測 QPS 達標"}],
+                    config_path=cfg_path,
+                )
+                self.assertIn("壓測 QPS 達標", r_cross["text"])
+
+                # 3. Multi-turn history included in prompt builder
+                _, usr_p = local_runner.build_ai_prompts(
+                    mode="ask",
+                    chat="Uranus",
+                    messages=[],
+                    prompt="那下一步是什麼？",
+                    history=[
+                        {"role": "user", "content": "先幫我整理重點"},
+                        {"role": "assistant", "content": "重點是週五上線"},
+                    ],
+                )
+                self.assertIn("<prior_ai_conversation>", usr_p)
+                self.assertIn("重點是週五上線", usr_p)
+
+                # 4. OpenAI Vision multimodal request falls back gracefully to text-only OCR on HTTP 400
+                payloads_seen: List[Dict[str, Any]] = []
+
+                def _fake_urlopen(req, timeout=60.0):
+                    body = json.loads(req.data.decode("utf-8"))
+                    payloads_seen.append(body)
+                    if len(payloads_seen) == 1:
+                        raise urllib.error.HTTPError(req.full_url, 400, "Bad Request", {}, None)
+                    cm = mock.MagicMock()
+                    cm.__enter__.return_value = cm
+                    cm.read.return_value = json.dumps({"choices": [{"message": {"content": "已根據 OCR 分析帳單：NT$12,500"}}]}).encode("utf-8")
+                    return cm
+
+                with mock.patch.object(local_runner.urllib.request, "urlopen", side_effect=_fake_urlopen):
+                    r_oai = local_runner.execute_web_ai(
+                        mode="analyze_image",
+                        chat="Uranus",
+                        messages=[],
+                        engine="openai_api",
+                        llm_override={"base_url": "https://api.example.com/v1", "api_key": "sk-test", "model": "text-only-model"},
+                        file_path=str(img_p),
+                        history=[{"role": "user", "content": "幫我看這張圖"}],
+                        config_path=cfg_path,
+                    )
+                self.assertEqual(len(payloads_seen), 2)
+                # First call sent multipart image_url content, second retried with plain text
+                self.assertIsInstance(payloads_seen[0]["messages"][-1]["content"], list)
+                self.assertIsInstance(payloads_seen[1]["messages"][-1]["content"], str)
+                self.assertIn("NT$12,500", r_oai["text"])
+
 
 class TestHttpLocalHarnessEndpoints(unittest.TestCase):
     def test_http_ai_harnesses_config_and_run_endpoints(self) -> None:
@@ -383,13 +591,64 @@ class TestHttpLocalHarnessEndpoints(unittest.TestCase):
                     self.assertTrue(r_unread["ok"])
                     self.assertIn("未讀早報", r_unread["data"]["text"])
 
+                    # 3b. Daily report, cross-chat QA, voice summary, and file analysis guards
+                    shadow.upsert_sessions([{"name": "KE.S", "preview": "HKPF 合同", "unread": "1", "time": "10:00"}])
+                    r_daily = _req("POST", "/api/ai/run", {"mode": "daily_report", "engine": "builtin"})
+                    self.assertTrue(r_daily["ok"])
+                    self.assertIn("工作日報", r_daily["data"]["text"])
+                    self.assertIn("KE.S", r_daily["data"]["text"])
+
+                    r_cross = _req("POST", "/api/ai/run", {"mode": "cross_chat_qa", "prompt": "HKPF", "engine": "builtin"})
+                    self.assertTrue(r_cross["ok"])
+                    self.assertIn("HKPF", r_cross["data"]["text"])
+
+                    r_voice = _req(
+                        "POST",
+                        "/api/ai/run",
+                        {
+                            "mode": "analyze_voice",
+                            "chat": "KE.S",
+                            "engine": "builtin",
+                            "target_message": {"sender": "Alice", "msg_type": "voice", "_transcript": "明天下午三點對齊需求"},
+                        },
+                    )
+                    self.assertTrue(r_voice["ok"])
+                    self.assertIn("明天下午三點對齊需求", r_voice["data"]["text"])
+
+                    # Analyze a temp text file under tempfile dir -> 200 OK
+                    tmp_note = Path(tmp) / "notes.md"
+                    tmp_note.write_text("# 會議重點\n確認週五發布版本", encoding="utf-8")
+                    r_file = _req("POST", "/api/ai/run", {"mode": "analyze_file", "file_path": str(tmp_note), "engine": "builtin"})
+                    self.assertTrue(r_file["ok"])
+                    self.assertIn("確認週五發布版本", r_file["data"]["text"])
+
+                    # Path outside home/tmp -> 403 FORBIDDEN_PATH
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_403:
+                        _req("POST", "/api/ai/run", {"mode": "analyze_file", "file_path": "/etc/hosts", "engine": "builtin"})
+                    self.assertEqual(ctx_403.exception.code, 403)
+                    ctx_403.exception.close()
+
+                    # Empty file_path + uncached media -> 404 MEDIA_NOT_CACHED
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_404:
+                        _req("POST", "/api/ai/run", {"mode": "analyze_video", "file_path": "", "engine": "builtin"})
+                    self.assertEqual(ctx_404.exception.code, 404)
+                    ctx_404.exception.close()
+
                     # 4. Verify index.html serves cleanly with the upgraded Local Harness Studio UI
                     req_html = urllib.request.Request(f"http://127.0.0.1:{port}/")
                     with urllib.request.urlopen(req_html, timeout=10.0) as resp_html:
                         html_txt = resp_html.read().decode("utf-8")
-                    self.assertIn("quickHarnessSelect", html_txt)
-                    self.assertIn("cmdkModal", html_txt)
-                    self.assertIn("smartRepliesBar", html_txt)
+                    for marker in (
+                        "quickHarnessSelect",
+                        "cmdkModal",
+                        "smartRepliesBar",
+                        "modal-foot-sticky",
+                        "modalPendingEngineHint",
+                        "aiThreadSelect",
+                        "aiSkillsTray",
+                        "wecom_ai_threads_v2",
+                    ):
+                        self.assertIn(marker, html_txt)
             finally:
                 srv.shutdown()
                 srv.server_close()

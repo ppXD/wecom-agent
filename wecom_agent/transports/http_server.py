@@ -985,9 +985,9 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True, auth_token: Option
                 tone = payload.get("tone")
                 language = payload.get("language")
                 persona = payload.get("persona")
-                file_path = payload.get("file_path")
+                file_path = str(payload.get("file_path") or "").strip() or None
                 if file_path is not None:
-                    fp_resolved = Path(str(file_path)).expanduser().resolve()
+                    fp_resolved = Path(file_path).expanduser().resolve()
                     allowed_roots = (Path.home().resolve(), Path(tempfile.gettempdir()).resolve())
                     if not any(fp_resolved == r or r in fp_resolved.parents for r in allowed_roots):
                         self._send_json(
@@ -1002,15 +1002,75 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True, auth_token: Option
                     engine = "builtin"
                 target_message = payload.get("target_message") if isinstance(payload.get("target_message"), dict) else None
                 unread_chats = payload.get("unread_chats") if isinstance(payload.get("unread_chats"), list) else None
+                history = payload.get("history") if isinstance(payload.get("history"), list) else None
+                msg_index = payload.get("msg_index")
+
+                # Auto-resolve local media/file/voice for chat-bubble AI actions (zero-mouse cache first!)
+                if not file_path and mode in ("analyze_file", "analyze_video", "transcribe_video", "analyze_image"):
+                    if mode == "analyze_file":
+                        fname_q = str(
+                            payload.get("filename")
+                            or ((target_message or {}).get("card") or {}).get("title")
+                            or (((target_message or {}).get("quote") or {}).get("card") or {}).get("title")
+                            or ""
+                        ).strip()
+                        if fname_q and hasattr(bus.adapter, "find_cached_media"):
+                            try:
+                                hits = bus.adapter.find_cached_media(filename=fname_q, limit=3)
+                                if hits and hits[0].get("path"):
+                                    file_path = str(hits[0]["path"])
+                            except Exception:
+                                pass
+                    elif msg_index is not None:
+                        kind_hint = "video" if mode in ("analyze_video", "transcribe_video") else "image"
+                        ext_resp = bus.execute(
+                            "message.media.extract",
+                            {
+                                "target": chat or None,
+                                "msg_index": int(msg_index),
+                                "kind_hint": kind_hint,
+                                "expected_content": str((target_message or {}).get("content") or "") or None,
+                                "restore_chat": True,
+                            },
+                            source="web_ai",
+                        )
+                        if ext_resp.get("ok") and isinstance(ext_resp.get("data"), dict):
+                            p_cand = str(ext_resp["data"].get("path") or "").strip()
+                            if p_cand and Path(p_cand).is_file():
+                                file_path = p_cand
+                    if not file_path:
+                        self._send_json(
+                            {
+                                "ok": False,
+                                "error": {
+                                    "code": "MEDIA_NOT_CACHED",
+                                    "message": "尚未在本機快取找到該媒體檔案（請先在企業微信點擊載入或下載一次，即可零滑鼠 AI 分析）",
+                                },
+                            },
+                            status=404,
+                        )
+                        return
+
+                if mode == "analyze_voice" and target_message is not None:
+                    has_tx = bool(str(target_message.get("_transcript") or "").strip())
+                    if not has_tx and msg_index is not None:
+                        tx_resp = bus.execute(
+                            "message.voice.transcribe",
+                            {"target": chat or None, "msg_index": int(msg_index), "prefer_offline": True},
+                            source="web_ai",
+                        )
+                        if tx_resp.get("ok") and isinstance(tx_resp.get("data"), dict):
+                            tx_text = str(tx_resp["data"].get("text") or "").strip()
+                            if tx_text:
+                                target_message = {**target_message, "_transcript": tx_text}
 
                 # Zero-UI server-side context enrichment (Shadow FTS5 cross-chat recall & local cached media)
                 shadow_hits = None
-                if mode == "ask" and prompt and payload.get("include_shadow_search", True) and bus.shadow is not None:
+                if mode in ("ask", "cross_chat_qa") and prompt and payload.get("include_shadow_search", True) and bus.shadow is not None:
                     try:
-                        # Extract meaningful query terms for quick FTS5 recall
                         q_clean = prompt.strip()[:48]
                         if len(q_clean) >= 2:
-                            shadow_hits = bus.shadow.search_messages(q_clean, limit=10)
+                            shadow_hits = bus.shadow.search_messages(q_clean, limit=25 if mode == "cross_chat_qa" else 10)
                     except Exception:
                         shadow_hits = None
 
@@ -1033,6 +1093,21 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True, auth_token: Option
                     if dig_resp.get("ok") and isinstance(dig_resp.get("data"), dict):
                         unread_chats = dig_resp["data"].get("chats") or []
 
+                daily_chats = None
+                if mode == "daily_report" and bus.shadow is not None:
+                    try:
+                        top_sess = bus.shadow.list_sessions(limit=15, offset=0)
+                        daily_chats = []
+                        for s in top_sess:
+                            cname = str(s.get("name") or "").strip()
+                            if not cname:
+                                continue
+                            cmsgs = bus.shadow.get_messages(cname, limit=10)
+                            if cmsgs:
+                                daily_chats.append({"chat": cname, "messages": cmsgs})
+                    except Exception:
+                        daily_chats = []
+
                 try:
                     data = execute_web_ai(
                         mode=mode,
@@ -1050,6 +1125,8 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True, auth_token: Option
                         shadow_hits=shadow_hits,
                         cached_media=cached_media,
                         file_path=file_path,
+                        daily_chats=daily_chats,
+                        history=history,
                     )
                     self._send_json({"ok": True, "data": data})
                 except Exception as exc:
