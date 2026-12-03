@@ -35,6 +35,7 @@ _THINK_RE = re.compile(r"<think>([\s\S]*?)</think>", re.I)
 
 _EXTRA_BIN_DIRS = (
     Path.home() / ".local" / "bin",
+    Path.home() / ".gemini" / "bin",
     Path("/opt/homebrew/bin"),
     Path("/usr/local/bin"),
     Path.home() / ".bun" / "bin",
@@ -84,6 +85,20 @@ LOCAL_HARNESS_DEFS: Tuple[LocalHarnessDef, ...] = (
         install_hint="curl -fsSL https://claude.ai/install.sh | bash",
         login_hint="終端執行 claude 並輸入 /login",
         docs_url="https://docs.anthropic.com/en/docs/claude-code",
+    ),
+    LocalHarnessDef(
+        id="antigravity_cli",
+        name="Antigravity CLI (agy)",
+        tagline="Google Antigravity 官方 CLI（支援 Gemini / Claude 多模型推理）",
+        kind="local_harness",
+        binaries=("agy",),
+        supports_model=True,
+        default_model="",
+        priority=12,
+        installable=True,
+        install_hint="curl -fsSL https://antigravity.google/cli/install.sh | bash",
+        login_hint="終端執行 agy 完成 Google 登入",
+        docs_url="https://antigravity.google/docs/cli/reference.md",
     ),
     LocalHarnessDef(
         id="codex",
@@ -583,6 +598,11 @@ def _resolve_install_recipe(harness_id: str) -> Tuple[str, List[str], str]:
             return ("npm", [npm, "install", "-g", "@anthropic-ai/claude-code"], "npm install -g @anthropic-ai/claude-code")
         if curl:
             return ("official script", [bash, "-lc", "curl -fsSL https://claude.ai/install.sh | bash"], "curl -fsSL https://claude.ai/install.sh | bash")
+    elif harness_id == "antigravity_cli":
+        if curl:
+            return ("official script", [bash, "-lc", "curl -fsSL https://antigravity.google/cli/install.sh | bash"], "curl -fsSL https://antigravity.google/cli/install.sh | bash")
+        if brew:
+            return ("brew", [brew, "install", "--cask", "antigravity-cli"], "brew install --cask antigravity-cli")
     elif harness_id == "codex":
         if npm:
             return ("npm", [npm, "install", "-g", "@openai/codex"], "npm install -g @openai/codex")
@@ -1544,6 +1564,24 @@ def run_local_harness_cli(
             cmd.extend(["--model", model])
         proc = subprocess.run(cmd, input=user_prompt, capture_output=True, text=True, timeout=timeout_s, env=env, cwd=tempfile.gettempdir(), check=False)
         return _check_cli_result("Claude Code", proc, _strip_ansi(proc.stdout))
+
+    if engine_id == "antigravity_cli":
+        bin_path = _find_binary(("agy",))
+        if not bin_path:
+            raise RuntimeError("本機未找到 `agy` (Google Antigravity CLI)。")
+        cmd = [
+            bin_path,
+            "--output-format",
+            "text",
+            "--disable-slash-commands",
+            "--print-timeout",
+            f"{int(max(15, timeout_s))}s",
+        ]
+        if model:
+            cmd.extend(["--model", model])
+        cmd.extend(["-p", combined_prompt])
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s + 5.0, env=env, cwd=tempfile.gettempdir(), check=False)
+        return _check_cli_result("Antigravity CLI (agy)", proc, _strip_ansi(proc.stdout))
 
     if engine_id == "codex":
         bin_path = _find_binary(("codex",))

@@ -96,6 +96,15 @@ class TestLocalHarnessRunner(unittest.TestCase):
             self.assertIn("--no-custom-instructions", captured[-1]["cmd"])
             self.assertIn("--disable-builtin-mcps", captured[-1]["cmd"])
 
+            # 3b. Google Antigravity CLI (agy --output-format text --disable-slash-commands -p <prompt>)
+            out_ag = local_runner.run_local_harness_cli("antigravity_cli", "SYS", "USR", model="gemini-3-pro")
+            self.assertEqual(out_ag, "Harness 輸出結果")
+            self.assertIn("--output-format", captured[-1]["cmd"])
+            self.assertIn("--disable-slash-commands", captured[-1]["cmd"])
+            self.assertIn("-p", captured[-1]["cmd"])
+            self.assertGreater(captured[-1]["cmd"].index("-p"), captured[-1]["cmd"].index("--output-format"))
+            self.assertIn("--model", captured[-1]["cmd"])
+
             # 4. Custom local CLI command via shlex.split (shell=False)
             out_cu = local_runner.run_local_harness_cli("custom_cmd", "SYS", "USR", custom_command="my-agent --quiet")
             self.assertEqual(out_cu, "Harness 輸出結果")
@@ -333,7 +342,7 @@ class TestHttpLocalHarnessEndpoints(unittest.TestCase):
                     h_resp = _req("GET", "/api/ai/harnesses")
                     self.assertTrue(h_resp["ok"])
                     ids = [h["id"] for h in h_resp["data"]["harnesses"]]
-                    for expected_id in ("claude_code", "codex", "copilot", "gemini_cli", "cursor_agent", "opencode", "qwen_code", "kimi_cli", "cline_cli", "aider", "ollama", "lmstudio", "builtin"):
+                    for expected_id in ("claude_code", "antigravity_cli", "codex", "copilot", "gemini_cli", "cursor_agent", "opencode", "qwen_code", "kimi_cli", "cline_cli", "aider", "ollama", "lmstudio", "builtin"):
                         self.assertIn(expected_id, ids)
                     preset_ids = [p["id"] for p in h_resp["data"]["presets"]]
                     self.assertIn("openrouter", preset_ids)

@@ -3847,17 +3847,100 @@
       }
     }
 
-    async function loadMessages(forceRender = false) {
+    function _nowHHMM() {
+      const d = new Date();
+      return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    }
+
+    function _msgMatchesOptimistic(realMsg, optMsg) {
+      if (!realMsg || !optMsg) return false;
+      const rc = String(realMsg.content || "").replace(/\s+/g, " ").trim();
+      const oc = String(optMsg.content || "").replace(/\s+/g, " ").trim();
+      if (!oc) return false;
+      if (rc === oc) return true;
+      if (realMsg.is_self && rc && oc && (rc.includes(oc) || oc.includes(rc))) return true;
+      return false;
+    }
+
+    function appendOptimisticSelfMessage(chat, msgObj) {
+      if (!chat || !msgObj) return;
+      const nowMs = Date.now();
+      const nextIdx = currentMessages.length
+        ? Math.max(...currentMessages.map(m => Number(m.index) || 0)) + 1
+        : 0;
+      const optMsg = {
+        index: nextIdx,
+        sender: "",
+        is_self: true,
+        time: msgObj.time || _nowHHMM(),
+        msg_type: msgObj.msg_type || "text",
+        content: msgObj.content || "",
+        quote: msgObj.quote || null,
+        card: msgObj.card || null,
+        _optimistic: true,
+        _sentAt: nowMs,
+      };
+      currentMessages.push(optMsg);
+      messagesByChat[chat] = currentMessages;
+
+      if (chat === currentChat) {
+        const wrap = document.getElementById("messagesList");
+        // If chat was previously empty placeholder, render full list; otherwise append fragment cleanly
+        if (!wrap.querySelector(".msg-group")) {
+          renderMessages(currentMessages, true);
+        } else {
+          const fragHtml = buildMessagesHtmlFragment([optMsg], currentMessages, false);
+          const tpl = document.createElement("template");
+          tpl.innerHTML = fragHtml;
+          wrap.appendChild(tpl.content);
+          setMsgScrollTop(wrap.scrollHeight);
+          updateScrollBottomBtn();
+        }
+        updateChatHeader(currentChat, `${currentMessages.length} 則近期訊息`);
+      }
+
+      // Immediately update sidebar session preview too
+      const sess = sessionsCache.find(s => s.name === chat);
+      if (sess) {
+        sess.preview = optMsg.content || sess.preview;
+        sess.time = "剛剛";
+        renderSessions();
+      }
+    }
+
+    async function loadMessages(forceRender = false, freshness = "live") {
       const mySeq = ++chatLoadSeq;
+      const chatAtStart = currentChat;
+      const nowMs = Date.now();
+      const pendingOpt = (currentMessages || []).filter(
+        m => m && m._optimistic && (nowMs - (m._sentAt || 0) < 6000)
+      );
       try {
-        const res = await api("/api/messages?limit=25");
+        const qs = new URLSearchParams({ limit: "25", freshness: freshness || "live" });
+        if (chatAtStart) qs.set("target", chatAtStart);
+        const res = await api(`/api/messages?${qs.toString()}`);
         if (mySeq !== chatLoadSeq) return;
-        const nextChat = res.chat || currentChat;
-        const nextMsgs = res.messages || [];
+        const nextChat = res.chat || chatAtStart;
+        const nextMsgs = (res.messages || []).slice();
+
+        // Keep any just-sent optimistic bubble pinned if WeCom AX hasn't painted it yet!
+        let stillPending = false;
+        if (nextChat === chatAtStart && pendingOpt.length) {
+          const tailWindow = nextMsgs.slice(-6);
+          for (const opt of pendingOpt) {
+            const matched = tailWindow.some(rm => _msgMatchesOptimistic(rm, opt));
+            if (!matched) {
+              nextMsgs.push(opt);
+              stillPending = true;
+            }
+          }
+        }
+
         const sameChat = nextChat === currentChat;
         const prevTail = currentMessages.length ? msgSignature(currentMessages[currentMessages.length - 1]) : "";
         const nextTail = nextMsgs.length ? msgSignature(nextMsgs[nextMsgs.length - 1]) : "";
-        const unchanged = !forceRender && sameChat && currentMessages.length === nextMsgs.length && prevTail === nextTail && nextMsgs.length > 0;
+        const hadOptBefore = currentMessages.some(m => m && m._optimistic);
+        const unchanged = !forceRender && !hadOptBefore && sameChat && currentMessages.length === nextMsgs.length && prevTail === nextTail && nextMsgs.length > 0;
 
         currentChat = nextChat;
         currentMessages = nextMsgs;
@@ -3869,8 +3952,10 @@
           renderMessages(currentMessages, true);
         }
         scheduleSyncMessageAssets(25, mySeq, 180);
+        return { stillPending };
       } catch (e) {
         toast("讀取訊息失敗：" + e.message);
+        return { stillPending: false };
       }
     }
 
@@ -4671,19 +4756,32 @@
       }
       sendBody = sendBody.trim();
 
+      const sentChat = currentChat;
+      const sentQuoteSnap = activeQuote
+        ? { author: activeQuote.sender ? `${activeQuote.sender}:` : "引用訊息:", text: activeQuote.content || "" }
+        : null;
+      const sentStagedSnap = stagedFiles.slice();
+
       try {
         // 1. Send staged multimedia first (explicit target for CQRS write safety)
         if (stagedFiles.length) {
           const images = stagedFiles.filter(f => f.kind === "image");
           const others = stagedFiles.filter(f => f.kind !== "image");
           for (const img of images) {
-            await api("/api/messages/send_image", { method: "POST", body: JSON.stringify({ target: currentChat, image_path: img.path, dry_run }) });
+            await api("/api/messages/send_image", { method: "POST", body: JSON.stringify({ target: sentChat, image_path: img.path, dry_run }) });
           }
           if (others.length) {
-            await api("/api/messages/send_files", { method: "POST", body: JSON.stringify({ target: currentChat, filepaths: others.map(o => o.path), dry_run }) });
+            await api("/api/messages/send_files", { method: "POST", body: JSON.stringify({ target: sentChat, filepaths: others.map(o => o.path), dry_run }) });
           }
           if (!dry_run) {
-            localSentMedia[currentChat] = (localSentMedia[currentChat] || []).concat(stagedFiles);
+            localSentMedia[sentChat] = (localSentMedia[sentChat] || []).concat(stagedFiles);
+            for (const f of sentStagedSnap) {
+              appendOptimisticSelfMessage(sentChat, {
+                msg_type: f.kind === "image" ? "text" : "file",
+                content: f.kind === "image" ? `[圖片] ${f.name}` : `[檔案] ${f.name}`,
+                card: f.kind === "image" ? null : { kind: "file", title: f.name, subtitle: f.size ? `${Math.max(1, Math.round(f.size / 1024))}K` : "", file_type: "file" },
+              });
+            }
             stagedFiles = [];
             renderStagedMedia();
           }
@@ -4695,7 +4793,7 @@
             await api("/api/messages/quote", {
               method: "POST",
               body: JSON.stringify({
-                target: currentChat,
+                target: sentChat,
                 msg_index: activeQuote.index,
                 content: rawContent,
                 expected_content: activeQuote.content || null,
@@ -4703,11 +4801,17 @@
               }),
             });
           } else if (at_members.length) {
-            await api("/api/messages/send_at", { method: "POST", body: JSON.stringify({ target: currentChat, content: sendBody, at_members, dry_run }) });
+            await api("/api/messages/send_at", { method: "POST", body: JSON.stringify({ target: sentChat, content: sendBody, at_members, dry_run }) });
           } else {
-            await api("/api/messages/send", { method: "POST", body: JSON.stringify({ target: currentChat, content: rawContent, dry_run }) });
+            await api("/api/messages/send", { method: "POST", body: JSON.stringify({ target: sentChat, content: rawContent, dry_run }) });
           }
           if (!dry_run) {
+            // 0ms instant optimistic bubble so sent message ALWAYS appears immediately in Web UI!
+            appendOptimisticSelfMessage(sentChat, {
+              msg_type: "text",
+              content: rawContent.trim(),
+              quote: sentQuoteSnap,
+            });
             input.value = "";
             pickedMentions.clear();
             clearComposerQuote();
@@ -4716,7 +4820,18 @@
         }
 
         toast(dry_run ? "Dry-Run 驗證通過" : "發送成功");
-        if (!dry_run) setTimeout(loadMessages, 400);
+        if (!dry_run) {
+          // Reconcile against live WeCom AX (never stale shadow cache!) once WeCom finishes painting
+          setTimeout(async () => {
+            if (currentChat !== sentChat) return;
+            const r1 = await loadMessages(true, "live");
+            if (r1 && r1.stillPending) {
+              setTimeout(() => {
+                if (currentChat === sentChat) loadMessages(true, "live");
+              }, 1200);
+            }
+          }, 650);
+        }
       } catch (e) {
         toast("發送失敗：" + e.message);
       }
@@ -5558,8 +5673,17 @@
         const freshness = forceLive ? "live" : "auto";
         const res = await api(`/api/messages?target=${encodeURIComponent(chat)}&limit=25&freshness=${freshness}`);
         if (mySeq !== chatLoadSeq || currentChat !== chat || isSwitching) return;
-        const freshMsgs = res.messages || [];
+        const freshMsgs = (res.messages || []).slice();
         if (!freshMsgs.length) return;
+        // Preserve any just-sent (<6s) optimistic self bubble if WeCom AX hasn't painted it yet
+        const nowMs = Date.now();
+        const pendingOpt = (currentMessages || []).filter(m => m && m._optimistic && (nowMs - (m._sentAt || 0) < 6000));
+        if (pendingOpt.length) {
+          const tailWin = freshMsgs.slice(-6);
+          for (const opt of pendingOpt) {
+            if (!tailWin.some(rm => _msgMatchesOptimistic(rm, opt))) freshMsgs.push(opt);
+          }
+        }
         const wrap = document.getElementById("messagesList");
         const wasNearBottom = (wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight) < 180;
         const prevScrollTop = wrap.scrollTop;
