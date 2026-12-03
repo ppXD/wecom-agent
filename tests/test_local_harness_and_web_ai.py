@@ -1,0 +1,282 @@
+"""Unit & HTTP integration tests for Local AI Harness discovery, runner, config persistence, and Web AI endpoints."""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import threading
+import unittest
+import urllib.request
+from pathlib import Path
+from typing import Any, Dict, List
+from unittest import mock
+
+from wecom_agent.adapters.mock import MockAdapter
+from wecom_agent.core.bus import CommandBus
+from wecom_agent.core.policy import PolicyConfig, PolicyEngine
+from wecom_agent.core.shadow import ShadowStore
+from wecom_agent.harnesses import local_runner
+from wecom_agent.transports import http_server
+
+
+class TestLocalHarnessRunner(unittest.TestCase):
+    def test_config_save_load_and_api_key_masking(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "ai_config.json"
+            saved = local_runner.save_ai_config(
+                {
+                    "engine": "claude_code",
+                    "model": "sonnet",
+                    "tone": "concise",
+                    "language": "zh-Hant",
+                    "custom_command": "llm -m claude",
+                    "llm": {"base_url": "https://api.example.com/v1", "api_key": "sk-secret-123", "model": "gpt-4o-mini"},
+                },
+                config_path=cfg_path,
+            )
+            self.assertEqual(saved["engine"], "claude_code")
+            self.assertEqual(saved["llm"]["api_key"], "sk-secret-123")
+            self.assertEqual(os.stat(cfg_path).st_mode & 0o777, 0o600)
+
+            pub = local_runner.public_ai_config(saved)
+            self.assertTrue(pub["llm"]["has_api_key"])
+            self.assertEqual(pub["llm"]["api_key"], "••••••••")
+
+            # Re-saving with masked sentinel preserves the real secret key
+            saved2 = local_runner.save_ai_config(
+                {"engine": "codex", "llm": {"base_url": "https://api.example.com/v1", "api_key": "••••••••", "model": "o4-mini"}},
+                config_path=cfg_path,
+            )
+            self.assertEqual(saved2["engine"], "codex")
+            self.assertEqual(saved2["llm"]["api_key"], "sk-secret-123")
+            self.assertEqual(saved2["llm"]["model"], "o4-mini")
+
+    def test_claude_codex_copilot_and_custom_cli_invocations_shell_false(self) -> None:
+        captured: List[Dict[str, Any]] = []
+
+        def _fake_run(cmd, **kwargs):
+            captured.append({"cmd": list(cmd), "input": kwargs.get("input"), "shell": kwargs.get("shell", False)})
+            # For codex -o <file>, write clean output file too
+            if "-o" in cmd:
+                out_p = Path(cmd[cmd.index("-o") + 1])
+                out_p.write_text("\x1b[32mCodex 總結結果\x1b[0m", encoding="utf-8")
+            m = mock.MagicMock()
+            m.returncode = 0
+            m.stdout = "\x1b[36mHarness 輸出結果\x1b[0m\n"
+            m.stderr = ""
+            return m
+
+        with (
+            mock.patch.object(local_runner, "_find_binary", side_effect=lambda names: f"/usr/local/bin/{names[0]}"),
+            mock.patch.object(local_runner.subprocess, "run", side_effect=_fake_run),
+        ):
+            # 1. Claude Code
+            out_cc = local_runner.run_local_harness_cli("claude_code", "SYS", "USR", model="sonnet")
+            self.assertEqual(out_cc, "Harness 輸出結果")
+            self.assertFalse(captured[-1]["shell"])
+            self.assertIn("--no-session-persistence", captured[-1]["cmd"])
+            self.assertIn("--tools", captured[-1]["cmd"])
+            self.assertEqual(captured[-1]["input"], "USR")
+
+            # 2. Codex CLI (ephemeral read-only + -o last_msg.txt)
+            out_cx = local_runner.run_local_harness_cli("codex", "SYS", "USR", model="o4-mini")
+            self.assertEqual(out_cx, "Codex 總結結果")
+            self.assertIn("exec", captured[-1]["cmd"])
+            self.assertIn("--sandbox", captured[-1]["cmd"])
+            self.assertIn("read-only", captured[-1]["cmd"])
+            self.assertIn("SYS", captured[-1]["input"])
+
+            # 3. GitHub Copilot CLI (-p -s --no-custom-instructions)
+            out_cp = local_runner.run_local_harness_cli("copilot", "SYS", "USR")
+            self.assertEqual(out_cp, "Harness 輸出結果")
+            self.assertIn("-s", captured[-1]["cmd"])
+            self.assertIn("--no-custom-instructions", captured[-1]["cmd"])
+
+            # 4. Custom local CLI command via shlex.split (shell=False)
+            out_cu = local_runner.run_local_harness_cli("custom_cmd", "SYS", "USR", custom_command="my-agent --quiet")
+            self.assertEqual(out_cu, "Harness 輸出結果")
+            self.assertEqual(captured[-1]["cmd"], ["my-agent", "--quiet"])
+            self.assertFalse(captured[-1]["shell"])
+
+    def test_parse_quick_replies_handles_json_and_fenced_and_bullets(self) -> None:
+        raw = '```json\n[{"label":"確認","text":"收到馬上處理"},{"label":"延後","text":"晚點回覆"}]\n```'
+        parsed = local_runner.parse_quick_replies(raw)
+        self.assertEqual(len(parsed), 2)
+        self.assertEqual(parsed[0]["label"], "確認")
+        self.assertEqual(parsed[0]["text"], "收到馬上處理")
+
+        bullets = "- 收到，我馬上確認\n- 好的，下午三點同步給你"
+        parsed2 = local_runner.parse_quick_replies(bullets)
+        self.assertEqual(len(parsed2), 2)
+        self.assertEqual(parsed2[0]["text"], "收到，我馬上確認")
+
+    def test_execute_web_ai_all_modes_with_mocked_local_harness_and_builtin(self) -> None:
+        msgs = [
+            {"time": "10:00", "sender": "Alice", "is_self": False, "msg_type": "text", "content": "明天前請確認 HKPF 合同定價"},
+            {"time": "10:02", "sender": "", "is_self": True, "msg_type": "text", "content": "好的我來跟進"},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "ai_config.json"
+            # Builtin fallback works across all modes with zero external tools
+            for mode in ("summarize", "todos", "draft", "quick_replies", "polish", "unread_brief", "ask"):
+                res = local_runner.execute_web_ai(
+                    mode=mode,
+                    chat="KE.S",
+                    messages=msgs,
+                    prompt="請確認",
+                    engine="builtin",
+                    target_message={"content": "明天前確認"},
+                    unread_chats=[{"chat": "KE.S", "unread": "2", "messages": msgs}],
+                    config_path=cfg_path,
+                )
+                self.assertEqual(res["engine"], "builtin")
+                self.assertTrue(res["text"])
+                if mode == "quick_replies":
+                    self.assertEqual(len(res["quick_replies"]), 3)
+
+            # Local harness execution path (mocked claude_code)
+            with mock.patch.object(local_runner, "run_local_harness_cli", return_value='[{"label":"收到","text":"好的馬上處理"}]') as m_cli:
+                res_qr = local_runner.execute_web_ai(
+                    mode="quick_replies",
+                    chat="KE.S",
+                    messages=msgs,
+                    engine="claude_code",
+                    config_path=cfg_path,
+                )
+                self.assertEqual(res_qr["engine"], "claude_code")
+                self.assertEqual(res_qr["kind"], "local_harness")
+                self.assertEqual(res_qr["quick_replies"][0]["label"], "收到")
+                m_cli.assert_called_once()
+
+    def test_auth_error_rejection_and_auto_cascade_fallback(self) -> None:
+        # 1. _check_cli_result must reject non-zero exit & unauthenticated login prompts
+        proc_ok = mock.MagicMock(returncode=0, stdout="Not logged in · Please run /login", stderr="")
+        with self.assertRaises(RuntimeError) as ctx_auth:
+            local_runner._check_cli_result("Claude Code", proc_ok, "Not logged in · Please run /login")
+        self.assertIn("未登入", str(ctx_auth.exception))
+
+        proc_err = mock.MagicMock(returncode=1, stdout="", stderr="permission denied")
+        with self.assertRaises(RuntimeError) as ctx_rc:
+            local_runner._check_cli_result("Codex CLI", proc_err, "")
+        self.assertIn("exit=1", str(ctx_rc.exception))
+
+        # 2. engine="auto" automatically cascades when first installed harness fails auth
+        fake_disc = {
+            "harnesses": [
+                {"id": "claude_code", "name": "Claude Code", "available": True, "kind": "local_harness", "priority": 10},
+                {"id": "codex", "name": "Codex CLI", "available": True, "kind": "local_harness", "priority": 20},
+                {"id": "builtin", "name": "內建極速摘要", "available": True, "kind": "builtin", "priority": 99},
+            ],
+            "installed_local_count": 2,
+            "recommended": "claude_code",
+            "selected": "auto",
+            "resolved": "claude_code",
+        }
+        calls: List[str] = []
+
+        def _fake_cli(harness_id, sys_p, usr_p, **kwargs):
+            calls.append(harness_id)
+            if harness_id == "claude_code":
+                raise RuntimeError("Claude Code 尚未登入或授權失效")
+            return "## Codex 摘要\n- 測試成功"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "ai_config.json"
+            with (
+                mock.patch.object(local_runner, "discover_local_harnesses", return_value=fake_disc),
+                mock.patch.object(local_runner, "run_local_harness_cli", side_effect=_fake_cli),
+            ):
+                res = local_runner.execute_web_ai(
+                    mode="summarize",
+                    chat="KE.S",
+                    messages=[{"sender": "Alice", "msg_type": "text", "content": "Hello"}],
+                    engine="auto",
+                    config_path=cfg_path,
+                )
+        self.assertEqual(calls, ["claude_code", "codex"])
+        self.assertEqual(res["engine"], "codex")
+        self.assertEqual(res["kind"], "local_harness")
+        self.assertTrue(res.get("fallback"))
+        self.assertIn("Codex 摘要", res["text"])
+
+
+class TestHttpLocalHarnessEndpoints(unittest.TestCase):
+    def test_http_ai_harnesses_config_and_run_endpoints(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "ai_config.json"
+            shadow = ShadowStore(db_path=Path(tmp) / "shadow.db")
+            shadow.replace_chat_messages(
+                "KE.S",
+                [{"index": 0, "msg_type": "text", "sender": "Alice", "content": "HKPF 合同已交給 Adam 評估"}],
+            )
+            adapter = MockAdapter()
+            bus = CommandBus(adapter=adapter, policy=PolicyEngine(PolicyConfig(allow_external_write=True)), shadow=shadow)
+            srv = http_server.create_http_server(bus, host="127.0.0.1", port=0, enable_web_ui=True, auth_token="tok_ai_test")
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+
+            def _req(method: str, path: str, body: Dict[str, Any] | None = None) -> Dict[str, Any]:
+                headers = {"Authorization": "Bearer tok_ai_test"}
+                data = None
+                if body is not None:
+                    headers["Content-Type"] = "application/json"
+                    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+                req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, headers=headers, method=method)
+                with urllib.request.urlopen(req, timeout=15.0) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+
+            try:
+                with mock.patch.object(local_runner, "default_ai_config_path", return_value=cfg_path):
+                    # 1. GET /api/ai/harnesses
+                    h_resp = _req("GET", "/api/ai/harnesses")
+                    self.assertTrue(h_resp["ok"])
+                    ids = [h["id"] for h in h_resp["data"]["harnesses"]]
+                    self.assertIn("claude_code", ids)
+                    self.assertIn("codex", ids)
+                    self.assertIn("copilot", ids)
+                    self.assertIn("builtin", ids)
+
+                    # 2. POST /api/ai/config & GET /api/ai/config
+                    c_resp = _req("POST", "/api/ai/config", {"engine": "builtin", "tone": "concise", "language": "zh-Hant"})
+                    self.assertTrue(c_resp["ok"])
+                    self.assertEqual(c_resp["data"]["config"]["engine"], "builtin")
+                    self.assertEqual(c_resp["data"]["config"]["tone"], "concise")
+
+                    # 3. POST /api/ai/run (todos + ask with Shadow recall + unread_brief)
+                    r_todos = _req(
+                        "POST",
+                        "/api/ai/run",
+                        {
+                            "mode": "todos",
+                            "chat": "KE.S",
+                            "messages": [{"sender": "Alice", "msg_type": "text", "content": "明天前請確認進度"}],
+                            "engine": "builtin",
+                        },
+                    )
+                    self.assertTrue(r_todos["ok"])
+                    self.assertIn("待辦", r_todos["data"]["text"])
+
+                    r_ask = _req("POST", "/api/ai/run", {"mode": "ask", "chat": "KE.S", "prompt": "HKPF", "messages": [], "engine": "builtin"})
+                    self.assertTrue(r_ask["ok"])
+
+                    r_unread = _req("POST", "/api/ai/run", {"mode": "unread_brief", "engine": "builtin"})
+                    self.assertTrue(r_unread["ok"])
+                    self.assertIn("未讀早報", r_unread["data"]["text"])
+
+                    # 4. Verify index.html serves cleanly with the upgraded Local Harness Studio UI
+                    req_html = urllib.request.Request(f"http://127.0.0.1:{port}/")
+                    with urllib.request.urlopen(req_html, timeout=10.0) as resp_html:
+                        html_txt = resp_html.read().decode("utf-8")
+                    self.assertIn("quickHarnessSelect", html_txt)
+                    self.assertIn("cmdkModal", html_txt)
+                    self.assertIn("smartRepliesBar", html_txt)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                shadow.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

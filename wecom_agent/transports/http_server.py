@@ -25,6 +25,13 @@ from typing import Any, Dict, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
 from ..core.bus import CommandBus
+from ..harnesses.local_runner import (
+    discover_local_harnesses,
+    execute_web_ai,
+    load_ai_config,
+    public_ai_config,
+    save_ai_config,
+)
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 SPEC_PATH = Path(__file__).resolve().parent.parent / "spec" / "actions.schema.json"
@@ -460,6 +467,18 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True, auth_token: Option
                 )
                 return
 
+            if path in ("/api/ai/harnesses", "/v1/ai/harnesses"):
+                refresh = (qs.get("refresh", ["0"])[0] or "0").strip().lower() in ("1", "true", "yes")
+                cfg = load_ai_config()
+                disc = discover_local_harnesses(refresh=refresh, ai_config=cfg)
+                self._send_json({"ok": True, "data": {**disc, "config": public_ai_config(cfg)}})
+                return
+
+            if path in ("/api/ai/config", "/v1/ai/config"):
+                cfg = load_ai_config()
+                self._send_json({"ok": True, "data": public_ai_config(cfg)})
+                return
+
             if path in ("/api/shadow/index/media", "/v1/shadow/index/media"):
                 filename = (qs.get("filename", [""])[0] or qs.get("q", [""])[0] or "").strip() or None
                 ext = (qs.get("ext", [""])[0] or "").strip() or None
@@ -888,47 +907,89 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True, auth_token: Option
                 self._send_json({"ok": False, "error": {"code": "INVALID_JSON", "message": str(exc)}}, status=400)
                 return
 
-            # AI Copilot endpoint (works locally out-of-the-box, upgrades seamlessly with any OpenAI-compatible LLM)
-            if path == "/api/ai/run":
-                mode = str(payload.get("mode", "summarize"))  # summarize | draft | ask
+            if path in ("/api/ai/config", "/v1/ai/config"):
+                try:
+                    saved = save_ai_config(payload)
+                    disc = discover_local_harnesses(ai_config=saved)
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "data": {
+                                "config": public_ai_config(saved),
+                                **disc,
+                            },
+                        }
+                    )
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": {"code": "AI_CONFIG_ERROR", "message": str(exc)}}, status=400)
+                return
+
+            # AI Copilot endpoint — Local-Harness-First (Claude Code / Codex / Copilot / Gemini / Ollama / Custom / API / Builtin)
+            if path in ("/api/ai/run", "/v1/ai/run"):
+                mode = str(payload.get("mode", "summarize")).strip() or "summarize"
                 chat = str(payload.get("chat", "") or "")
                 messages = list(payload.get("messages") or [])
                 prompt = str(payload.get("prompt", "") or "")
-                llm = payload.get("llm") or {}
-                base_url = str(llm.get("base_url", "")).strip()
-                api_key = str(llm.get("api_key", "")).strip()
-                model = str(llm.get("model", "gpt-4o-mini")).strip() or "gpt-4o-mini"
+                engine = payload.get("engine")
+                model = payload.get("model")
+                tone = payload.get("tone")
+                language = payload.get("language")
+                llm_override = payload.get("llm") if isinstance(payload.get("llm"), dict) else None
+                # In MockAdapter unit/CI tests without an explicit engine or API URL, stay deterministic on builtin
+                if engine is None and not (llm_override and str(llm_override.get("base_url") or "").strip()) and bus.adapter.adapter_id == "mock":
+                    engine = "builtin"
+                target_message = payload.get("target_message") if isinstance(payload.get("target_message"), dict) else None
+                unread_chats = payload.get("unread_chats") if isinstance(payload.get("unread_chats"), list) else None
 
-                if base_url:
-                    transcript = "\n".join(
-                        f"[{m.get('time', '')}] {m.get('sender') or ('我' if m.get('is_self') else '對方')} ({m.get('msg_type')}): {m.get('content', '')}"
-                        for m in messages[-80:]
-                    )
-                    if mode == "draft":
-                        sys_p = "你是專業簡潔的企業微信助理。根據對話脈絡草擬一則自然、禮貌、可直接發送的回覆，只輸出回覆正文，不要加多餘解釋。"
-                        usr_p = f"聊天對象：{chat}\n\n最近對話：\n{transcript}\n\n回覆方向：{prompt or '自然得體地跟進回應'}"
-                    elif mode == "ask":
-                        sys_p = "你是企業微信聊天記錄分析助手，請僅根據提供的對話內容以繁體中文簡潔回答。"
-                        usr_p = f"聊天對象：{chat}\n\n對話紀錄：\n{transcript}\n\n問題：{prompt}"
-                    else:
-                        sys_p = "你是高效的職場助理，請用繁體中文條列總結以下企業微信對話的核心重點、決議與待辦事項。"
-                        usr_p = f"聊天對象：{chat}\n\n對話紀錄：\n{transcript}\n\n補充指示：{prompt or '請整理重點與待辦'}"
+                # Zero-UI server-side context enrichment (Shadow FTS5 cross-chat recall & local cached media)
+                shadow_hits = None
+                if mode == "ask" and prompt and payload.get("include_shadow_search", True) and bus.shadow is not None:
                     try:
-                        text = _llm_chat_complete(base_url, api_key, model, sys_p, usr_p)
-                        self._send_json({"ok": True, "data": {"provider": model, "text": text, "mode": mode}})
-                        return
-                    except Exception as exc:
-                        self._send_json({"ok": False, "error": {"code": "LLM_ERROR", "message": str(exc)}}, status=502)
-                        return
+                        # Extract meaningful query terms for quick FTS5 recall
+                        q_clean = prompt.strip()[:48]
+                        if len(q_clean) >= 2:
+                            shadow_hits = bus.shadow.search_messages(q_clean, limit=10)
+                    except Exception:
+                        shadow_hits = None
 
-                # Local zero-key fallback
-                if mode == "draft":
-                    last_other = next((m.get("content", "") for m in reversed(messages) if m.get("is_self") is False and m.get("msg_type") == "text"), "")
-                    draft_text = f"收到！關於「{last_other[:30]}」我這邊馬上確認，稍後同步你進度。" if last_other else "收到，我這邊確認一下馬上回覆你。"
-                    self._send_json({"ok": True, "data": {"provider": "local-heuristic", "text": draft_text, "mode": mode}})
-                    return
-                summary = _local_summarize(chat or "目前會話", messages, prompt=prompt)
-                self._send_json({"ok": True, "data": {"provider": "local-digest", "text": summary, "mode": mode}})
+                cached_media = None
+                want_media = bool(payload.get("include_cached_media", False)) or any(
+                    k in prompt for k in ("影片", "视频", "檔案", "文件", "圖片", "图片", "語音", "语音", "media", "video")
+                )
+                if mode == "ask" and want_media and hasattr(bus.adapter, "find_cached_media"):
+                    try:
+                        cached_media = bus.adapter.find_cached_media(limit=8)
+                    except Exception:
+                        cached_media = None
+
+                if mode == "unread_brief" and unread_chats is None:
+                    dig_resp = bus.execute(
+                        "session.digest",
+                        {"max_chats": 8, "messages_per_chat": 6, "include_muted": False, "restore_chat": True},
+                        source="web_ai",
+                    )
+                    if dig_resp.get("ok") and isinstance(dig_resp.get("data"), dict):
+                        unread_chats = dig_resp["data"].get("chats") or []
+
+                try:
+                    data = execute_web_ai(
+                        mode=mode,
+                        chat=chat,
+                        messages=messages,
+                        prompt=prompt,
+                        engine=str(engine) if engine is not None else None,
+                        model=str(model) if model is not None else None,
+                        tone=str(tone) if tone is not None else None,
+                        language=str(language) if language is not None else None,
+                        llm_override=llm_override,
+                        target_message=target_message,
+                        unread_chats=unread_chats,
+                        shadow_hits=shadow_hits,
+                        cached_media=cached_media,
+                    )
+                    self._send_json({"ok": True, "data": data})
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": {"code": "AI_RUN_ERROR", "message": str(exc)}}, status=502)
                 return
 
             if path == "/v1/execute":

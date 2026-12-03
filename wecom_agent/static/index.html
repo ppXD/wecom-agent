@@ -15,70 +15,72 @@
       --transition-theme: background-color 0.24s var(--ease), color 0.24s var(--ease), border-color 0.24s var(--ease), box-shadow 0.24s var(--ease);
     }
 
-    /* Light Theme — Apple / Google Alabaster Minimalism */
+    /* Light Theme — Porcelain Alabaster Minimalism */
     [data-theme="light"] {
-      --bg-app: #ffffff;
-      --bg-sidebar: #f7f8fa;
+      --bg-app: #fbfbfd;
+      --bg-sidebar: #f4f5f8;
       --bg-surface: #ffffff;
-      --bg-surface-hover: #eef1f6;
-      --bg-surface-active: #e8f0fe;
-      --bg-glass: rgba(255, 255, 255, 0.82);
-      --bg-input: #f3f4f7;
-      --bg-bubble-other: #f1f3f6;
-      --bg-bubble-me: #1a73e8;
+      --bg-surface-hover: #eceff5;
+      --bg-surface-active: rgba(79, 70, 229, 0.085);
+      --bg-glass: rgba(251, 251, 253, 0.78);
+      --bg-input: #f2f4f8;
+      --bg-bubble-other: #f0f2f6;
+      --bg-bubble-me: #111827;
       --text-bubble-me: #ffffff;
-      --text-primary: #111827;
-      --text-secondary: #5f6368;
-      --text-muted: #8a92a1;
-      --border: rgba(15, 23, 42, 0.08);
-      --border-strong: rgba(15, 23, 42, 0.14);
-      --accent: #1a73e8;
-      --accent-soft: rgba(26, 115, 232, 0.10);
-      --accent-hover: #1557b0;
-      --green: #188038;
-      --green-soft: rgba(24, 128, 56, 0.12);
-      --red: #d93025;
-      --amber: #e37400;
-      --ai-grad: linear-gradient(135deg, #1a73e8 0%, #6366f1 55%, #06b6d4 100%);
-      --ai-soft: linear-gradient(135deg, rgba(26,115,232,0.08), rgba(99,102,241,0.08));
-      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
-      --shadow-md: 0 10px 30px rgba(15, 23, 42, 0.08);
-      --shadow-lg: 0 24px 60px rgba(15, 23, 42, 0.18);
-      --shimmer-a: #eef0f4;
-      --shimmer-b: #f7f8fb;
+      --text-primary: #0f172a;
+      --text-secondary: #525d70;
+      --text-muted: #8b95a7;
+      --border: rgba(15, 23, 42, 0.068);
+      --border-strong: rgba(15, 23, 42, 0.13);
+      --accent: #4f46e5;
+      --accent-soft: rgba(79, 70, 229, 0.09);
+      --accent-hover: #4338ca;
+      --green: #10b981;
+      --green-soft: rgba(16, 185, 129, 0.14);
+      --red: #ef4444;
+      --amber: #f59e0b;
+      --ai-grad: linear-gradient(135deg, #4f46e5 0%, #6366f1 50%, #0ea5e9 100%);
+      --ai-soft: linear-gradient(135deg, rgba(79,70,229,0.065), rgba(14,165,233,0.055));
+      --ai-glow: radial-gradient(600px circle at 50% -10%, rgba(99,102,241,0.075), transparent 60%);
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+      --shadow-md: 0 12px 32px -4px rgba(15, 23, 42, 0.07);
+      --shadow-lg: 0 28px 70px -12px rgba(15, 23, 42, 0.16);
+      --shimmer-a: #eceff5;
+      --shimmer-b: #f7f8fc;
     }
 
     /* Dark Theme — Obsidian Minimalist Luxury */
     [data-theme="dark"] {
-      --bg-app: #0b0d12;
-      --bg-sidebar: #10131b;
-      --bg-surface: #151923;
-      --bg-surface-hover: #1d2230;
-      --bg-surface-active: rgba(59, 130, 246, 0.16);
-      --bg-glass: rgba(11, 13, 18, 0.80);
-      --bg-input: #171c27;
-      --bg-bubble-other: #1b202d;
-      --bg-bubble-me: #2563eb;
+      --bg-app: #090b10;
+      --bg-sidebar: #0d1017;
+      --bg-surface: #131722;
+      --bg-surface-hover: #1b2131;
+      --bg-surface-active: rgba(108, 155, 255, 0.13);
+      --bg-glass: rgba(9, 11, 16, 0.78);
+      --bg-input: #141925;
+      --bg-bubble-other: #161b28;
+      --bg-bubble-me: #4f46e5;
       --text-bubble-me: #ffffff;
-      --text-primary: #f3f4f6;
-      --text-secondary: #9aa4b5;
-      --text-muted: #687387;
-      --border: rgba(255, 255, 255, 0.08);
-      --border-strong: rgba(255, 255, 255, 0.14);
-      --accent: #4f8cff;
-      --accent-soft: rgba(79, 140, 255, 0.15);
-      --accent-hover: #3b78eb;
+      --text-primary: #f1f5f9;
+      --text-secondary: #94a3b8;
+      --text-muted: #64748b;
+      --border: rgba(255, 255, 255, 0.068);
+      --border-strong: rgba(255, 255, 255, 0.135);
+      --accent: #7c9eff;
+      --accent-soft: rgba(124, 158, 255, 0.14);
+      --accent-hover: #638bff;
       --green: #34d399;
       --green-soft: rgba(52, 211, 153, 0.15);
       --red: #f87171;
       --amber: #fbbf24;
-      --ai-grad: linear-gradient(135deg, #4f8cff 0%, #818cf8 55%, #22d3ee 100%);
-      --ai-soft: linear-gradient(135deg, rgba(79,140,255,0.14), rgba(129,140,248,0.14));
-      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
-      --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.45);
-      --shadow-lg: 0 28px 70px rgba(0, 0, 0, 0.65);
-      --shimmer-a: #161a24;
-      --shimmer-b: #1e2433;
+      --ai-grad: linear-gradient(135deg, #6366f1 0%, #818cf8 50%, #38bdf8 100%);
+      --ai-soft: linear-gradient(135deg, rgba(99,102,241,0.12), rgba(56,189,248,0.09));
+      --ai-glow: radial-gradient(600px circle at 50% -10%, rgba(99,102,241,0.13), transparent 60%);
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+      --shadow-md: 0 14px 36px -4px rgba(0, 0, 0, 0.5);
+      --shadow-lg: 0 32px 80px -12px rgba(0, 0, 0, 0.72);
+      --shimmer-a: #131722;
+      --shimmer-b: #1c2233;
     }
 
     * { box-sizing: border-box; }
@@ -91,23 +93,24 @@
       background: var(--bg-app);
       color: var(--text-primary);
       -webkit-font-smoothing: antialiased;
+      font-feature-settings: "cv02", "cv03", "cv04", "cv11";
       transition: var(--transition-theme);
     }
 
     /* Subtle custom scrollbars */
-    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
     ::-webkit-scrollbar-track { background: transparent; }
     ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
     ::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
 
     .app-shell {
       display: grid;
-      grid-template-columns: 300px 1fr 356px;
+      grid-template-columns: 296px 1fr 380px;
       height: 100vh;
       transition: grid-template-columns 0.28s var(--ease);
     }
     .app-shell.drawer-collapsed {
-      grid-template-columns: 300px 1fr 0px;
+      grid-template-columns: 296px 1fr 0px;
     }
 
     /* --- Left Sidebar --- */
@@ -413,6 +416,7 @@
       flex-direction: column;
       min-height: 0;
       background: var(--bg-app);
+      background-image: var(--ai-glow);
       position: relative;
       transition: var(--transition-theme);
     }
@@ -421,8 +425,8 @@
       padding: 0 20px;
       border-bottom: 1px solid var(--border);
       background: var(--bg-glass);
-      backdrop-filter: blur(16px);
-      -webkit-backdrop-filter: blur(16px);
+      backdrop-filter: blur(20px) saturate(1.4);
+      -webkit-backdrop-filter: blur(20px) saturate(1.4);
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -431,9 +435,61 @@
       z-index: 5;
     }
     .chat-header-left { display: flex; align-items: center; gap: 11px; min-width: 0; }
-    .chat-header-title { font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .chat-header-sub { font-size: 11.5px; color: var(--text-muted); margin-top: 1px; }
-    .chat-header-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+    .chat-header-title { font-size: 15px; font-weight: 600; letter-spacing: -0.015em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .chat-header-sub { font-size: 11.5px; color: var(--text-muted); margin-top: 1px; font-variant-numeric: tabular-nums; }
+    .chat-header-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+    /* Header Harness Pill & Cmd+K Pill */
+    .harness-pill {
+      height: 30px;
+      padding: 0 11px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-size: 12px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      cursor: pointer;
+      transition: all 0.18s var(--ease);
+    }
+    .harness-pill:hover { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+    .harness-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 0 3px var(--green-soft);
+      flex-shrink: 0;
+    }
+    .harness-dot.fallback { background: var(--text-muted); box-shadow: none; }
+    .cmdk-pill {
+      height: 30px;
+      padding: 0 10px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border);
+      background: var(--ai-soft);
+      color: var(--text-secondary);
+      font-size: 11.5px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      transition: all 0.18s var(--ease);
+    }
+    .cmdk-pill:hover { border-color: var(--accent); color: var(--text-primary); }
+    .cmdk-kbd {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 10.5px;
+      padding: 1px 5px;
+      border-radius: 5px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+    }
 
     /* Theme Toggle Pill */
     .theme-toggle {
@@ -1276,56 +1332,427 @@
     .drawer-pane { display: none; flex: 1; flex-direction: column; min-height: 0; overflow-y: auto; padding: 14px; gap: 12px; }
     .drawer-pane.active { display: flex; }
 
+    /* AI Copilot Studio & Living Aesthetics */
+    @keyframes aiOrbPulse {
+      0%, 100% { transform: scale(1); opacity: 0.92; }
+      50% { transform: scale(1.12); opacity: 1; }
+    }
+    @keyframes aiBeam {
+      0% { background-position: -200% 0; }
+      100% { background-position: 200% 0; }
+    }
+    .ai-orb {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: var(--ai-grad);
+      box-shadow: 0 0 14px rgba(99, 102, 241, 0.45);
+      flex-shrink: 0;
+      animation: aiOrbPulse 3.6s ease-in-out infinite;
+    }
     .ai-hero-card {
       padding: 14px;
-      border-radius: 14px;
-      background: var(--ai-soft);
+      border-radius: 16px;
+      background: var(--bg-surface);
+      background-image: var(--ai-soft);
       border: 1px solid var(--border);
+      box-shadow: var(--shadow-sm);
+    }
+    .ai-harness-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 10px;
+      padding: 6px 8px;
+      border-radius: 11px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+    }
+    .ai-harness-select {
+      flex: 1;
+      min-width: 0;
+      border: none;
+      background: transparent;
+      color: var(--text-primary);
+      font-size: 12px;
+      font-weight: 500;
+      outline: none;
+      cursor: pointer;
     }
     .ai-grid {
       display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 8px;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 7px;
       margin-top: 10px;
     }
     .ai-action-tile {
-      padding: 10px;
-      border-radius: 11px;
+      padding: 10px 11px;
+      border-radius: 12px;
       border: 1px solid var(--border);
       background: var(--bg-surface);
       color: var(--text-primary);
       text-align: left;
       cursor: pointer;
-      transition: transform 0.15s var(--ease), border-color 0.15s, box-shadow 0.15s;
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      transition: transform 0.16s var(--ease), border-color 0.16s, box-shadow 0.16s, background 0.16s;
     }
-    .ai-action-tile:hover { border-color: var(--accent); transform: translateY(-1px); box-shadow: var(--shadow-sm); }
-    .ai-tile-title { font-size: 12.5px; font-weight: 600; }
-    .ai-tile-sub { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+    .ai-action-tile:hover {
+      border-color: var(--accent);
+      transform: translateY(-1px);
+      box-shadow: var(--shadow-sm);
+    }
+    .ai-action-tile:active { transform: scale(0.98); }
+    .ai-tile-ico {
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+    .ai-tile-ico svg { width: 14px; height: 14px; stroke-width: 1.9; }
+    .ai-tile-title { font-size: 12.5px; font-weight: 600; letter-spacing: -0.01em; }
+    .ai-tile-sub { font-size: 10.5px; color: var(--text-muted); margin-top: 2px; line-height: 1.3; }
 
-    .ai-output {
-      padding: 13px;
+    /* Conversational AI Thread & Rendered Markdown */
+    .ai-thread {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-height: 120px;
+      padding-right: 2px;
+    }
+    .ai-entry {
       border-radius: 14px;
       background: var(--bg-surface);
       border: 1px solid var(--border);
-      font-size: 13px;
-      line-height: 1.55;
-      white-space: pre-wrap;
-      word-break: break-word;
-      min-height: 110px;
+      padding: 12px 13px;
+      box-shadow: var(--shadow-sm);
+      animation: msgIn 0.22s var(--ease) both;
     }
-    .ai-ask-row { display: flex; gap: 6px; }
-    .ai-ask-row input {
-      flex: 1;
-      height: 36px;
+    .ai-entry-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+      padding-bottom: 7px;
+      border-bottom: 1px solid var(--border);
+    }
+    .ai-entry-title { font-size: 12px; font-weight: 600; color: var(--text-primary); }
+    .ai-entry-meta {
+      font-size: 10.5px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .ai-provider-chip {
+      padding: 1.5px 7px;
       border-radius: var(--radius-pill);
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 10.5px;
+      font-weight: 600;
+    }
+    .ai-entry-body {
+      font-size: 13px;
+      line-height: 1.6;
+      color: var(--text-primary);
+      word-break: break-word;
+    }
+    .ai-entry-body h3, .ai-entry-body h4 {
+      margin: 10px 0 5px;
+      font-size: 13px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+      color: var(--text-primary);
+    }
+    .ai-entry-body h3:first-child, .ai-entry-body h4:first-child { margin-top: 0; }
+    .ai-entry-body p { margin: 0 0 7px; }
+    .ai-entry-body p:last-child { margin-bottom: 0; }
+    .ai-entry-body ul { margin: 4px 0 8px; padding-left: 17px; }
+    .ai-entry-body li { margin: 3px 0; }
+    .ai-entry-body li.ai-todo { list-style: none; margin-left: -17px; display: flex; align-items: flex-start; gap: 6px; }
+    .ai-todo-box {
+      width: 13px; height: 13px; border-radius: 3.5px; border: 1.5px solid var(--accent);
+      margin-top: 3px; flex-shrink: 0;
+    }
+    .ai-entry-body code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11.5px;
+      padding: 1px 5px;
+      border-radius: 5px;
+      background: var(--bg-input);
       border: 1px solid var(--border);
+    }
+    .ai-entry-body blockquote {
+      margin: 6px 0;
+      padding: 5px 10px;
+      border-left: 2.5px solid var(--accent);
+      background: var(--bg-input);
+      border-radius: 0 8px 8px 0;
+      color: var(--text-secondary);
+      font-size: 12px;
+    }
+    .ai-entry-foot {
+      margin-top: 9px;
+      padding-top: 7px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+    .ai-thinking-bar {
+      height: 3px;
+      border-radius: 999px;
+      background: linear-gradient(90deg, transparent, #6366f1, #38bdf8, transparent);
+      background-size: 200% 100%;
+      animation: aiBeam 1.2s linear infinite;
+      margin-bottom: 8px;
+    }
+
+    /* Smart Replies Ribbon & Composer Polish Popover */
+    .smart-replies-bar {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+      animation: msgIn 0.18s var(--ease) both;
+    }
+    .smart-replies-bar.show { display: flex; }
+    .smart-reply-pill {
+      font-size: 12px;
+      padding: 5px 11px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border-strong);
       background: var(--bg-surface);
       color: var(--text-primary);
-      padding: 0 12px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      max-width: 100%;
+      transition: all 0.15s var(--ease);
+    }
+    .smart-reply-pill:hover { border-color: var(--accent); background: var(--accent-soft); transform: translateY(-1px); }
+    .smart-reply-tag { font-size: 10.5px; font-weight: 600; color: var(--accent); flex-shrink: 0; }
+    .smart-reply-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 210px; }
+
+    .polish-wrap { position: relative; display: inline-flex; }
+    .polish-popover {
+      position: absolute;
+      left: 0;
+      bottom: calc(100% + 8px);
+      width: 168px;
+      padding: 5px;
+      border-radius: 12px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      box-shadow: var(--shadow-lg);
+      display: none;
+      flex-direction: column;
+      gap: 2px;
+      z-index: 65;
+      animation: mentionIn 0.14s var(--ease) both;
+    }
+    .polish-popover.show { display: flex; }
+    .polish-opt {
+      border: none;
+      background: transparent;
+      color: var(--text-primary);
+      font-size: 12.5px;
+      text-align: left;
+      padding: 7px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: background 0.12s;
+    }
+    .polish-opt:hover { background: var(--accent-soft); color: var(--accent); }
+
+    .ai-ask-shell {
+      border-radius: 14px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex-shrink: 0;
+      transition: border-color 0.18s, box-shadow 0.18s;
+    }
+    .ai-ask-shell:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+    .ai-ask-row { display: flex; gap: 6px; align-items: center; }
+    .ai-ask-row input {
+      flex: 1;
+      height: 32px;
+      border: none;
+      background: transparent;
+      color: var(--text-primary);
+      padding: 0 6px;
       font-size: 12.5px;
       outline: none;
     }
-    .ai-ask-row input:focus { border-color: var(--accent); }
+    .ai-ask-opts {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding-top: 5px;
+      border-top: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .tone-seg { display: inline-flex; gap: 3px; }
+    .tone-btn {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .tone-btn:hover { color: var(--text-primary); background: var(--bg-surface-hover); }
+    .tone-btn.active { color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+
+    /* Local Harness Selector Cards in Modal */
+    .modal-card.wide { width: 540px; max-width: 94vw; max-height: 86vh; overflow-y: auto; }
+    .harness-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin: 12px 0 14px;
+    }
+    .harness-card {
+      padding: 11px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--bg-input);
+      text-align: left;
+      cursor: pointer;
+      transition: all 0.16s var(--ease);
+      position: relative;
+    }
+    .harness-card:hover { border-color: var(--border-strong); background: var(--bg-surface-hover); }
+    .harness-card.selected { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 2px var(--accent-soft); }
+    .harness-card.unavailable { opacity: 0.56; }
+    .harness-card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .harness-card-name { font-size: 13px; font-weight: 600; color: var(--text-primary); }
+    .harness-status-tag {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1.5px 6px;
+      border-radius: var(--radius-pill);
+    }
+    .harness-status-tag.ready { background: var(--green-soft); color: var(--green); }
+    .harness-status-tag.missing { background: var(--border); color: var(--text-muted); }
+    .harness-card-sub { font-size: 11px; color: var(--text-secondary); margin-top: 4px; line-height: 1.35; }
+    .harness-card-ver { font-size: 10px; color: var(--text-muted); margin-top: 4px; font-family: ui-monospace, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    /* Raycast-style Cmd+K Spotlight AI Command Palette */
+    .cmdk-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(8, 10, 16, 0.52);
+      backdrop-filter: blur(12px);
+      display: none;
+      align-items: flex-start;
+      justify-content: center;
+      padding-top: 12vh;
+      z-index: 95;
+    }
+    .cmdk-backdrop.show { display: flex; animation: msgIn 0.16s var(--ease); }
+    .cmdk-panel {
+      width: 580px;
+      max-width: 92vw;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 18px;
+      box-shadow: var(--shadow-lg);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .cmdk-input-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    .cmdk-input-row input {
+      flex: 1;
+      border: none;
+      background: transparent;
+      color: var(--text-primary);
+      font-size: 15px;
+      outline: none;
+    }
+    .cmdk-list {
+      max-height: 380px;
+      overflow-y: auto;
+      padding: 8px;
+    }
+    .cmdk-section { font-size: 10.5px; font-weight: 600; color: var(--text-muted); padding: 6px 10px 4px; letter-spacing: 0.04em; text-transform: uppercase; }
+    .cmdk-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 11px;
+      border-radius: 10px;
+      cursor: pointer;
+      transition: background 0.1s;
+    }
+    .cmdk-item:hover, .cmdk-item.active { background: var(--accent-soft); }
+    .cmdk-item-title { font-size: 13px; font-weight: 500; color: var(--text-primary); }
+    .cmdk-item-sub { font-size: 11.5px; color: var(--text-muted); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 420px; }
+    .cmdk-item-tag { font-size: 10.5px; color: var(--accent); font-weight: 600; flex-shrink: 0; }
+    .cmdk-foot {
+      padding: 8px 14px;
+      border-top: 1px solid var(--border);
+      background: var(--bg-sidebar);
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    /* Cached Media Cards inside AI Studio */
+    .cache-media-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 9px;
+      border-radius: 9px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      margin-bottom: 5px;
+      font-size: 12px;
+    }
+    .cache-media-kind {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      flex-shrink: 0;
+    }
 
     .card {
       padding: 12px;
@@ -1525,6 +1952,15 @@
           </div>
         </div>
         <div class="chat-header-actions">
+          <button class="harness-pill" id="headerHarnessPill" onclick="openAiSettings()" title="切換本機 AI Harness / 模型">
+            <span id="headerHarnessDot" class="harness-dot"></span>
+            <span id="headerHarnessName">偵測本機 Harness...</span>
+          </button>
+          <button class="cmdk-pill" onclick="openCmdK()" title="AI 全局指令與全歷史檢索 (Cmd+K)">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/></svg>
+            <span>AI 指令</span>
+            <span class="cmdk-kbd">⌘K</span>
+          </button>
           <button class="theme-toggle" id="themeToggle" onclick="toggleTheme()" title="切換淺色 / 深色模式">
             <span id="themeIcon"></span>
             <span id="themeLabel">淺色</span>
@@ -1547,11 +1983,28 @@
       <button id="scrollBottomBtn" class="scroll-bottom-btn" onclick="jumpToLatestMessages()">↓ 回到最新訊息</button>
 
       <div class="composer-shell">
+        <div id="smartRepliesBar" class="smart-replies-bar"></div>
         <div class="ai-chips">
-          <button class="ai-chip" onclick="aiSummarizeWeek()">✨ 總結近 7 天</button>
-          <button class="ai-chip" onclick="aiUnreadDigest()">☀️ 未讀早報</button>
-          <button class="ai-chip" onclick="aiBatchTranscribe()">🎙️ 語音轉文字</button>
-          <button class="ai-chip" onclick="aiDraftReply()">✍️ AI 擬回覆</button>
+          <button class="ai-chip" onclick="aiQuickReplies()">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.8 4.8L18.5 9.5l-4.7 1.7L12 16l-1.8-4.8L5.5 9.5l4.7-1.7L12 3z"/></svg>
+            <span>智慧回覆建議</span>
+          </button>
+          <button class="ai-chip" onclick="aiSummarizeWeek()">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h12M4 18h8"/></svg>
+            <span>近 7 天摘要</span>
+          </button>
+          <button class="ai-chip" onclick="aiExtractTodos()">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+            <span>抽取待辦</span>
+          </button>
+          <button class="ai-chip" onclick="aiUnreadDigest()">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2"/></svg>
+            <span>未讀早報</span>
+          </button>
+          <button class="ai-chip" onclick="aiTranslateChat()">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 8l6 6M4 14l6-6 2-3M2 5h12M7 2h1"/><path d="M22 22l-5-10-5 10M14 18h6"/></svg>
+            <span>雙語翻譯</span>
+          </button>
         </div>
 
         <div id="stagedMedia" class="staged-media"></div>
@@ -1565,7 +2018,7 @@
             </div>
             <button class="composer-quote-close" title="取消引用 (Esc)" onclick="clearComposerQuote()">×</button>
           </div>
-          <textarea id="msgInput" rows="2" placeholder="輸入訊息…（輸入 @ 選擇成員，支援拖曳圖片 / 影片 / 檔案，Cmd + Enter 發送）"></textarea>
+          <textarea id="msgInput" rows="2" placeholder="輸入訊息…（@ 提及成員，Cmd+K 呼叫本機 AI，Cmd+Enter 發送）"></textarea>
           <div class="composer-footer">
             <div class="composer-tools">
               <input id="filePicker" type="file" multiple hidden onchange="handleFileSelect(event)" />
@@ -1579,6 +2032,18 @@
               <button class="icon-btn" title="@提及群組成員" onclick="triggerAtButton()">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.92 7.94"/></svg>
               </button>
+              <div class="polish-wrap">
+                <button class="icon-btn" id="polishBtn" title="AI 潤飾目前草稿" onclick="togglePolishMenu(event)">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/></svg>
+                </button>
+                <div id="polishPopover" class="polish-popover">
+                  <button class="polish-opt" onclick="aiPolishDraft('專業得體、簡潔俐落')">潤飾 · 專業得體</button>
+                  <button class="polish-opt" onclick="aiPolishDraft('極簡精煉、一兩句講清重點')">潤飾 · 極簡精煉</button>
+                  <button class="polish-opt" onclick="aiPolishDraft('親切禮貌、有溫度')">潤飾 · 親切禮貌</button>
+                  <button class="polish-opt" onclick="aiPolishDraft('翻譯為自然道地的商務英文')">改寫 · 商務英文</button>
+                  <button class="polish-opt" onclick="aiPolishDraft('翻譯為流暢自然的繁體中文')">改寫 · 繁體中文</button>
+                </div>
+              </div>
             </div>
             <div class="composer-right">
               <label class="dry-toggle">
@@ -1593,55 +2058,90 @@
       </div>
     </main>
 
-    <!-- Right: AI Copilot / Group / Dev Drawer -->
+    <!-- Right: AI Copilot Studio / Group / Dev Drawer -->
     <aside class="right-drawer">
       <div class="drawer-tabs">
-        <button class="dtab active" data-tab="ai" onclick="switchDrawerTab('ai')">✨ AI 助手</button>
+        <button class="dtab active" data-tab="ai" onclick="switchDrawerTab('ai')">AI Studio</button>
         <button class="dtab" data-tab="group" onclick="switchDrawerTab('group')">群組</button>
         <button class="dtab" data-tab="dev" onclick="switchDrawerTab('dev')">開發者</button>
       </div>
 
-      <!-- Tab 1: AI Copilot -->
+      <!-- Tab 1: Local-Harness AI Copilot Studio -->
       <div id="tab-ai" class="drawer-pane active">
         <div class="ai-hero-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
-            <span style="font-size:13px;font-weight:600;">WeCom AI Copilot</span>
-            <button class="ghost-pill" style="padding:2px 9px;font-size:11px;" onclick="openAiSettings()" id="llmBadge">本機摘要模式</button>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <div style="display:flex;align-items:center;gap:9px;min-width:0;">
+              <span class="ai-orb"></span>
+              <div style="min-width:0;">
+                <div style="font-size:13px;font-weight:650;letter-spacing:-0.015em;">Local AI Copilot</div>
+                <div id="aiHeroSub" style="font-size:11px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">本機 Harness 驅動 · 隱私不出機</div>
+              </div>
+            </div>
+            <button class="ghost-pill" style="padding:3px 10px;font-size:11px;flex-shrink:0;" onclick="openAiSettings()">設定</button>
           </div>
+
+          <div class="ai-harness-bar">
+            <span id="sidebarHarnessDot" class="harness-dot"></span>
+            <select id="quickHarnessSelect" class="ai-harness-select" onchange="onQuickHarnessChange(this.value)" title="選擇本機 AI Harness"></select>
+          </div>
+
           <div class="ai-grid">
             <button class="ai-action-tile" onclick="aiSummarizeWeek()">
-              <div class="ai-tile-title">✨ 近 7 天週報</div>
-              <div class="ai-tile-sub">自動翻頁並總結重點</div>
+              <span class="ai-tile-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 6h16M4 12h12M4 18h8"/></svg></span>
+              <div><div class="ai-tile-title">對話摘要</div><div class="ai-tile-sub">近 7 天核心結論</div></div>
+            </button>
+            <button class="ai-action-tile" onclick="aiExtractTodos()">
+              <span class="ai-tile-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span>
+              <div><div class="ai-tile-title">抽取待辦</div><div class="ai-tile-sub">決議與 Action Items</div></div>
             </button>
             <button class="ai-action-tile" onclick="aiUnreadDigest()">
-              <div class="ai-tile-title">☀️ 未讀早報</div>
-              <div class="ai-tile-sub">巡檢未讀並還原視窗</div>
-            </button>
-            <button class="ai-action-tile" onclick="aiBatchTranscribe()">
-              <div class="ai-tile-title">🎙️ 語音轉文字</div>
-              <div class="ai-tile-sub">批次解析語音內容</div>
+              <span class="ai-tile-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2"/></svg></span>
+              <div><div class="ai-tile-title">未讀早報</div><div class="ai-tile-sub">P0/P1/P2 優先分級</div></div>
             </button>
             <button class="ai-action-tile" onclick="aiDraftReply()">
-              <div class="ai-tile-title">✍️ 智能擬草稿</div>
-              <div class="ai-tile-sub">一鍵寫入輸入框待審</div>
+              <span class="ai-tile-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></span>
+              <div><div class="ai-tile-title">智慧擬稿</div><div class="ai-tile-sub">依語氣生成回覆</div></div>
+            </button>
+            <button class="ai-action-tile" onclick="aiBatchTranscribe()">
+              <span class="ai-tile-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg></span>
+              <div><div class="ai-tile-title">語音轉寫</div><div class="ai-tile-sub">批次解析語音列</div></div>
+            </button>
+            <button class="ai-action-tile" onclick="aiShowCachedMedia()">
+              <span class="ai-tile-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="2" y="4" width="20" height="16" rx="2"/><polygon points="10 9 15 12 10 15 10 9"/></svg></span>
+              <div><div class="ai-tile-title">快取媒體</div><div class="ai-tile-sub">零滑鼠瀏覽影片/檔案</div></div>
             </button>
           </div>
         </div>
 
-        <div class="ai-ask-row">
-          <input id="aiAskInput" type="text" placeholder="針對目前聊天內容提問 AI..." onkeydown="if(event.key==='Enter') aiAskQuestion()" />
-          <button class="btn btn-ai" onclick="aiAskQuestion()">問 AI</button>
-        </div>
-
-        <div class="card" style="flex:1;display:flex;flex-direction:column;min-height:0;">
-          <div class="card-title">
-            <span id="aiOutputTitle">AI 輸出結果</span>
-            <div style="display:flex;gap:4px;">
-              <button class="mini-act" onclick="copyAiOutput()">複製</button>
-              <button class="mini-act" onclick="applyAiToComposer()">填入輸入框</button>
+        <div id="aiThread" class="ai-thread">
+          <div class="ai-entry">
+            <div class="ai-entry-head">
+              <span class="ai-entry-title">就緒</span>
+              <span class="ai-entry-meta"><span id="aiWelcomeBadge" class="ai-provider-chip">Local Harness</span></span>
+            </div>
+            <div class="ai-entry-body">
+              <p>直接點選上方技能卡片、滑鼠懸停任一訊息列點擊「譯／AI 回覆」，或按 <code>⌘K</code> 呼叫全局 AI 指令。</p>
+              <p style="color:var(--text-muted);font-size:12px;">支援直接調用本機已安裝的 Claude Code、Codex CLI、GitHub Copilot CLI、Gemini CLI、Ollama 等本地 Harness，無須重複填寫雲端 API Key。</p>
             </div>
           </div>
-          <div id="aiOutput" class="ai-output" style="flex:1;overflow-y:auto;">點擊上方任一 AI 快捷指令，或在輸入框提問即可開始。</div>
+        </div>
+
+        <div class="ai-ask-shell">
+          <div class="ai-ask-row">
+            <input id="aiAskInput" type="text" placeholder="向本機 Harness 提問目前對話或全歷史..." onkeydown="if(event.key==='Enter') aiAskQuestion()" />
+            <button class="btn btn-ai" style="height:30px;padding:0 12px;font-size:12px;" onclick="aiAskQuestion()">送出</button>
+          </div>
+          <div class="ai-ask-opts">
+            <div class="tone-seg" title="AI 回覆語氣">
+              <button class="tone-btn active" data-tone="professional" onclick="setAiTone('professional')">專業</button>
+              <button class="tone-btn" data-tone="concise" onclick="setAiTone('concise')">極簡</button>
+              <button class="tone-btn" data-tone="warm" onclick="setAiTone('warm')">親切</button>
+            </div>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;user-select:none;">
+              <input id="aiShadowMemToggle" type="checkbox" checked style="margin:0;" />
+              <span>跨對話記憶</span>
+            </label>
+          </div>
         </div>
       </div>
 
@@ -1704,26 +2204,82 @@
     <img id="lightboxImg" class="lightbox-img" src="" alt="preview" onclick="event.stopPropagation()" />
   </div>
 
-  <!-- AI Settings Modal -->
+  <!-- Local AI Harness & Engine Studio Modal -->
   <div id="aiSettingsModal" class="modal-backdrop" onclick="closeAiSettings()">
-    <div class="modal-card" onclick="event.stopPropagation()">
-      <div style="font-size:16px;font-weight:600;margin-bottom:4px;">AI 模型設定（選填）</div>
-      <div style="font-size:12px;color:var(--text-secondary);margin-bottom:16px;">留空則使用零延遲的本機摘要模式；填入任意 OpenAI 相容端點（OpenAI / DeepSeek / Gemini / Ollama）即可啟用完整大模型能力。</div>
-      <div class="field">
-        <label>API Base URL</label>
-        <input id="llmBaseUrl" type="text" placeholder="https://api.openai.com/v1 或 http://127.0.0.1:11434/v1" />
+    <div class="modal-card wide" onclick="event.stopPropagation()">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px;">
+        <div style="display:flex;align-items:center;gap:9px;">
+          <span class="ai-orb" style="width:14px;height:14px;"></span>
+          <span style="font-size:16px;font-weight:650;letter-spacing:-0.015em;">本機 AI Harness 設定</span>
+        </div>
+        <button class="ghost-pill" style="padding:3px 10px;font-size:11.5px;" onclick="loadHarnesses(true)">重新掃描本機</button>
       </div>
-      <div class="field">
-        <label>API Key</label>
-        <input id="llmApiKey" type="password" placeholder="sk-...（僅儲存在本機瀏覽器 localStorage）" />
+      <div style="font-size:12px;color:var(--text-secondary);line-height:1.45;">
+        Web 控制台運行於你的本機，優先直接呼叫本機已登入的 AI Harness（免重填 API Key、對話資料僅經本機 CLI）。
       </div>
-      <div class="field">
-        <label>Model</label>
-        <input id="llmModel" type="text" placeholder="gpt-4o-mini / deepseek-chat / qwen2.5" />
+
+      <div id="harnessCardsGrid" class="harness-grid"></div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div class="field" style="margin-bottom:10px;">
+          <label>指定模型（選填，留空用 Harness 預設）</label>
+          <input id="aiModelOverride" type="text" placeholder="如 sonnet / o4-mini / qwen2.5" />
+        </div>
+        <div class="field" style="margin-bottom:10px;">
+          <label>輸出語言</label>
+          <select id="aiLangSelect" style="width:100%;height:36px;border-radius:10px;border:1px solid var(--border);background:var(--bg-input);color:var(--text-primary);padding:0 10px;font-size:13px;outline:none;">
+            <option value="zh-Hant">繁體中文</option>
+            <option value="zh-Hans">简体中文</option>
+            <option value="en">English</option>
+          </select>
+        </div>
       </div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
-        <button class="btn" onclick="clearAiSettings()">恢復本機模式</button>
-        <button class="btn btn-primary" onclick="saveAiSettings()">儲存設定</button>
+
+      <div id="customCmdSection" class="field" style="display:none;">
+        <label>自訂本機 Harness 命令（從 stdin 讀 Prompt，stdout 輸出結果）</label>
+        <input id="aiCustomCmd" type="text" placeholder="例如：llm -m claude-3.5-sonnet 或 fabric -p summarize" />
+      </div>
+
+      <div id="openaiApiSection" style="display:none;padding:12px;border-radius:12px;background:var(--bg-input);border:1px solid var(--border);margin-bottom:12px;">
+        <div style="font-size:12px;font-weight:600;margin-bottom:8px;color:var(--text-secondary);">OpenAI 相容端點設定（僅儲存於本機 ~/.wecom-agent/ai_config.json，權限 0600）</div>
+        <div class="field">
+          <label>API Base URL</label>
+          <input id="llmBaseUrl" type="text" placeholder="https://api.openai.com/v1 或 http://127.0.0.1:11434/v1" />
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div class="field" style="margin-bottom:0;">
+            <label>API Key</label>
+            <input id="llmApiKey" type="password" placeholder="sk-..." />
+          </div>
+          <div class="field" style="margin-bottom:0;">
+            <label>API Model</label>
+            <input id="llmModel" type="text" placeholder="gpt-4o-mini / deepseek-chat" />
+          </div>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:14px;">
+        <button class="btn" onclick="resetAiToAuto()">重設為自動推薦</button>
+        <div style="display:flex;gap:8px;">
+          <button class="btn" onclick="closeAiSettings()">取消</button>
+          <button class="btn btn-primary" onclick="saveAiSettings()">套用設定</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Raycast-style Cmd+K Spotlight AI Command Palette -->
+  <div id="cmdkModal" class="cmdk-backdrop" onclick="closeCmdK()">
+    <div class="cmdk-panel" onclick="event.stopPropagation()">
+      <div class="cmdk-input-row">
+        <span class="ai-orb" style="width:15px;height:15px;"></span>
+        <input id="cmdkInput" type="text" placeholder="輸入 AI 問題、執行技能、搜尋全歷史或切換會話..." oninput="onCmdKInput()" onkeydown="onCmdKKeydown(event)" />
+        <span class="cmdk-kbd">ESC</span>
+      </div>
+      <div id="cmdkList" class="cmdk-list"></div>
+      <div class="cmdk-foot">
+        <span>↑↓ 選擇 · Enter 執行 · 任意文字直接問本機 Harness</span>
+        <span id="cmdkEngineFoot">Local Harness</span>
       </div>
     </div>
   </div>
@@ -1800,40 +2356,189 @@
       if (tab === "dev") loadAudit();
     }
 
-    // --- LLM Settings ---
-    function getLlmConfig() {
-      try { return JSON.parse(localStorage.getItem("wecom_llm") || "{}"); } catch { return {}; }
+    // --- Local Harness & AI Engine State ---
+    let aiDiscovery = { harnesses: [], recommended: "builtin", selected: "auto", resolved: "builtin", installed_local_count: 0 };
+    let aiConfig = { engine: "auto", model: "", custom_command: "", tone: "professional", language: "zh-Hant", llm: { base_url: "", api_key: "", model: "gpt-4o-mini" } };
+    let modalSelectedEngine = "auto";
+    let aiEntriesStore = {}; // entryId -> raw text
+    let aiEntrySeq = 0;
+
+    function getActiveHarnessInfo() {
+      const resolvedId = aiDiscovery.resolved || "builtin";
+      return (aiDiscovery.harnesses || []).find(h => h.id === resolvedId) || { id: "builtin", name: "內建極速摘要", kind: "builtin", available: true };
     }
-    function updateLlmBadge() {
-      const cfg = getLlmConfig();
-      document.getElementById("llmBadge").textContent = cfg.base_url ? `LLM: ${cfg.model || "custom"}` : "本機摘要模式";
+
+    function renderHarnessUI() {
+      const active = getActiveHarnessInfo();
+      const isLocal = active.kind === "local_harness" || active.kind === "local_model";
+      const label = active.name + (aiConfig.model && active.supports_model ? ` · ${aiConfig.model}` : "");
+
+      const hdrName = document.getElementById("headerHarnessName");
+      const hdrDot = document.getElementById("headerHarnessDot");
+      const sbDot = document.getElementById("sidebarHarnessDot");
+      const heroSub = document.getElementById("aiHeroSub");
+      const welcomeBadge = document.getElementById("aiWelcomeBadge");
+      const cmdkFoot = document.getElementById("cmdkEngineFoot");
+
+      if (hdrName) hdrName.textContent = label;
+      if (hdrDot) hdrDot.className = "harness-dot" + (active.id === "builtin" ? " fallback" : "");
+      if (sbDot) sbDot.className = "harness-dot" + (active.id === "builtin" ? " fallback" : "");
+      if (heroSub) {
+        heroSub.textContent = isLocal
+          ? `本機 Harness · ${aiDiscovery.installed_local_count || 0} 個已就緒`
+          : (active.kind === "api" ? "OpenAI 相容端點模式" : "零依賴本機規則模式");
+      }
+      if (welcomeBadge) welcomeBadge.textContent = label;
+      if (cmdkFoot) cmdkFoot.textContent = `引擎：${label}`;
+
+      // Populate inline quick harness selector
+      const sel = document.getElementById("quickHarnessSelect");
+      if (sel) {
+        const recSpec = (aiDiscovery.harnesses || []).find(h => h.id === aiDiscovery.recommended);
+        const recName = recSpec ? recSpec.name : "內建極速摘要";
+        const opts = [`<option value="auto"${aiConfig.engine === "auto" ? " selected" : ""}>自動推薦 (${esc(recName)})</option>`];
+        for (const h of (aiDiscovery.harnesses || [])) {
+          const mark = h.available ? "" : "（未安裝 / 未設定）";
+          const ver = h.version ? ` · ${h.version.slice(0, 22)}` : "";
+          opts.push(`<option value="${esc(h.id)}"${aiConfig.engine === h.id ? " selected" : ""}${(!h.available && h.id !== "openai_api" && h.id !== "custom_cmd") ? " disabled" : ""}>${esc(h.name)}${esc(ver)}${mark}</option>`);
+        }
+        sel.innerHTML = opts.join("");
+      }
+
+      // Sync tone buttons
+      document.querySelectorAll(".tone-btn[data-tone]").forEach(b => {
+        b.classList.toggle("active", b.dataset.tone === (aiConfig.tone || "professional"));
+      });
     }
-    function openAiSettings() {
-      const cfg = getLlmConfig();
-      document.getElementById("llmBaseUrl").value = cfg.base_url || "";
-      document.getElementById("llmApiKey").value = cfg.api_key || "";
-      document.getElementById("llmModel").value = cfg.model || "gpt-4o-mini";
+
+    async function loadHarnesses(refresh = false) {
+      try {
+        const data = await api(`/api/ai/harnesses${refresh ? "?refresh=1" : ""}`);
+        aiDiscovery = data;
+        if (data.config) aiConfig = data.config;
+        renderHarnessUI();
+        if (document.getElementById("aiSettingsModal").classList.contains("show")) {
+          renderHarnessCardsModal();
+        }
+        if (refresh) toast(`已掃描本機：偵測到 ${data.installed_local_count || 0} 個可用 Harness`);
+      } catch (e) {
+        renderHarnessUI();
+      }
+    }
+
+    async function onQuickHarnessChange(val) {
+      if (val === "openai_api" && !(aiConfig.llm && aiConfig.llm.base_url)) {
+        openAiSettings("openai_api");
+        return;
+      }
+      if (val === "custom_cmd" && !aiConfig.custom_command) {
+        openAiSettings("custom_cmd");
+        return;
+      }
+      try {
+        const res = await api("/api/ai/config", { method: "POST", body: JSON.stringify({ engine: val }) });
+        aiDiscovery = res;
+        if (res.config) aiConfig = res.config;
+        renderHarnessUI();
+        toast(`AI 引擎已切換：${getActiveHarnessInfo().name}`);
+      } catch (e) {
+        toast("切換失敗：" + e.message);
+      }
+    }
+
+    async function setAiTone(tone) {
+      aiConfig.tone = tone;
+      renderHarnessUI();
+      try {
+        await api("/api/ai/config", { method: "POST", body: JSON.stringify({ tone }) });
+      } catch (_) {}
+    }
+
+    function renderHarnessCardsModal() {
+      const grid = document.getElementById("harnessCardsGrid");
+      if (!grid) return;
+      const recSpec = (aiDiscovery.harnesses || []).find(h => h.id === aiDiscovery.recommended);
+      const cards = [
+        {
+          id: "auto",
+          name: "自動選擇本機最佳",
+          tagline: `目前自動鎖定：${recSpec ? recSpec.name : "內建極速摘要"}`,
+          available: true,
+          version: `${aiDiscovery.installed_local_count || 0} 個本機 Harness 可用`,
+        },
+        ...(aiDiscovery.harnesses || []),
+      ];
+      grid.innerHTML = cards.map(h => {
+        const isSel = modalSelectedEngine === h.id;
+        const canConfigure = h.id === "openai_api" || h.id === "custom_cmd";
+        const cls = `harness-card${isSel ? " selected" : ""}${(!h.available && !canConfigure) ? " unavailable" : ""}`;
+        const badge = h.available
+          ? `<span class="harness-status-tag ready">已就緒</span>`
+          : (canConfigure ? `<span class="harness-status-tag missing">需設定</span>` : `<span class="harness-status-tag missing">未安裝</span>`);
+        return `
+          <button type="button" class="${cls}" onclick="selectHarnessCard('${esc(h.id)}')">
+            <div class="harness-card-top">
+              <span class="harness-card-name">${esc(h.name)}</span>
+              ${badge}
+            </div>
+            <div class="harness-card-sub">${esc(h.tagline || "")}</div>
+            ${h.version ? `<div class="harness-card-ver">${esc(h.version)}</div>` : ""}
+          </button>
+        `;
+      }).join("");
+
+      document.getElementById("customCmdSection").style.display = modalSelectedEngine === "custom_cmd" ? "block" : "none";
+      document.getElementById("openaiApiSection").style.display = modalSelectedEngine === "openai_api" ? "block" : "none";
+    }
+
+    function selectHarnessCard(id) {
+      modalSelectedEngine = id;
+      renderHarnessCardsModal();
+    }
+
+    function openAiSettings(focusEngine = null) {
+      modalSelectedEngine = focusEngine || aiConfig.engine || "auto";
+      document.getElementById("aiModelOverride").value = aiConfig.model || "";
+      document.getElementById("aiLangSelect").value = aiConfig.language || "zh-Hant";
+      document.getElementById("aiCustomCmd").value = aiConfig.custom_command || "";
+      document.getElementById("llmBaseUrl").value = (aiConfig.llm && aiConfig.llm.base_url) || "";
+      document.getElementById("llmApiKey").value = (aiConfig.llm && aiConfig.llm.api_key) || "";
+      document.getElementById("llmModel").value = (aiConfig.llm && aiConfig.llm.model) || "gpt-4o-mini";
+      renderHarnessCardsModal();
       document.getElementById("aiSettingsModal").classList.add("show");
     }
+
     function closeAiSettings() { document.getElementById("aiSettingsModal").classList.remove("show"); }
-    function saveAiSettings() {
-      const cfg = {
-        base_url: document.getElementById("llmBaseUrl").value.trim(),
-        api_key: document.getElementById("llmApiKey").value.trim(),
-        model: document.getElementById("llmModel").value.trim() || "gpt-4o-mini",
+
+    async function saveAiSettings() {
+      const payload = {
+        engine: modalSelectedEngine,
+        model: document.getElementById("aiModelOverride").value.trim(),
+        language: document.getElementById("aiLangSelect").value,
+        custom_command: document.getElementById("aiCustomCmd").value.trim(),
+        llm: {
+          base_url: document.getElementById("llmBaseUrl").value.trim(),
+          api_key: document.getElementById("llmApiKey").value.trim(),
+          model: document.getElementById("llmModel").value.trim() || "gpt-4o-mini",
+        },
       };
-      localStorage.setItem("wecom_llm", JSON.stringify(cfg));
-      updateLlmBadge();
-      closeAiSettings();
-      toast(cfg.base_url ? `已切換至大模型：${cfg.model}` : "已切換為本機摘要模式");
+      try {
+        const res = await api("/api/ai/config", { method: "POST", body: JSON.stringify(payload) });
+        aiDiscovery = res;
+        if (res.config) aiConfig = res.config;
+        renderHarnessUI();
+        closeAiSettings();
+        toast(`已套用 AI 引擎：${getActiveHarnessInfo().name}`);
+      } catch (e) {
+        toast("儲存失敗：" + e.message);
+      }
     }
-    function clearAiSettings() {
-      localStorage.removeItem("wecom_llm");
-      updateLlmBadge();
-      closeAiSettings();
-      toast("已恢復本機摘要模式");
+
+    async function resetAiToAuto() {
+      modalSelectedEngine = "auto";
+      document.getElementById("aiModelOverride").value = "";
+      await saveAiSettings();
     }
-    updateLlmBadge();
 
     // --- API Wrapper ---
     async function api(url, opts = {}) {
@@ -2708,6 +3413,8 @@
           <div class="msg-actions">
             <button class="mini-act" data-act="quote">引用</button>
             <button class="mini-act" data-act="copy">複製</button>
+            <button class="mini-act" data-act="ai-reply" title="用本機 AI 針對此則擬回覆">AI 回覆</button>
+            ${m.msg_type === "text" ? `<button class="mini-act" data-act="ai-translate" title="用本機 AI 雙語翻譯">譯</button>` : ""}
             ${m.msg_type === "voice" ? `<button class="mini-act" data-act="transcribe">轉文字</button>` : ""}
             ${isMediaMsg ? `<button class="mini-act" data-act="open-wecom">企業微信開啟</button>` : ""}
           </div>
@@ -2769,6 +3476,8 @@
       const act = target.getAttribute("data-act");
       if (act === "quote") quotePrompt(idx);
       else if (act === "copy") copyMsg(idx);
+      else if (act === "ai-reply") aiReplyToMessage(idx);
+      else if (act === "ai-translate") aiTranslateMessage(idx);
       else if (act === "transcribe") transcribeOne(idx);
       else if (act === "open-wecom") openWeComMedia(idx);
       else if (act === "extract-image-zoom") extractMedia(idx, "image", true);
@@ -3295,127 +4004,519 @@
       }
     });
 
-    // --- AI Copilot Workflows ---
-    function setAiOutput(title, text) {
-      document.getElementById("aiOutputTitle").textContent = title;
-      document.getElementById("aiOutput").textContent = text;
+    // --- Local-Harness AI Copilot Workflows, Markdown Renderer & Cmd+K Palette ---
+    function renderMarkdown(md) {
+      const safe = esc(String(md || ""));
+      const lines = safe.split(/\r?\n/);
+      let html = "";
+      let inUl = false;
+      const fmtInline = (s) => s
+        .replace(/`([^`]+)`/g, "<code>$1</code>")
+        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line) {
+          if (inUl) { html += "</ul>"; inUl = false; }
+          continue;
+        }
+        if (/^###\s+/.test(line)) {
+          if (inUl) { html += "</ul>"; inUl = false; }
+          html += `<h3>${fmtInline(line.replace(/^###\s+/, ""))}</h3>`;
+        } else if (/^##\s+/.test(line)) {
+          if (inUl) { html += "</ul>"; inUl = false; }
+          html += `<h3>${fmtInline(line.replace(/^##\s+/, ""))}</h3>`;
+        } else if (/^&gt;\s?/.test(line)) {
+          if (inUl) { html += "</ul>"; inUl = false; }
+          html += `<blockquote>${fmtInline(line.replace(/^&gt;\s?/, ""))}</blockquote>`;
+        } else if (/^[-*]\s+\[\s*[xX ]?\s*\]\s+/.test(line)) {
+          if (!inUl) { html += "<ul>"; inUl = true; }
+          const body = line.replace(/^[-*]\s+\[\s*[xX ]?\s*\]\s+/, "");
+          html += `<li class="ai-todo"><span class="ai-todo-box"></span><span>${fmtInline(body)}</span></li>`;
+        } else if (/^[-*•]\s+/.test(line)) {
+          if (!inUl) { html += "<ul>"; inUl = true; }
+          html += `<li>${fmtInline(line.replace(/^[-*•]\s+/, ""))}</li>`;
+        } else if (/^\d+\.\s+/.test(line)) {
+          if (!inUl) { html += "<ul>"; inUl = true; }
+          html += `<li>${fmtInline(line)}</li>`;
+        } else {
+          if (inUl) { html += "</ul>"; inUl = false; }
+          html += `<p>${fmtInline(line)}</p>`;
+        }
+      }
+      if (inUl) html += "</ul>";
+      return html || "<p>(空白輸出)</p>";
+    }
+
+    function ensureAiDrawerOpen() {
       const shell = document.getElementById("appShell");
       if (shell.classList.contains("drawer-collapsed")) toggleDrawer();
       switchDrawerTab("ai");
     }
 
+    function startAiEntry(title, statusText = "本機 Harness 推理中...") {
+      ensureAiDrawerOpen();
+      const id = `ai_ent_${++aiEntrySeq}`;
+      const thread = document.getElementById("aiThread");
+      const active = getActiveHarnessInfo();
+      const card = document.createElement("div");
+      card.className = "ai-entry";
+      card.id = id;
+      card.innerHTML = `
+        <div class="ai-entry-head">
+          <span class="ai-entry-title">${esc(title)}</span>
+          <span class="ai-entry-meta">
+            <span class="ai-provider-chip">${esc(active.name)}</span>
+            <span class="ai-timer">0.0s</span>
+          </span>
+        </div>
+        <div class="ai-thinking-bar"></div>
+        <div class="ai-entry-body" style="color:var(--text-secondary);font-size:12.5px;">${esc(statusText)}</div>
+      `;
+      thread.prepend(card);
+      thread.scrollTop = 0;
+      const t0 = performance.now();
+      card._timer = setInterval(() => {
+        const el = card.querySelector(".ai-timer");
+        if (el) el.textContent = `${((performance.now() - t0) / 1000).toFixed(1)}s`;
+      }, 150);
+      return id;
+    }
+
+    function finishAiEntry(id, { title = null, provider = "", elapsedMs = null, text = "", customHtml = null, error = null }) {
+      const card = document.getElementById(id);
+      if (!card) return;
+      if (card._timer) { clearInterval(card._timer); card._timer = null; }
+      aiEntriesStore[id] = text || "";
+      const sec = elapsedMs != null ? `${(elapsedMs / 1000).toFixed(1)}s` : "";
+      const headTitle = title ? esc(title) : card.querySelector(".ai-entry-title").textContent;
+      if (error) {
+        card.innerHTML = `
+          <div class="ai-entry-head">
+            <span class="ai-entry-title" style="color:var(--red);">${headTitle}</span>
+            <span class="ai-entry-meta">失敗</span>
+          </div>
+          <div class="ai-entry-body" style="color:var(--red);font-size:12.5px;">${esc(error)}</div>
+        `;
+        return;
+      }
+      const bodyHtml = customHtml !== null ? customHtml : renderMarkdown(text);
+      card.innerHTML = `
+        <div class="ai-entry-head">
+          <span class="ai-entry-title">${headTitle}</span>
+          <span class="ai-entry-meta">
+            ${provider ? `<span class="ai-provider-chip">${esc(provider)}</span>` : ""}
+            ${sec ? `<span>${esc(sec)}</span>` : ""}
+          </span>
+        </div>
+        <div class="ai-entry-body">${bodyHtml}</div>
+        ${text ? `
+          <div class="ai-entry-foot">
+            <button class="mini-act" onclick="copyAiEntry('${id}')">複製</button>
+            <button class="mini-act" onclick="applyAiEntry('${id}')">填入輸入框</button>
+            <button class="mini-act" onclick="draftAiEntry('${id}')">存為草稿</button>
+          </div>
+        ` : ""}
+      `;
+    }
+
+    function copyAiEntry(id) {
+      const txt = aiEntriesStore[id] || "";
+      if (navigator.clipboard) navigator.clipboard.writeText(txt).catch(() => {});
+      toast("已複製 AI 結果");
+    }
+    function applyAiEntry(id) {
+      const txt = aiEntriesStore[id] || "";
+      const inp = document.getElementById("msgInput");
+      inp.value = txt;
+      inp.focus();
+      toast("已填入輸入框");
+    }
+    async function draftAiEntry(id) {
+      const txt = aiEntriesStore[id] || "";
+      if (!txt) return;
+      try {
+        await api("/api/messages/draft", { method: "POST", body: JSON.stringify({ target: currentChat, content: txt }) });
+        toast("已背景寫入企業微信草稿");
+      } catch (e) {
+        toast("寫入草稿失敗：" + e.message);
+      }
+    }
+
+    async function callWebAi(body) {
+      return await api("/api/ai/run", {
+        method: "POST",
+        body: JSON.stringify({
+          chat: currentChat,
+          messages: currentMessages,
+          tone: aiConfig.tone || "professional",
+          language: aiConfig.language || "zh-Hant",
+          ...body,
+        }),
+      });
+    }
+
     async function aiSummarizeWeek() {
-      setAiOutput("✨ 近 7 天總結", "正在自動翻頁拉取近 7 天聊天記錄並分析...");
+      const eid = startAiEntry("近 7 天對話摘要", "正在拉取近 7 天紀錄並交由本機 Harness 深度總結...");
       try {
         const hist = await api("/api/messages/list_since", {
           method: "POST",
           body: JSON.stringify({ days: 7, max_pages: 5, limit: 150 }),
         });
-        const ai = await api("/api/ai/run", {
-          method: "POST",
-          body: JSON.stringify({
-            mode: "summarize",
-            chat: hist.chat || currentChat,
-            messages: hist.messages || [],
-            llm: getLlmConfig(),
-          }),
+        const ai = await callWebAi({
+          mode: "summarize",
+          chat: hist.chat || currentChat,
+          messages: hist.messages || currentMessages,
         });
-        setAiOutput(`✨ 近 7 天總結（${ai.provider}）`, ai.text);
+        finishAiEntry(eid, { title: `近 7 天摘要 · ${hist.chat || currentChat}`, provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text });
       } catch (e) {
-        setAiOutput("總結失敗", e.message);
+        finishAiEntry(eid, { error: e.message });
+      }
+    }
+
+    async function aiExtractTodos() {
+      const eid = startAiEntry(`抽取待辦 · ${currentChat}`, "本機 Harness 正在解析決議與 Action Items...");
+      try {
+        const ai = await callWebAi({ mode: "todos" });
+        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text });
+      } catch (e) {
+        finishAiEntry(eid, { error: e.message });
       }
     }
 
     async function aiUnreadDigest() {
-      setAiOutput("☀️ 未讀早報", "正在巡檢未讀會話並整理摘要（完成後將自動還原原視窗）...");
+      const eid = startAiEntry("AI 未讀早報", "正在背景巡檢未讀會話並依 P0/P1/P2 優先級歸納...");
       try {
-        const dig = await api("/api/sessions/digest", {
-          method: "POST",
-          body: JSON.stringify({ max_chats: 8, messages_per_chat: 8, include_muted: false, restore_chat: true }),
-        });
-        if (!dig.chats || !dig.chats.length) {
-          setAiOutput("☀️ 未讀早報", "目前沒有未讀訊息，一切清淨！");
-          return;
-        }
-        const combined = dig.chats.map(c =>
-          `【${c.chat}】(${c.unread} 未讀)\n` + c.messages.slice(-5).map(m => `  - ${m.content}`).join("\n")
-        ).join("\n\n");
-        setAiOutput(`☀️ 未讀早報（${dig.unread_count} 個會話）`, combined);
+        const ai = await callWebAi({ mode: "unread_brief", messages: [] });
+        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text });
       } catch (e) {
-        setAiOutput("早報失敗", e.message);
+        finishAiEntry(eid, { error: e.message });
       }
     }
 
     async function aiBatchTranscribe() {
-      setAiOutput("🎙️ 批次語音轉文字", "正在逐則觸發企業微信語音轉文字...");
+      const eid = startAiEntry("批次語音轉寫", "正在解析本會話語音訊息...");
       try {
         const res = await api("/api/messages/transcribe_batch", {
           method: "POST",
           body: JSON.stringify({ max_count: 8 }),
         });
         if (!res.results || !res.results.length) {
-          setAiOutput("🎙️ 批次語音轉文字", "目前視窗中沒有語音訊息。");
+          finishAiEntry(eid, { provider: "WeCom ASR", text: "目前視窗中沒有語音訊息。" });
           return;
         }
-        const text = res.results.map(r => r.ok ? `#${r.msg_index}: ${r.text}` : `#${r.msg_index}: (失敗) ${r.error}`).join("\n\n");
-        setAiOutput(`🎙️ 已轉譯 ${res.count} 則語音`, text);
+        const text = res.results.map(r => r.ok ? `- **#${r.msg_index}**：${r.text}` : `- **#${r.msg_index}**：(失敗) ${r.error}`).join("\n");
+        finishAiEntry(eid, { title: `已轉譯 ${res.count} 則語音`, provider: "WeCom ASR", text });
       } catch (e) {
-        setAiOutput("語音轉文字失敗", e.message);
+        finishAiEntry(eid, { error: e.message });
       }
     }
 
-    async function aiDraftReply() {
-      setAiOutput("✍️ AI 智能擬回覆", "正在根據近期對話生成建議回覆...");
+    async function aiDraftReply(targetMessage = null) {
+      const label = targetMessage ? `針對訊息擬回覆` : `智慧擬稿 · ${currentChat}`;
+      const eid = startAiEntry(label, "正在以指定語氣草擬回覆...");
       try {
-        const ai = await api("/api/ai/run", {
-          method: "POST",
-          body: JSON.stringify({
-            mode: "draft",
-            chat: currentChat,
-            messages: currentMessages,
-            llm: getLlmConfig(),
-          }),
-        });
-        setAiOutput(`✍️ 建議回覆（${ai.provider}）`, ai.text);
+        const ai = await callWebAi({ mode: "draft", target_message: targetMessage });
+        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text });
       } catch (e) {
-        setAiOutput("擬稿失敗", e.message);
+        finishAiEntry(eid, { error: e.message });
       }
     }
 
-    async function aiAskQuestion() {
+    async function aiQuickReplies() {
+      const bar = document.getElementById("smartRepliesBar");
+      bar.classList.add("show");
+      bar.innerHTML = `<span style="font-size:11.5px;color:var(--text-muted);padding:3px 4px;">本機 ${esc(getActiveHarnessInfo().name)} 正在生成 3 則上下文建議回覆...</span>`;
+      try {
+        const ai = await callWebAi({ mode: "quick_replies" });
+        const list = ai.quick_replies || [];
+        if (!list.length) {
+          bar.classList.remove("show");
+          toast("暫無建議回覆");
+          return;
+        }
+        bar._replies = list;
+        bar.innerHTML = list.map((r, i) => `
+          <button class="smart-reply-pill" onclick="pickSmartReply(${i})" title="${esc(r.text)}">
+            <span class="smart-reply-tag">${esc(r.label)}</span>
+            <span class="smart-reply-txt">${esc(r.text)}</span>
+          </button>
+        `).join("") + `<button class="mini-act" onclick="document.getElementById('smartRepliesBar').classList.remove('show')" title="關閉">×</button>`;
+      } catch (e) {
+        bar.classList.remove("show");
+        toast("生成建議回覆失敗：" + e.message);
+      }
+    }
+
+    function pickSmartReply(i) {
+      const bar = document.getElementById("smartRepliesBar");
+      const item = (bar._replies || [])[i];
+      if (!item) return;
+      const inp = document.getElementById("msgInput");
+      inp.value = item.text;
+      inp.focus();
+      toast(`已填入「${item.label}」`);
+    }
+
+    function togglePolishMenu(e) {
+      if (e) e.stopPropagation();
+      document.getElementById("polishPopover").classList.toggle("show");
+    }
+    document.addEventListener("click", (e) => {
+      const pop = document.getElementById("polishPopover");
+      if (pop && pop.classList.contains("show") && !e.target.closest(".polish-wrap")) {
+        pop.classList.remove("show");
+      }
+    });
+
+    async function aiPolishDraft(stylePrompt) {
+      document.getElementById("polishPopover").classList.remove("show");
+      const inp = document.getElementById("msgInput");
+      const raw = inp.value.trim();
+      if (!raw) {
+        toast("請先在輸入框輸入一段草稿再潤飾");
+        inp.focus();
+        return;
+      }
+      toast(`本機 ${getActiveHarnessInfo().name} 正在潤飾草稿...`);
+      try {
+        const ai = await callWebAi({
+          mode: "polish",
+          prompt: stylePrompt,
+          target_message: { content: raw },
+        });
+        if (ai.text) {
+          inp.value = ai.text;
+          inp.focus();
+          toast(`潤飾完成（${ai.provider}）`);
+        }
+      } catch (e) {
+        toast("潤飾失敗：" + e.message);
+      }
+    }
+
+    async function aiTranslateChat() {
+      const eid = startAiEntry(`雙語翻譯 · ${currentChat}`, "正在翻譯近期重點對話...");
+      try {
+        const ai = await callWebAi({ mode: "translate" });
+        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text });
+      } catch (e) {
+        finishAiEntry(eid, { error: e.message });
+      }
+    }
+
+    async function aiTranslateMessage(idx) {
+      const m = (currentMessages || []).find(x => x.index === idx);
+      if (!m || !m.content) { toast("此訊息沒有可翻譯文字"); return; }
+      const eid = startAiEntry(`翻譯訊息 #${idx}`, "本機 Harness 翻譯中...");
+      try {
+        const ai = await callWebAi({ mode: "translate", target_message: m });
+        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text });
+      } catch (e) {
+        finishAiEntry(eid, { error: e.message });
+      }
+    }
+
+    async function aiReplyToMessage(idx) {
+      const m = (currentMessages || []).find(x => x.index === idx);
+      if (!m) return;
+      await aiDraftReply(m);
+    }
+
+    async function aiShowCachedMedia() {
+      const eid = startAiEntry("本機快取媒體（零滑鼠）", "正在讀取本機明文快取索引...");
+      try {
+        const data = await api("/v1/execute", {
+          method: "POST",
+          body: JSON.stringify({ action: "media.cache.list", params: { include_duration: true, limit: 16 } }),
+        });
+        const items = (data && data.media) || [];
+        if (!items.length) {
+          finishAiEntry(eid, { provider: "Local Cache", text: "目前未偵測到本機明文快取媒體檔案。" });
+          return;
+        }
+        window._aiCachedMediaPaths = items.map(it => it.path || "");
+        const fmtSize = (b) => b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`;
+        const html = items.map((it, idx) => {
+          const dur = it.duration_seconds ? ` · ${Math.round(it.duration_seconds)}s` : "";
+          return `
+            <div class="cache-media-item">
+              <div style="min-width:0;display:flex;align-items:center;gap:7px;">
+                <span class="cache-media-kind">${esc(it.kind || "file")}</span>
+                <div style="min-width:0;">
+                  <div style="font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:190px;" title="${esc(it.filename)}">${esc(it.filename)}</div>
+                  <div style="font-size:10.5px;color:var(--text-muted);">${fmtSize(it.size_bytes || 0)}${dur} · ${esc((it.mtime || "").slice(5, 16))}</div>
+                </div>
+              </div>
+              <button class="mini-act" onclick="copyCachedMediaPath(${idx})">路徑</button>
+            </div>
+          `;
+        }).join("");
+        finishAiEntry(eid, {
+          title: `本機快取媒體（最新 ${items.length} 筆）`,
+          provider: "0 滑鼠直讀",
+          text: items.map(i => `[${i.kind}] ${i.filename} -> ${i.path}`).join("\n"),
+          customHtml: html,
+        });
+      } catch (e) {
+        finishAiEntry(eid, { error: e.message });
+      }
+    }
+
+    function copyCachedMediaPath(idx) {
+      const p = (window._aiCachedMediaPaths || [])[idx] || "";
+      if (p && navigator.clipboard) navigator.clipboard.writeText(p).catch(() => {});
+      toast("已複製本機路徑");
+    }
+
+    async function aiAskQuestion(customQ = null) {
       const inp = document.getElementById("aiAskInput");
-      const q = inp.value.trim();
+      const q = (customQ !== null ? customQ : inp.value).trim();
       if (!q) return;
-      setAiOutput(`✨ 提問：${q}`, "AI 思考中...");
+      if (customQ === null) inp.value = "";
+      const useMem = !!document.getElementById("aiShadowMemToggle")?.checked;
+      const eid = startAiEntry(q.slice(0, 32), `正在由 ${getActiveHarnessInfo().name} 結合對話脈絡推理...`);
       try {
-        const ai = await api("/api/ai/run", {
-          method: "POST",
-          body: JSON.stringify({
-            mode: "ask",
-            chat: currentChat,
-            messages: currentMessages,
-            prompt: q,
-            llm: getLlmConfig(),
-          }),
-        });
-        setAiOutput(`✨ 回答（${ai.provider}）`, ai.text);
-        inp.value = "";
+        const ai = await callWebAi({ mode: "ask", prompt: q, include_shadow_search: useMem });
+        finishAiEntry(eid, { provider: ai.provider, elapsedMs: ai.elapsed_ms, text: ai.text });
       } catch (e) {
-        setAiOutput("提問失敗", e.message);
+        finishAiEntry(eid, { error: e.message });
       }
     }
 
-    function copyAiOutput() {
-      const txt = document.getElementById("aiOutput").textContent;
-      if (navigator.clipboard) navigator.clipboard.writeText(txt).catch(() => {});
-      toast("已複製 AI 輸出");
+    // --- Raycast-style Cmd+K Spotlight Command Palette ---
+    let cmdkItems = [];
+    let cmdkActiveIdx = 0;
+    let cmdkSearchTimer = null;
+
+    const CMDK_STATIC_ACTIONS = [
+      { id: "sum", title: "總結目前會話（近 7 天）", sub: "透過本機 Harness 產出核心結論與待辦", tag: "AI 技能", run: () => aiSummarizeWeek() },
+      { id: "todo", title: "抽取待辦與決議事項", sub: "產出帶核取方塊的 Action Items 清單", tag: "AI 技能", run: () => aiExtractTodos() },
+      { id: "unread", title: "生成 AI 未讀早報（P0/P1/P2）", sub: "背景巡檢未讀並按緊急程度排序", tag: "AI 技能", run: () => aiUnreadDigest() },
+      { id: "qr", title: "生成 3 則智慧回覆建議", sub: "在輸入框上方顯示可一鍵填入的回覆氣泡", tag: "AI 技能", run: () => aiQuickReplies() },
+      { id: "trans", title: "雙語翻譯目前會話", sub: "中英自動雙向精準翻譯", tag: "AI 技能", run: () => aiTranslateChat() },
+      { id: "media", title: "瀏覽本機快取媒體（影片 / 圖片 / 檔案）", sub: "零滑鼠、零焦點直讀企業微信明文快取", tag: "零 UI", run: () => aiShowCachedMedia() },
+      { id: "harness", title: "切換本機 AI Harness / 模型設定", sub: "選擇 Claude Code / Codex / Copilot / Ollama / API", tag: "引擎", run: () => openAiSettings() },
+    ];
+
+    function openCmdK() {
+      const m = document.getElementById("cmdkModal");
+      m.classList.add("show");
+      const inp = document.getElementById("cmdkInput");
+      inp.value = "";
+      cmdkActiveIdx = 0;
+      renderCmdKList("");
+      setTimeout(() => inp.focus(), 20);
     }
-    function applyAiToComposer() {
-      const txt = document.getElementById("aiOutput").textContent;
-      document.getElementById("msgInput").value = txt;
-      document.getElementById("msgInput").focus();
-      toast("已填入發送輸入框");
+    function closeCmdK() { document.getElementById("cmdkModal").classList.remove("show"); }
+
+    function onCmdKInput() {
+      const q = document.getElementById("cmdkInput").value.trim();
+      cmdkActiveIdx = 0;
+      renderCmdKList(q);
+      clearTimeout(cmdkSearchTimer);
+      if (q.length >= 2) {
+        cmdkSearchTimer = setTimeout(async () => {
+          try {
+            const res = await api(`/api/shadow/search?q=${encodeURIComponent(q)}&limit=5`);
+            if (document.getElementById("cmdkInput").value.trim() === q && res && res.results && res.results.length) {
+              renderCmdKList(q, res.results);
+            }
+          } catch (_) {}
+        }, 140);
+      }
     }
+
+    function renderCmdKList(q, shadowHits = []) {
+      const ql = q.toLowerCase();
+      const items = [];
+      let html = "";
+
+      if (q) {
+        items.push({ title: `直接問 ${getActiveHarnessInfo().name}：「${q}」`, sub: "結合目前對話與跨對話 Shadow 記憶回答", tag: "Enter 提問", run: () => aiAskQuestion(q) });
+        html += `<div class="cmdk-section">本機 AI 直接提問</div>`;
+        html += renderCmdKItemHtml(items[items.length - 1], items.length - 1);
+      }
+
+      const matchedActs = CMDK_STATIC_ACTIONS.filter(a => !ql || a.title.toLowerCase().includes(ql) || a.sub.toLowerCase().includes(ql));
+      if (matchedActs.length) {
+        html += `<div class="cmdk-section">AI 技能與操作</div>`;
+        for (const a of matchedActs) {
+          items.push(a);
+          html += renderCmdKItemHtml(a, items.length - 1);
+        }
+      }
+
+      const matchedSessions = sessionsCache.filter(s => !ql || s.name.toLowerCase().includes(ql)).slice(0, q ? 6 : 4);
+      if (matchedSessions.length) {
+        html += `<div class="cmdk-section">快速切換會話</div>`;
+        for (const s of matchedSessions) {
+          const it = { title: s.name, sub: s.preview || "切換至此會話", tag: s.unread ? `${s.unread} 未讀` : "會話", run: () => switchChat(s.name, s.index) };
+          items.push(it);
+          html += renderCmdKItemHtml(it, items.length - 1);
+        }
+      }
+
+      if (shadowHits.length) {
+        html += `<div class="cmdk-section">全歷史記憶命中（Shadow FTS5）</div>`;
+        for (const h of shadowHits) {
+          const it = { title: `${h.chat} · ${h.sender || "訊息"}`, sub: h.content || "", tag: h.time || "命中", run: () => switchChat(h.chat) };
+          items.push(it);
+          html += renderCmdKItemHtml(it, items.length - 1);
+        }
+      }
+
+      cmdkItems = items;
+      if (cmdkActiveIdx >= cmdkItems.length) cmdkActiveIdx = Math.max(0, cmdkItems.length - 1);
+      document.getElementById("cmdkList").innerHTML = html || `<div style="padding:20px;text-align:center;color:var(--text-muted);font-size:13px;">沒有符合的項目</div>`;
+    }
+
+    function renderCmdKItemHtml(it, idx) {
+      return `
+        <div class="cmdk-item${idx === cmdkActiveIdx ? " active" : ""}" onclick="runCmdKIndex(${idx})">
+          <div style="min-width:0;">
+            <div class="cmdk-item-title">${esc(it.title)}</div>
+            <div class="cmdk-item-sub">${esc(it.sub || "")}</div>
+          </div>
+          <span class="cmdk-item-tag">${esc(it.tag || "")}</span>
+        </div>
+      `;
+    }
+
+    function runCmdKIndex(idx) {
+      const it = cmdkItems[idx];
+      if (!it) return;
+      closeCmdK();
+      it.run();
+    }
+
+    function onCmdKKeydown(e) {
+      if (e.key === "Escape") { e.preventDefault(); closeCmdK(); return; }
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        cmdkActiveIdx = (cmdkActiveIdx + 1) % Math.max(1, cmdkItems.length);
+        document.querySelectorAll("#cmdkList .cmdk-item").forEach((el, i) => el.classList.toggle("active", i === cmdkActiveIdx));
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        cmdkActiveIdx = (cmdkActiveIdx - 1 + Math.max(1, cmdkItems.length)) % Math.max(1, cmdkItems.length);
+        document.querySelectorAll("#cmdkList .cmdk-item").forEach((el, i) => el.classList.toggle("active", i === cmdkActiveIdx));
+        return;
+      }
+      if (e.key === "Enter") {
+        e.preventDefault();
+        runCmdKIndex(cmdkActiveIdx);
+      }
+    }
+
+    document.addEventListener("keydown", (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        const m = document.getElementById("cmdkModal");
+        if (m.classList.contains("show")) closeCmdK();
+        else openCmdK();
+      }
+    });
 
     // --- Group, Listeners & Dev ---
     async function loadGroupInfo() {
@@ -3698,6 +4799,7 @@
     }
 
     loadSchema();
+    loadHarnesses(false);
     refreshAll();
     connectSSE();
   </script>

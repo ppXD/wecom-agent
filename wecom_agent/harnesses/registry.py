@@ -449,10 +449,27 @@ def run_doctor(
     }
     if sys.platform == "darwin":
         try:
+            import threading
             from ..adapters.wecom_mac import ax
 
-            os_checks["accessibility_trusted"] = ax.is_trusted()
-            os_checks["screen_capture_trusted"] = ax.has_screen_capture_permission()
+            perm_res: Dict[str, Any] = {}
+
+            def _probe_mac_perms() -> None:
+                try:
+                    perm_res["accessibility_trusted"] = ax.is_trusted()
+                    perm_res["screen_capture_trusted"] = ax.has_screen_capture_permission()
+                except Exception as exc:
+                    perm_res["accessibility_error"] = str(exc)
+
+            t = threading.Thread(target=_probe_mac_perms, daemon=True)
+            t.start()
+            t.join(timeout=2.0)
+            if t.is_alive():
+                os_checks["accessibility_trusted"] = None
+                os_checks["screen_capture_trusted"] = None
+                os_checks["accessibility_warning"] = "macOS TCC permission check timed out (screen locked or headless session)"
+            else:
+                os_checks.update(perm_res)
         except Exception as exc:
             os_checks["accessibility_error"] = str(exc)
 
