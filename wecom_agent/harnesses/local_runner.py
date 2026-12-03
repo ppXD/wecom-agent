@@ -190,7 +190,7 @@ def _probe_version(binary: str) -> str:
             check=False,
         )
         out = (proc.stdout or proc.stderr or "").strip().splitlines()
-        return _strip_ansi(out[0])[:60] if out else ""
+        return _strip_ansi(out[0]).rstrip(".")[:60] if out else ""
     except Exception:
         return ""
 
@@ -696,6 +696,8 @@ def run_local_harness_cli(
             bin_path,
             "-p",
             "--no-session-persistence",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
             "--output-format",
             "text",
             "--tools",
@@ -726,6 +728,7 @@ def run_local_harness_cli(
             cmd = [
                 bin_path,
                 "exec",
+                "--ignore-user-config",
                 "--skip-git-repo-check",
                 "--ephemeral",
                 "--sandbox",
@@ -757,7 +760,7 @@ def run_local_harness_cli(
         bin_path = _find_binary(("copilot",))
         if not bin_path:
             raise RuntimeError("本機未找到 `copilot` (GitHub Copilot CLI)。")
-        cmd = [bin_path, "-p", combined_prompt, "-s", "--no-custom-instructions"]
+        cmd = [bin_path, "-p", combined_prompt, "-s", "--no-custom-instructions", "--disable-builtin-mcps"]
         if model:
             cmd.extend(["--model", model])
         proc = subprocess.run(
