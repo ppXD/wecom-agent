@@ -363,6 +363,50 @@ class TestWeComMacAdapterRealLogic(unittest.TestCase):
         self.assertEqual(msgs[1].quote["card"]["subtitle"], "27K")
         self.assertEqual(msgs[1].quote["card"]["file_type"], "ppt")
 
+    def test_same_minute_burst_videos_parse_duration_below_play_icon_and_refuse_blind_guess(self) -> None:
+        """Exact reproduction of live MARS.PENG burst: 2nd video has no time divider, only '00:03' below play icon."""
+        fake_ax = FakeAXBackend()
+        rows = [
+            # Row 0: First video with time divider '21:12' ABOVE play icon and duration '00:03' BELOW play icon
+            _make_row(
+                [
+                    FakeAXNode("AXImage", pos=(2458.5, 503.0), size=(30.0, 30.0)),
+                    FakeAXNode("AXStaticText", value="21:12", pos=(1890.5, 471.0), size=(31.5, 18.0)),
+                    FakeAXNode("AXImage", description="wwsecurity play action play 40", pos=(2268.5, 603.0), size=(42.0, 42.0)),
+                    FakeAXNode("AXStaticText", value="00:03", pos=(2404.5, 719.0), size=(36.0, 18.0)),
+                ],
+                y=464.0,
+            ),
+            # Row 1: Same-minute 2nd burst video — NO time divider, only '00:03' duration badge BELOW play icon!
+            _make_row(
+                [
+                    FakeAXNode("AXImage", pos=(2458.5, 759.0), size=(30.0, 30.0)),
+                    FakeAXNode("AXImage", description="wwsecurity play action play 40", pos=(2268.5, 859.0), size=(42.0, 42.0)),
+                    FakeAXNode("AXStaticText", value="00:03", pos=(2404.5, 975.0), size=(36.0, 18.0)),
+                ],
+                y=752.0,
+            ),
+        ]
+        ad, _ = _make_adapter(fake_ax, rows, chat_title="MARS.PENG(5M-IS-AI SaaS)", is_group=False)
+        with mock.patch("wecom_agent.adapters.wecom_mac.adapter.ax", fake_ax):
+            msgs = ad.get_messages(limit=0)
+        self.assertEqual(len(msgs), 2)
+        self.assertEqual(msgs[0].msg_type, "video")
+        self.assertEqual(msgs[0].time, "21:12")
+        self.assertEqual(msgs[0].content, "[影片 00:03]")
+        # Critical regression assertion: Row 1 must put '00:03' in duration (NOT in time!)
+        self.assertEqual(msgs[1].msg_type, "video")
+        self.assertEqual(msgs[1].time, "")
+        self.assertEqual(msgs[1].content, "[影片 00:03]")
+
+        # Safety regression: `_try_extract_from_local_index` must NEVER blindly grab an unrelated video
+        # when BOTH duration is missing ("[影片]") AND since_ts is None!
+        mock_idx = mock.MagicMock()
+        mock_idx.resolve_recent_video.return_value = {"path": "/tmp/unrelated_90s.mov", "kind": "video"}
+        ad._local_index = mock_idx
+        self.assertIsNone(ad._try_extract_from_local_index("[影片 ]", "/tmp/out", since_ts=None))
+        mock_idx.resolve_recent_video.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

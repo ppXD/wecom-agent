@@ -1084,6 +1084,8 @@ class WeComMacAdapter(BaseIMAdapter):
                 sender_btn_title = ""
                 small_icon_btns: List[Tuple[Tuple[float, float], Tuple[float, float]]] = []
                 empty_btns_all: List[Tuple[Optional[Tuple[float, float]], Optional[Tuple[float, float]]]] = []
+                static_text_entries: List[Tuple[str, Optional[Tuple[float, float]]]] = []
+                play_icon_y: Optional[float] = None
                 has_any_2x2_btn = False
                 quote_btn_bottom: Optional[float] = None
                 extra_img_count = 0
@@ -1101,10 +1103,13 @@ class WeComMacAdapter(BaseIMAdapter):
                         v = str(attrs.get("AXValue") or "").strip()
                         if v:
                             static_texts.append(v)
+                            static_text_entries.append((v, attrs.get("AXPosition")))
                     elif role == "AXImage":
                         d = str(attrs.get("AXDescription") or "").strip()
                         if d:
                             img_descs.append(d)
+                            if "play action" in d.lower() and attrs.get("AXPosition") and play_icon_y is None:
+                                play_icon_y = float(attrs["AXPosition"][1])
                         sz = attrs.get("AXSize")
                         if sz:
                             w, h = sz
@@ -1337,10 +1342,30 @@ class WeComMacAdapter(BaseIMAdapter):
                         voice_side = False
                 elif any("play action" in d.lower() for d in img_descs):
                     msg_type = "video"
-                    dur_candidates = [t for t in non_ts_texts if re.match(r"^\d+:\d+$", t)]
-                    if not dur_candidates and len(ts_candidates) >= 2 and re.match(r"^\d{1,2}:\d{2}$", ts_candidates[-1]):
-                        dur_candidates = [ts_candidates[-1]]
-                    dur = dur_candidates[-1] if dur_candidates else (non_ts_texts[-1] if non_ts_texts else "")
+                    _dur_re = re.compile(r"^\d{1,2}:\d{2}(?::\d{2})?$")
+                    # On macOS WeCom, the time divider sits ABOVE the play icon while the video duration badge sits BELOW it.
+                    # Same-minute burst videos have NO time divider, so their only `MM:SS` text is the duration badge!
+                    dur_below_play = [
+                        t
+                        for t, pt in static_text_entries
+                        if _dur_re.match(t) and pt is not None and play_icon_y is not None and pt[1] > play_icon_y
+                    ]
+                    divider_above_play = [
+                        t
+                        for t, pt in static_text_entries
+                        if is_timestamp_text(t) and (pt is None or play_icon_y is None or pt[1] < play_icon_y)
+                    ]
+                    if dur_below_play:
+                        dur = dur_below_play[-1]
+                        ts = divider_above_play[0] if divider_above_play else ""
+                    else:
+                        dur_candidates = [t for t in non_ts_texts if _dur_re.match(t)]
+                        if not dur_candidates and len(ts_candidates) >= 2 and _dur_re.match(ts_candidates[-1]):
+                            dur_candidates = [ts_candidates[-1]]
+                        elif not dur_candidates and len(ts_candidates) == 1 and re.match(r"^0\d:\d{2}$", ts_candidates[0]):
+                            dur_candidates = [ts_candidates[0]]
+                            ts = ""
+                        dur = dur_candidates[-1] if dur_candidates else (non_ts_texts[-1] if non_ts_texts else "")
                     content = f"[影片 {dur}]".strip()
                     row_pt = ax.get_point(row)
                     row_sz = ax.get_size(row)
@@ -2220,15 +2245,17 @@ class WeComMacAdapter(BaseIMAdapter):
                     exclude_paths=exclude_paths,
                 )
         # 2. Video bubble: "[影片 01:24]" / "[视频 00:45]" -> match MP4/MOV `mvhd` duration + recency
+        #    Safety: require EITHER a parsed duration OR an explicit `since_ts` window so we never grab an unrelated old video!
         elif re.search(r"\[(?:影片|视频|Video)\b", raw_text, re.IGNORECASE):
             dur_s = parse_bubble_duration_seconds(raw_text)
-            hit = self._get_local_index().resolve_recent_video(
-                duration_seconds=dur_s,
-                duration_tolerance=2.5,
-                since_ts=since_ts,
-                exclude_paths=exclude_paths,
-            )
-            source_tag = "local_video_cache"
+            if dur_s is not None or since_ts is not None:
+                hit = self._get_local_index().resolve_recent_video(
+                    duration_seconds=dur_s,
+                    duration_tolerance=2.5,
+                    since_ts=since_ts,
+                    exclude_paths=exclude_paths,
+                )
+                source_tag = "local_video_cache"
         # 3. Image bubble: "[圖片 ...]" / "[图片 ...]" when `since_ts` narrows the arrival window
         elif since_ts is not None and re.search(r"\[(?:圖片|图片|Image)\b", raw_text, re.IGNORECASE):
             hit = self._get_local_index().resolve_recent_image(since_ts=since_ts, exclude_paths=exclude_paths)
@@ -2347,20 +2374,22 @@ class WeComMacAdapter(BaseIMAdapter):
         allow_ui_fallback: bool = True,
         since_ts: Optional[float] = None,
         exclude_paths: Optional[Sequence[str]] = None,
+        skip_local_index: bool = False,
     ) -> Dict[str, Any]:
         """Extract cached files/videos/images/voices via plaintext local cache first (zero mouse/UI), with context-preserving fallback."""
         import mimetypes
         import uuid
         from pathlib import Path
 
-        idx_hit = self._try_extract_from_local_index(
-            expected_content,
-            out_dir,
-            since_ts=since_ts,
-            exclude_paths=exclude_paths,
-        )
-        if idx_hit is not None:
-            return idx_hit
+        if not skip_local_index:
+            idx_hit = self._try_extract_from_local_index(
+                expected_content,
+                out_dir,
+                since_ts=since_ts,
+                exclude_paths=exclude_paths,
+            )
+            if idx_hit is not None:
+                return idx_hit
         if not allow_ui_fallback:
             raise IMAdapterError(
                 "本地明文快取未命中符合條件的媒體檔案，且已設定 allow_ui_fallback=false（不操作鼠標與視窗）。",
@@ -2424,8 +2453,11 @@ class WeComMacAdapter(BaseIMAdapter):
                     ax.clear_clipboard()
                     chosen = self._open_row_context_menu(row, mid_x, ["复制", "複製", "Copy"])
                     if chosen:
-                        time.sleep(0.45)
-                        extracted = ax.read_clipboard_media(out_dir)
+                        for delay_s in (0.25, 0.20, 0.25):
+                            time.sleep(delay_s)
+                            extracted = ax.read_clipboard_media(out_dir)
+                            if extracted.get("kind") in ("video", "image", "audio", "file"):
+                                break
 
                     if extracted.get("kind") in ("video", "image", "audio", "file"):
                         p_str = str(extracted.get("path") or "")
@@ -2446,8 +2478,11 @@ class WeComMacAdapter(BaseIMAdapter):
                             "path": str(snap_path),
                             "stored_name": snap_path.name,
                             "name": snap_path.name,
+                            "filename": snap_path.name,
                             "mime": "image/png",
+                            "mime_type": "image/png",
                             "size": len(snap_png),
+                            "size_bytes": len(snap_png),
                             "text": extracted.get("text", ""),
                         }
 
@@ -2736,7 +2771,8 @@ class WeComMacAdapter(BaseIMAdapter):
             with self._user_context(restore_focus=True, restore_mouse=False, restore_clipboard=True):
                 if not ax.set_clipboard_files([str(p) for p in resolved_paths]):
                     raise IMAdapterError("無法將檔案寫入剪貼簿。", code="CLIPBOARD_ERROR")
-                mode = self._paste_in_background_or_brief_focus(input_area, resolved_target, wait_after_s=0.4)
+                settle_s = min(1.8, 0.45 + 0.30 * max(0, len(resolved_paths) - 1))
+                mode = self._paste_in_background_or_brief_focus(input_area, resolved_target, wait_after_s=settle_s)
                 return SendResult(ok=True, target=resolved_target, content=f"[files: {names}]", dry_run=False, detail=f"Sent files ({mode})")
 
     def quote_reply(

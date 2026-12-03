@@ -881,6 +881,8 @@ class CommandBus:
                                 kw["since_ts"] = since_ts
                             if _supports_kwarg(self.adapter.extract_message_media, "exclude_paths"):
                                 kw["exclude_paths"] = list(consumed_paths)
+                            if _supports_kwarg(self.adapter.extract_message_media, "skip_local_index"):
+                                kw["skip_local_index"] = True
                             info = self.adapter.extract_message_media(**kw)
                             if info.get("source_path"):
                                 consumed_paths.add(str(info["source_path"]))
