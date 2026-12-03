@@ -58,7 +58,8 @@ class WeComMacAdapter(BaseIMAdapter):
         self._global_callback: Optional[Callable[[ListenerEvent], None]] = None
         self._listen_mode: str = "whitelist"
         self._filter_mute: bool = True
-        self._last_seen: Dict[str, Tuple[str, str]] = {}
+        self._last_seen: Dict[str, Tuple[str, str, str]] = {}
+        self._last_chat_tail: Dict[str, Tuple[int, List[str]]] = {}
         self._stop_event = threading.Event()
         self._listen_thread: Optional[threading.Thread] = None
         self._listening = False
@@ -89,6 +90,8 @@ class WeComMacAdapter(BaseIMAdapter):
         max_size: Optional[int] = None,
         since_ts: Optional[float] = None,
         include_duration: bool = False,
+        exclude_paths: Optional[Sequence[str]] = None,
+        order: str = "desc",
         limit: int = 30,
     ) -> List[Dict[str, Any]]:
         return self._get_local_index().find_cached_media(
@@ -99,6 +102,8 @@ class WeComMacAdapter(BaseIMAdapter):
             max_size=max_size,
             since_ts=since_ts,
             include_duration=include_duration,
+            exclude_paths=exclude_paths,
+            order=order,
             limit=limit,
         )
 
@@ -116,6 +121,9 @@ class WeComMacAdapter(BaseIMAdapter):
         poll_interval: float = 0.5,
         stable_seconds: float = 0.6,
         copy_to_dir: Optional[str] = None,
+        exclude_paths: Optional[Sequence[str]] = None,
+        max_items: int = 1,
+        settle_window_seconds: float = 0.0,
     ) -> Dict[str, Any]:
         return self._get_local_index().wait_for_cached_media(
             media_types=media_types,
@@ -129,6 +137,9 @@ class WeComMacAdapter(BaseIMAdapter):
             poll_interval=poll_interval,
             stable_seconds=stable_seconds,
             copy_to_dir=copy_to_dir,
+            exclude_paths=exclude_paths,
+            max_items=max_items,
+            settle_window_seconds=settle_window_seconds,
         )
 
     @property
@@ -481,6 +492,7 @@ class WeComMacAdapter(BaseIMAdapter):
             ("message.wait_reply", "read"),
             ("message.media.open", "mutate_local"),
             ("message.media.extract", "mutate_local"),
+            ("message.media.extract_batch", "mutate_local"),
             ("message.draft.get", "read"),
             ("message.draft.set", "mutate_local"),
             ("message.send", "external_write"),
@@ -2179,6 +2191,7 @@ class WeComMacAdapter(BaseIMAdapter):
         out_dir: str,
         *,
         since_ts: Optional[float] = None,
+        exclude_paths: Optional[Sequence[str]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Zero-UI fast path: resolve cached file cards OR video bubbles directly from plaintext local cache."""
         if not expected_content:
@@ -2201,7 +2214,11 @@ class WeComMacAdapter(BaseIMAdapter):
             size_label = (m.group(2) or "").strip()
             if fname and "/" not in fname and "\\" not in fname:
                 approx_bytes = parse_human_size_bytes(size_label) if size_label else None
-                hit = self._get_local_index().resolve_cached_file(fname, approx_size_bytes=approx_bytes)
+                hit = self._get_local_index().resolve_cached_file(
+                    fname,
+                    approx_size_bytes=approx_bytes,
+                    exclude_paths=exclude_paths,
+                )
         # 2. Video bubble: "[影片 01:24]" / "[视频 00:45]" -> match MP4/MOV `mvhd` duration + recency
         elif re.search(r"\[(?:影片|视频|Video)\b", raw_text, re.IGNORECASE):
             dur_s = parse_bubble_duration_seconds(raw_text)
@@ -2209,15 +2226,16 @@ class WeComMacAdapter(BaseIMAdapter):
                 duration_seconds=dur_s,
                 duration_tolerance=2.5,
                 since_ts=since_ts,
+                exclude_paths=exclude_paths,
             )
             source_tag = "local_video_cache"
         # 3. Image bubble: "[圖片 ...]" / "[图片 ...]" when `since_ts` narrows the arrival window
         elif since_ts is not None and re.search(r"\[(?:圖片|图片|Image)\b", raw_text, re.IGNORECASE):
-            hit = self._get_local_index().resolve_recent_image(since_ts=since_ts)
+            hit = self._get_local_index().resolve_recent_image(since_ts=since_ts, exclude_paths=exclude_paths)
             source_tag = "local_image_cache"
         # 4. Voice bubble: "[語音 ...]" / "[语音 ...]" when `since_ts` narrows the arrival window
         elif since_ts is not None and re.search(r"\[(?:語音|语音|Voice)\b", raw_text, re.IGNORECASE):
-            hit = self._get_local_index().resolve_recent_voice(since_ts=since_ts)
+            hit = self._get_local_index().resolve_recent_voice(since_ts=since_ts, exclude_paths=exclude_paths)
             source_tag = "local_voice_cache"
 
         if not hit:
@@ -2250,6 +2268,7 @@ class WeComMacAdapter(BaseIMAdapter):
         out: Dict[str, Any] = {
             "kind": kind,
             "path": str(dest_path),
+            "source_path": str(src_path),
             "stored_name": stored_name,
             "name": leaf_name,
             "filename": leaf_name,
@@ -2327,13 +2346,19 @@ class WeComMacAdapter(BaseIMAdapter):
         expected_content: Optional[str] = None,
         allow_ui_fallback: bool = True,
         since_ts: Optional[float] = None,
+        exclude_paths: Optional[Sequence[str]] = None,
     ) -> Dict[str, Any]:
         """Extract cached files/videos/images/voices via plaintext local cache first (zero mouse/UI), with context-preserving fallback."""
         import mimetypes
         import uuid
         from pathlib import Path
 
-        idx_hit = self._try_extract_from_local_index(expected_content, out_dir, since_ts=since_ts)
+        idx_hit = self._try_extract_from_local_index(
+            expected_content,
+            out_dir,
+            since_ts=since_ts,
+            exclude_paths=exclude_paths,
+        )
         if idx_hit is not None:
             return idx_hit
         if not allow_ui_fallback:
@@ -2875,7 +2900,7 @@ class WeComMacAdapter(BaseIMAdapter):
             self._global_callback = callback
             for s in self.list_sessions(limit=80):
                 if s.name == target or target in s.name:
-                    self._last_seen[target] = (s.preview, s.time)
+                    self._last_seen[target] = (s.preview, s.time, s.unread)
                     break
 
     def remove_listener(self, target: str) -> None:
@@ -2902,24 +2927,75 @@ class WeComMacAdapter(BaseIMAdapter):
             return
         self._stop_event.clear()
         self._listening = True
+        if not hasattr(self, "_last_chat_tail") or self._last_chat_tail is None:
+            self._last_chat_tail = {}
 
-        def _read_latest_non_disruptively(s: ChatSession) -> ChatMessage:
-            """Read latest message from `s` without stealing the user's open chat when actively using WeCom."""
+        from ...core.shadow import message_signature
+
+        def _diff_new_messages(chat_name: str, msgs: List[ChatMessage], fallback_unread: int = 1) -> List[ChatMessage]:
+            """Return ALL newly arrived messages in chronological order (handles multi-video bursts & identical items)."""
+            if not msgs:
+                return []
+            sigs = [message_signature(m) for m in msgs]
+            last_idx = int(msgs[-1].index)
+            prev = self._last_chat_tail.get(chat_name)
+            self._last_chat_tail[chat_name] = (last_idx, sigs[-25:])
+            if prev is None:
+                take = max(1, min(len(msgs), fallback_unread))
+                return list(msgs[-take:])
+            prev_idx, prev_sigs = prev
+            if prev_sigs == sigs[-len(prev_sigs):] and last_idx <= prev_idx:
+                return []
+            # 1. Monotonic AXRow index delta
+            if last_idx > prev_idx:
+                idx_new = [m for m in msgs if int(m.index) > prev_idx]
+                if idx_new:
+                    return idx_new
+            # 2. Longest suffix-prefix overlap (catches consecutive identical videos!)
+            if prev_sigs and len(sigs) >= 2:
+                max_ov = min(len(prev_sigs), len(sigs) - 1)
+                for ov in range(max_ov, 1, -1):
+                    if prev_sigs[-ov:] == sigs[:ov]:
+                        return list(msgs[ov:])
+                if max_ov >= 1 and prev_sigs[-1] == sigs[0] and last_idx >= prev_idx:
+                    return list(msgs[1:])
+            take = max(1, min(len(msgs), fallback_unread))
+            return list(msgs[-take:])
+
+        def _parse_unread_delta(prev_unread: str, cur_unread: str) -> int:
+            try:
+                c = int(re.sub(r"\D", "", cur_unread or "") or "0")
+                p = int(re.sub(r"\D", "", prev_unread or "") or "0")
+                if c > p:
+                    return min(15, c - p)
+                if c > 0:
+                    return min(15, c)
+            except Exception:
+                pass
+            return 1
+
+        def _read_new_messages_non_disruptively(s: ChatSession, prev_unread: str = "") -> List[ChatMessage]:
+            """Read ALL newly arrived messages from `s` without stealing the user's open chat when actively using WeCom."""
             orig_chat = ""
             try:
                 orig_chat = self.get_current_chat()
             except Exception:
                 orig_chat = ""
+            delta_hint = _parse_unread_delta(prev_unread, s.unread)
             if orig_chat == s.name:
-                msgs = self.get_messages(limit=3)
-                return msgs[-1] if msgs else ChatMessage(index=-1, msg_type="text", content=s.preview, time=s.time)
+                msgs = self.get_messages(limit=15)
+                if not msgs:
+                    return [ChatMessage(index=-1, msg_type="text", content=s.preview, time=s.time)]
+                return _diff_new_messages(s.name, msgs, fallback_unread=delta_hint)
             # If user is actively typing/reading inside WeCom right now, NEVER yank their open chat away!
             if self._is_user_actively_in_wecom(idle_threshold_s=3.0):
-                return ChatMessage(index=-1, msg_type="text", content=s.preview, time=s.time)
+                return [ChatMessage(index=-1, msg_type="text", content=s.preview, time=s.time)]
             try:
                 self.switch_chat(s.name, exact=True, row_index=s.index)
-                msgs = self.get_messages(limit=3)
-                return msgs[-1] if msgs else ChatMessage(index=-1, msg_type="text", content=s.preview, time=s.time)
+                msgs = self.get_messages(limit=15)
+                if not msgs:
+                    return [ChatMessage(index=-1, msg_type="text", content=s.preview, time=s.time)]
+                return _diff_new_messages(s.name, msgs, fallback_unread=delta_hint)
             finally:
                 if orig_chat and orig_chat != s.name:
                     try:
@@ -2936,20 +3012,22 @@ class WeComMacAdapter(BaseIMAdapter):
                             for who, cb in list(self._listeners.items()):
                                 for s in sessions:
                                     if s.name == who or who in s.name:
-                                        sig = (s.preview, s.time)
+                                        sig = (s.preview, s.time, s.unread)
                                         prev = self._last_seen.get(who)
                                         if prev is not None and sig != prev and s.preview:
+                                            prev_unread = prev[2] if len(prev) >= 3 else ""
                                             self._last_seen[who] = sig
-                                            latest = _read_latest_non_disruptively(s)
-                                            cb(
-                                                ListenerEvent(
-                                                    event_id=f"evt_{uuid.uuid4().hex[:10]}",
-                                                    type="message.received",
-                                                    adapter=self.adapter_id,
-                                                    chat=s.name,
-                                                    message=latest,
+                                            new_msgs = _read_new_messages_non_disruptively(s, prev_unread=prev_unread)
+                                            for m in new_msgs:
+                                                cb(
+                                                    ListenerEvent(
+                                                        event_id=f"evt_{uuid.uuid4().hex[:10]}",
+                                                        type="message.received",
+                                                        adapter=self.adapter_id,
+                                                        chat=s.name,
+                                                        message=m,
+                                                    )
                                                 )
-                                            )
                                         elif prev is None:
                                             self._last_seen[who] = sig
                                         break
@@ -2958,19 +3036,22 @@ class WeComMacAdapter(BaseIMAdapter):
                             for s in unread:
                                 if s.name in self._listeners:
                                     continue  # excluded by blacklist
-                                sig = (s.preview, s.time)
-                                if self._last_seen.get(s.name) != sig and s.preview:
+                                sig = (s.preview, s.time, s.unread)
+                                prev = self._last_seen.get(s.name)
+                                if prev != sig and s.preview:
+                                    prev_unread = prev[2] if (prev and len(prev) >= 3) else ""
                                     self._last_seen[s.name] = sig
-                                    latest = _read_latest_non_disruptively(s)
-                                    self._global_callback(
-                                        ListenerEvent(
-                                            event_id=f"evt_{uuid.uuid4().hex[:10]}",
-                                            type="message.received",
-                                            adapter=self.adapter_id,
-                                            chat=s.name,
-                                            message=latest,
+                                    new_msgs = _read_new_messages_non_disruptively(s, prev_unread=prev_unread)
+                                    for m in new_msgs:
+                                        self._global_callback(
+                                            ListenerEvent(
+                                                event_id=f"evt_{uuid.uuid4().hex[:10]}",
+                                                type="message.received",
+                                                adapter=self.adapter_id,
+                                                chat=s.name,
+                                                message=m,
+                                            )
                                         )
-                                    )
                 except Exception:
                     pass
                 self._stop_event.wait(interval)

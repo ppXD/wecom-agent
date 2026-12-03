@@ -1187,6 +1187,8 @@ def make_handler(bus: CommandBus, enable_web_ui: bool = True, auth_token: Option
                 "/api/media/open": "message.media.open",
                 "/v1/media/open": "message.media.open",
                 "/v1/media/extract": "message.media.extract",
+                "/api/media/extract_batch": "message.media.extract_batch",
+                "/v1/media/extract_batch": "message.media.extract_batch",
                 "/api/events/poll": "event.poll",
                 "/v1/events/poll": "event.poll",
                 "/api/listeners/add": "listener.add",

@@ -194,6 +194,7 @@ class WeComAgent:
         restore_chat: bool = False,
         allow_ui_fallback: bool = True,
         since_ts: Optional[float] = None,
+        exclude_paths: Optional[Sequence[str]] = None,
     ) -> Dict[str, Any]:
         return self.call(
             "message.media.extract",
@@ -205,6 +206,52 @@ class WeComAgent:
                 "restore_chat": restore_chat,
                 "allow_ui_fallback": allow_ui_fallback,
                 "since_ts": since_ts,
+                "exclude_paths": list(exclude_paths) if exclude_paths is not None else None,
+            },
+        )
+
+    def extract_media_batch(
+        self,
+        *,
+        target: Optional[str] = None,
+        msg_indices: Optional[Sequence[int]] = None,
+        since_msg_index: Optional[int] = None,
+        msg_types: Optional[Sequence[str]] = None,
+        expand_forward: bool = True,
+        since_ts: Optional[float] = None,
+        cursor_seq: Optional[int] = None,
+        wait_seconds: float = 0.0,
+        poll_interval: float = 0.4,
+        stable_seconds: float = 0.6,
+        duration_tolerance: float = 3.0,
+        exclude_paths: Optional[Sequence[str]] = None,
+        allow_ui_fallback: bool = False,
+        restore_chat: bool = True,
+        out_dir: Optional[str] = None,
+        freshness: str = "auto",
+        limit: int = 20,
+    ) -> Dict[str, Any]:
+        """Execute generic `message.media.extract_batch` for 1-to-1 non-colliding multi-video/file extraction."""
+        return self.call(
+            "message.media.extract_batch",
+            {
+                "target": target,
+                "msg_indices": list(msg_indices) if msg_indices is not None else None,
+                "since_msg_index": since_msg_index,
+                "msg_types": list(msg_types) if msg_types is not None else None,
+                "expand_forward": expand_forward,
+                "since_ts": since_ts,
+                "cursor_seq": cursor_seq,
+                "wait_seconds": wait_seconds,
+                "poll_interval": poll_interval,
+                "stable_seconds": stable_seconds,
+                "duration_tolerance": duration_tolerance,
+                "exclude_paths": list(exclude_paths) if exclude_paths is not None else None,
+                "allow_ui_fallback": allow_ui_fallback,
+                "restore_chat": restore_chat,
+                "out_dir": out_dir,
+                "freshness": freshness,
+                "limit": limit,
             },
         )
 
@@ -355,6 +402,9 @@ class WeComAgent:
         filename: Optional[str] = None,
         ext: Optional[str] = None,
         since_ts: Optional[float] = None,
+        cursor_seq: Optional[int] = None,
+        exclude_paths: Optional[Sequence[str]] = None,
+        order: Optional[str] = None,
         min_size: int = 0,
         max_size: Optional[int] = None,
         include_duration: bool = False,
@@ -368,6 +418,9 @@ class WeComAgent:
                 "filename": filename,
                 "ext": ext,
                 "since_ts": since_ts,
+                "cursor_seq": cursor_seq,
+                "exclude_paths": list(exclude_paths) if exclude_paths is not None else None,
+                "order": order,
                 "min_size": min_size,
                 "max_size": max_size,
                 "include_duration": include_duration,
@@ -382,15 +435,19 @@ class WeComAgent:
         filename: Optional[str] = None,
         ext: Optional[str] = None,
         since_ts: Optional[float] = None,
+        cursor_seq: Optional[int] = None,
+        exclude_paths: Optional[Sequence[str]] = None,
         duration_seconds: Optional[float] = None,
         duration_tolerance: float = 2.5,
         min_size: int = 1,
         wait_seconds: float = 15.0,
         poll_interval: float = 0.5,
         stable_seconds: float = 0.6,
+        max_items: int = 1,
+        settle_window_seconds: float = 0.0,
         copy_to_dir: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Execute generic `media.cache.wait` action (non-blocking, zero UI / zero mouse)."""
+        """Execute generic `media.cache.wait` action (non-blocking FIFO, zero UI / zero mouse)."""
         return self.call(
             "media.cache.wait",
             {
@@ -398,12 +455,16 @@ class WeComAgent:
                 "filename": filename,
                 "ext": ext,
                 "since_ts": since_ts,
+                "cursor_seq": cursor_seq,
+                "exclude_paths": list(exclude_paths) if exclude_paths is not None else None,
                 "duration_seconds": duration_seconds,
                 "duration_tolerance": duration_tolerance,
                 "min_size": min_size,
                 "wait_seconds": wait_seconds,
                 "poll_interval": poll_interval,
                 "stable_seconds": stable_seconds,
+                "max_items": max_items,
+                "settle_window_seconds": settle_window_seconds,
                 "copy_to_dir": copy_to_dir,
             },
         )

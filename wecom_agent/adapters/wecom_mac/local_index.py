@@ -132,6 +132,128 @@ def mp4_duration_seconds(path: Path) -> Optional[float]:
         return None
 
 
+def match_media_bijective(
+    message_specs: Sequence[Dict[str, Any]],
+    candidates: Sequence[Dict[str, Any]],
+    *,
+    duration_tolerance: float = 3.0,
+) -> Dict[int, Dict[str, Any]]:
+    """Compute a 1-to-1 non-colliding assignment from chronological message specs to FIFO cached media files.
+
+    Each message spec may carry `{"kind": "video"|"image"|"audio"|"file", "duration_seconds": float|None,
+    "filename": str|None, "approx_size_bytes": int|None}`.
+    Each cached file in `candidates` (ordered oldest-first) can be assigned to AT MOST ONE message.
+    Maximizes matched count first, then minimizes total `(duration/size error + chronological order drift)`.
+    Returns `{spec_index: matched_candidate_dict}`.
+    """
+    n = len(message_specs)
+    m = len(candidates)
+    if n == 0 or m == 0:
+        return {}
+
+    # Build compatibility matrix: adj[i] = list of (cost, j) sorted by cost
+    adj: List[List[Tuple[float, int]]] = []
+    for i, spec in enumerate(message_specs):
+        s_kind = str(spec.get("kind") or "").strip().lower()
+        s_dur = spec.get("duration_seconds")
+        s_fname = str(spec.get("filename") or "").strip().lower()
+        s_size = spec.get("approx_size_bytes")
+        edges: List[Tuple[float, int]] = []
+        for j, cand in enumerate(candidates):
+            c_kind = str(cand.get("kind") or "").strip().lower()
+            if s_kind and c_kind and s_kind != c_kind:
+                # Allow video files sent as file cards if extension is video
+                if not (s_kind == "file" and s_fname and s_fname == str(cand.get("filename") or "").lower()):
+                    continue
+            order_drift = abs(i - j) * 0.15
+            if s_kind == "file" and s_fname:
+                c_fname = str(cand.get("filename") or "").strip().lower()
+                if c_fname != s_fname:
+                    continue
+                sz_cost = 0.0
+                if s_size and int(s_size) > 0:
+                    c_sz = int(cand.get("size_bytes") or 0)
+                    diff_ratio = abs(c_sz - int(s_size)) / float(max(int(s_size), 1))
+                    if diff_ratio > 0.25 and abs(c_sz - int(s_size)) > 65536:
+                        continue
+                    sz_cost = diff_ratio * 10.0
+                edges.append((sz_cost + order_drift, j))
+            elif s_kind == "video":
+                c_dur = cand.get("duration_seconds")
+                if s_dur is not None and float(s_dur) > 0 and c_dur is not None:
+                    diff = abs(float(c_dur) - float(s_dur))
+                    if diff > float(duration_tolerance):
+                        continue
+                    edges.append((diff * 10.0 + order_drift, j))
+                elif s_dur is not None and float(s_dur) > 0 and c_dur is None:
+                    # Unknown container duration: allow only as lower-priority fallback
+                    edges.append((25.0 + order_drift, j))
+                else:
+                    edges.append((5.0 + order_drift, j))
+            else:
+                edges.append((1.0 + order_drift, j))
+        edges.sort(key=lambda x: (round(x[0], 4), x[1]))
+        adj.append(edges)
+
+    # Exact globally optimal assignment for small batches (typical burst <= 10 items)
+    if n <= 10 and m <= 24:
+        best_count = -1
+        best_cost = float("inf")
+        best_assign: Dict[int, int] = {}
+        used = [False] * m
+        cur_assign: Dict[int, int] = {}
+        # Branch-and-bound: prune branches that can't beat best_count
+        rem_possible = [0] * (n + 1)
+        for idx in range(n - 1, -1, -1):
+            rem_possible[idx] = rem_possible[idx + 1] + (1 if adj[idx] else 0)
+
+        def _dfs(idx: int, matched_cnt: int, total_cost: float) -> None:
+            nonlocal best_count, best_cost, best_assign
+            if matched_cnt + rem_possible[idx] < best_count:
+                return
+            if matched_cnt + rem_possible[idx] == best_count and total_cost >= best_cost:
+                return
+            if idx == n:
+                if matched_cnt > best_count or (matched_cnt == best_count and total_cost < best_cost):
+                    best_count = matched_cnt
+                    best_cost = total_cost
+                    best_assign = dict(cur_assign)
+                return
+            tried = False
+            for cost, j in adj[idx][:6]:
+                if used[j]:
+                    continue
+                tried = True
+                used[j] = True
+                cur_assign[idx] = j
+                _dfs(idx + 1, matched_cnt + 1, total_cost + cost)
+                del cur_assign[idx]
+                used[j] = False
+            # Also allow leaving idx unmatched when needed to achieve a higher/cheaper global match
+            if not tried or (matched_cnt + rem_possible[idx + 1] >= best_count):
+                _dfs(idx + 1, matched_cnt, total_cost)
+
+        _dfs(0, 0, 0.0)
+        return {i: candidates[j] for i, j in best_assign.items()}
+
+    # Fast greedy fallback for large batches (>10 messages)
+    all_edges: List[Tuple[float, int, int]] = []
+    for i, edges in enumerate(adj):
+        for cost, j in edges:
+            all_edges.append((cost, i, j))
+    all_edges.sort(key=lambda x: (round(x[0], 4), x[1], x[2]))
+    assigned_i: set[int] = set()
+    assigned_j: set[int] = set()
+    res: Dict[int, Dict[str, Any]] = {}
+    for _, i, j in all_edges:
+        if i in assigned_i or j in assigned_j:
+            continue
+        assigned_i.add(i)
+        assigned_j.add(j)
+        res[i] = candidates[j]
+    return res
+
+
 def has_valid_media_magic(path: Path, kind: str) -> bool:
     """Quick header sniff to ensure a cached video/image/audio file is plaintext and non-truncated."""
     try:
@@ -432,10 +554,21 @@ class WeComPlaintextIndex:
         since_ts: Optional[float] = None,
         include_duration: bool = False,
         only_existing: bool = True,
+        exclude_paths: Optional[Sequence[str]] = None,
+        order: str = "desc",
         limit: int = 30,
     ) -> List[Dict[str, Any]]:
         """Query WeCom's plaintext `local_storage_index.db` (+ recent `Caches/` folders) for cached local media/files."""
         norm_types = {str(t).strip().lower() for t in (media_types or []) if str(t).strip()} or None
+        excl_paths: set[str] = set()
+        for ep in (exclude_paths or ()):
+            s = str(ep or "").strip()
+            if s:
+                excl_paths.add(s)
+                try:
+                    excl_paths.add(str(Path(s).expanduser().resolve()))
+                except OSError:
+                    pass
         allowed_exts: Optional[Tuple[str, ...]] = None
         if norm_types:
             exts_acc: List[str] = []
@@ -450,7 +583,7 @@ class WeComPlaintextIndex:
 
         def _append_candidate(abs_path: Path, rel_path: str, md5_val: str, db_size: int = 0) -> None:
             key = str(abs_path)
-            if key in seen_paths:
+            if key in seen_paths or key in excl_paths:
                 return
             try:
                 abs_path.relative_to(root_resolved)
@@ -586,7 +719,10 @@ class WeComPlaintextIndex:
                 abs_path = (self.documents_root / rel_path).resolve()
                 _append_candidate(abs_path, rel_path, str(r["md5"] or ""), int(r["size"] or 0))
 
-        results.sort(key=lambda x: (-float(x.get("mtime_ts") or 0.0), -int(x.get("size_bytes") or 0)))
+        if str(order).lower() == "asc":
+            results.sort(key=lambda x: (float(x.get("mtime_ts") or 0.0), str(x.get("path") or "")))
+        else:
+            results.sort(key=lambda x: (-float(x.get("mtime_ts") or 0.0), -int(x.get("size_bytes") or 0)))
         return results[: max(1, int(limit))]
 
     def resolve_recent_video(
@@ -595,6 +731,7 @@ class WeComPlaintextIndex:
         duration_seconds: Optional[float] = None,
         duration_tolerance: float = 2.5,
         since_ts: Optional[float] = None,
+        exclude_paths: Optional[Sequence[str]] = None,
         limit: int = 30,
     ) -> Optional[Dict[str, Any]]:
         """Resolve a recently cached plaintext MP4/MOV video by duration (`moov->mvhd`) and/or recency."""
@@ -604,6 +741,7 @@ class WeComPlaintextIndex:
             min_size=1024,
             include_duration=True,
             only_existing=True,
+            exclude_paths=exclude_paths,
             limit=max(10, limit),
         )
         matched: List[Tuple[float, float, Dict[str, Any]]] = []
@@ -630,6 +768,7 @@ class WeComPlaintextIndex:
         self,
         *,
         since_ts: Optional[float] = None,
+        exclude_paths: Optional[Sequence[str]] = None,
         min_size: int = 512,
         limit: int = 20,
     ) -> Optional[Dict[str, Any]]:
@@ -639,6 +778,7 @@ class WeComPlaintextIndex:
             since_ts=since_ts,
             min_size=min_size,
             only_existing=True,
+            exclude_paths=exclude_paths,
             limit=max(10, limit),
         )
         for item in cands:
@@ -650,6 +790,7 @@ class WeComPlaintextIndex:
         self,
         *,
         since_ts: Optional[float] = None,
+        exclude_paths: Optional[Sequence[str]] = None,
         min_size: int = 128,
         limit: int = 20,
     ) -> Optional[Dict[str, Any]]:
@@ -659,6 +800,7 @@ class WeComPlaintextIndex:
             since_ts=since_ts,
             min_size=min_size,
             only_existing=True,
+            exclude_paths=exclude_paths,
             limit=max(10, limit),
         )
         for item in cands:
@@ -680,68 +822,131 @@ class WeComPlaintextIndex:
         poll_interval: float = 0.5,
         stable_seconds: float = 0.6,
         copy_to_dir: Optional[str] = None,
+        exclude_paths: Optional[Sequence[str]] = None,
+        max_items: int = 1,
+        settle_window_seconds: float = 0.0,
     ) -> Dict[str, Any]:
-        """Wait (lock-free, zero UI) until a matching local cached media file lands and finishes writing."""
+        """Wait (lock-free, zero UI) until one or more matching cached media files stabilize, returned in FIFO order.
+
+        Tracks every downloading file independently so rapid bursts and out-of-order completions (large slow
+        videos alongside small fast videos) never block or skip earlier files.
+        """
         eff_since = float(since_ts) if since_ts is not None else (time.time() - 5.0)
         wait_s = max(0.0, min(120.0, float(wait_seconds)))
         poll_s = max(0.05, min(5.0, float(poll_interval)))
         stable_s = max(0.0, min(5.0, float(stable_seconds)))
+        target_max = max(1, min(50, int(max_items or 1)))
+        settle_win_s = max(0.0, min(15.0, float(settle_window_seconds or 0.0)))
         deadline = time.perf_counter() + wait_s
         need_dur = duration_seconds is not None and float(duration_seconds) > 0
 
-        # Track first-seen size + timestamp for stability verification so partially written files are never returned
+        # Track first-seen size + timestamp for stability verification across ALL concurrent downloads
         stability: Dict[str, Tuple[int, float]] = {}
+        first_ready_mono: Optional[float] = None
+
+        def _materialize(item: Dict[str, Any]) -> Dict[str, Any]:
+            result = dict(item)
+            if copy_to_dir:
+                p = Path(result["path"])
+                dest_dir = Path(copy_to_dir).expanduser().resolve()
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                stored_name = f"cache_{uuid.uuid4().hex[:8]}_{p.name}"
+                dest_path = dest_dir / stored_name
+                shutil.copy2(p, dest_path)
+                result["source_path"] = result["path"]
+                result["path"] = str(dest_path)
+                result["stored_name"] = stored_name
+                result["copied"] = True
+            return result
 
         while True:
+            # Always evaluate candidates in chronological FIFO order (oldest ready first) to prevent burst skips!
             cands = self.find_cached_media(
                 media_types=media_types,
                 filename=filename,
                 ext=ext,
                 min_size=max(1, int(min_size)),
                 since_ts=eff_since,
-                include_duration=need_dur,
+                include_duration=True if (need_dur or not media_types or "video" in (media_types or ())) else False,
                 only_existing=True,
-                limit=30,
+                exclude_paths=exclude_paths,
+                order="asc",
+                limit=max(50, target_max * 2),
             )
             now_mono = time.perf_counter()
+            ready_items: List[Dict[str, Any]] = []
+            inflight_count = 0
+
             for item in cands:
                 p = Path(item["path"])
                 kind = str(item.get("kind") or "file")
+                cur_sz = int(item.get("size_bytes") or 0)
+                if cur_sz < max(1, int(min_size)):
+                    continue
                 if not has_valid_media_magic(p, kind):
+                    stability[item["path"]] = (cur_sz, now_mono)
+                    inflight_count += 1
                     continue
                 if need_dur:
                     dur = item.get("duration_seconds")
                     if dur is None or abs(float(dur) - float(duration_seconds)) > float(duration_tolerance):
                         continue
-                cur_sz = int(item.get("size_bytes") or 0)
-                if cur_sz < max(1, int(min_size)):
-                    continue
                 prev = stability.get(item["path"])
                 if prev is None or prev[0] != cur_sz:
                     stability[item["path"]] = (cur_sz, now_mono)
                     if stable_s > 0:
+                        inflight_count += 1
                         continue
                 elif (now_mono - prev[1]) < stable_s:
+                    inflight_count += 1
                     continue
+                ready_items.append(item)
 
-                # File is valid, matches criteria, and size has stabilized
-                result = dict(item)
-                if copy_to_dir:
-                    dest_dir = Path(copy_to_dir).expanduser().resolve()
-                    dest_dir.mkdir(parents=True, exist_ok=True)
-                    stored_name = f"cache_{uuid.uuid4().hex[:8]}_{p.name}"
-                    dest_path = dest_dir / stored_name
-                    shutil.copy2(p, dest_path)
-                    result["source_path"] = result["path"]
-                    result["path"] = str(dest_path)
-                    result["stored_name"] = stored_name
-                    result["copied"] = True
-                return {"found": True, "timed_out": False, "media": result}
+            if ready_items:
+                if first_ready_mono is None:
+                    first_ready_mono = now_mono
+                settle_done = (settle_win_s <= 0.0) or ((now_mono - first_ready_mono) >= settle_win_s)
+                have_enough = len(ready_items) >= target_max
+                if have_enough or (settle_done and (target_max == 1 or inflight_count == 0 or (now_mono - first_ready_mono) >= settle_win_s)):
+                    batch = [_materialize(x) for x in ready_items[:target_max]]
+                    return {
+                        "found": True,
+                        "timed_out": False,
+                        "count": len(batch),
+                        "media": batch[0],
+                        "items": batch,
+                        "inflight_count": inflight_count,
+                        "remaining_ready_count": max(0, len(ready_items) - len(batch)),
+                    }
 
             rem = deadline - time.perf_counter()
             if rem <= 0:
-                return {"found": False, "timed_out": True, "media": None}
-            time.sleep(min(poll_s, rem))
+                if ready_items:
+                    batch = [_materialize(x) for x in ready_items[:target_max]]
+                    return {
+                        "found": True,
+                        "timed_out": False,
+                        "count": len(batch),
+                        "media": batch[0],
+                        "items": batch,
+                        "inflight_count": inflight_count,
+                        "remaining_ready_count": max(0, len(ready_items) - len(batch)),
+                    }
+                return {
+                    "found": False,
+                    "timed_out": True,
+                    "count": 0,
+                    "media": None,
+                    "items": [],
+                    "inflight_count": inflight_count,
+                    "remaining_ready_count": 0,
+                }
+            sleep_for = min(poll_s, rem)
+            if first_ready_mono is not None and settle_win_s > 0.0:
+                settle_rem = settle_win_s - (time.perf_counter() - first_ready_mono)
+                if settle_rem > 0:
+                    sleep_for = min(sleep_for, settle_rem)
+            time.sleep(max(0.02, sleep_for))
 
     def resolve_cached_file(
         self,
@@ -749,6 +954,7 @@ class WeComPlaintextIndex:
         *,
         approx_size_bytes: Optional[int] = None,
         size_tolerance_ratio: float = 0.20,
+        exclude_paths: Optional[Sequence[str]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Resolve an exact cached file on disk by filename (and optional approximate size) with zero UI clicks."""
         clean = Path((filename or "").strip()).name
@@ -757,6 +963,9 @@ class WeComPlaintextIndex:
         db_path = self.storage_index_path
         if not is_plaintext_sqlite(db_path):
             return None
+        excl_paths = {str(Path(s).expanduser().resolve()) for s in (exclude_paths or ()) if str(s or "").strip()} | {
+            str(s).strip() for s in (exclude_paths or ()) if str(s or "").strip()
+        }
 
         try:
             with open_readonly_sqlite(db_path) as conn:
@@ -772,6 +981,8 @@ class WeComPlaintextIndex:
         for r in rows:
             rel_path = str(r["rel_path"] or "").lstrip("/")
             abs_path = (self.documents_root / rel_path).resolve()
+            if str(abs_path) in excl_paths:
+                continue
             try:
                 abs_path.relative_to(root_resolved)
             except ValueError:

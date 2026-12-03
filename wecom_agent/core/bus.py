@@ -20,7 +20,7 @@ from typing import Any, Callable, Deque, Dict, List, Optional
 from .adapter import BaseIMAdapter
 from .models import IMAdapterError
 from .policy import PolicyEngine
-from .shadow import RealtimeShadowSyncer, ShadowStore
+from .shadow import MediaCacheWatcher, RealtimeShadowSyncer, ShadowStore
 from .timeparse import parse_wecom_timestamp
 
 ActionHandler = Callable[[Dict[str, Any]], tuple[Any, str]]
@@ -113,6 +113,7 @@ class CommandBus:
         self.events = event_bus or EventBus()
         self.shadow: Optional[ShadowStore] = shadow
         self.syncer: Optional[RealtimeShadowSyncer] = None
+        self._media_watcher: Optional[MediaCacheWatcher] = None
         self._exec_lock = threading.RLock()
         self._audit: Deque[Dict[str, Any]] = deque(maxlen=150)
         self._audit_lock = threading.Lock()
@@ -146,9 +147,24 @@ class CommandBus:
         if self.syncer is not None:
             self.syncer.stop()
             self.syncer = None
+        self._media_watcher = None
         if self.shadow is not None:
             self.shadow.close()
             self.shadow = None
+
+    def _get_media_watcher(self) -> Optional[MediaCacheWatcher]:
+        """Return the shared lock-free MediaCacheWatcher backed by ShadowStore.media_ledger (or None if shadow disabled)."""
+        if self.syncer is not None:
+            return self.syncer.media_watcher
+        if self.shadow is None:
+            return None
+        if self._media_watcher is None:
+            self._media_watcher = MediaCacheWatcher(
+                adapter=self.adapter,
+                store=self.shadow,
+                on_event=self.events.publish,
+            )
+        return self._media_watcher
 
     def _wake_shadow(self, chat: str = "") -> None:
         if self.shadow and chat:
@@ -265,6 +281,9 @@ class CommandBus:
             elif action_id == "event.poll":
                 checked = self.policy.check(action_id, raw_params)
                 data, summary = self._handle_event_poll_nonblocking(checked)
+            elif action_id == "message.media.extract_batch":
+                checked = self.policy.check(action_id, raw_params)
+                data, summary = self._handle_media_extract_batch_nonblocking(checked)
             else:
                 # Optional pre-action idle wait runs OUTSIDE `_exec_lock` so other requests aren't stalled
                 if (
@@ -549,6 +568,380 @@ class CommandBus:
             "count": len(collected),
             "events": collected,
         }, f"{len(collected)} events (seq={since_seq}->{next_seq})"
+
+    def _materialize_media_copy(self, item: Dict[str, Any], out_dir: str, *, source_tag: str = "local_cache_batch") -> Dict[str, Any]:
+        """Copy a stabilized local cached media file into `out_dir` and return normalized metadata."""
+        import mimetypes
+        import shutil
+
+        p_str = str(item.get("path") or "").strip()
+        p_obj = Path(p_str) if p_str else None
+        out = dict(item)
+        if p_obj is not None and p_obj.is_file():
+            dest_dir = Path(out_dir).expanduser().resolve()
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            ext = p_obj.suffix.lower()
+            leaf_name = p_obj.name
+            if not ext:
+                try:
+                    from ..adapters.wecom_mac import ax as _mac_ax
+
+                    _, sniff_mime, sniff_ext = _mac_ax.sniff_media_file(p_obj)
+                    if sniff_ext:
+                        leaf_name = f"{p_obj.name}{sniff_ext}"
+                        ext = sniff_ext.lower()
+                except Exception:
+                    sniff_mime = "application/octet-stream"
+            else:
+                sniff_mime = "application/octet-stream"
+            stored_name = f"batch_{uuid.uuid4().hex[:8]}_{leaf_name}"
+            dest_path = dest_dir / stored_name
+            shutil.copy2(p_obj, dest_path)
+            mime = mimetypes.guess_type(str(dest_path))[0] or sniff_mime or "application/octet-stream"
+            sz = dest_path.stat().st_size
+            out.update(
+                {
+                    "source_path": p_str,
+                    "path": str(dest_path),
+                    "stored_name": stored_name,
+                    "name": leaf_name,
+                    "filename": leaf_name,
+                    "mime": mime,
+                    "mime_type": mime,
+                    "size": sz,
+                    "size_bytes": sz,
+                    "source": source_tag,
+                    "copied": True,
+                }
+            )
+        else:
+            out.setdefault("source_path", p_str)
+            out.setdefault("source", source_tag)
+            out.setdefault("copied", False)
+        return out
+
+    def _handle_media_extract_batch_nonblocking(self, p: Dict[str, Any]) -> tuple[Any, str]:
+        """1-to-1 non-colliding batch media extractor for multi-video bursts and forwarded media bundles.
+
+        Acquires `_exec_lock` only for live message reads or explicit `allow_ui_fallback=True`; all disk
+        cache scanning, stability waiting, and bijective matching run completely lock-free.
+        """
+        import re as _re
+        from ..adapters.wecom_mac.local_index import (
+            has_valid_media_magic,
+            match_media_bijective,
+            parse_bubble_duration_seconds,
+            parse_human_size_bytes,
+        )
+
+        target = str(p.get("target") or "").strip() or None
+        raw_indices = p.get("msg_indices")
+        msg_indices = [int(x) for x in raw_indices] if isinstance(raw_indices, list) and raw_indices else None
+        since_msg_index = int(p["since_msg_index"]) if p.get("since_msg_index") is not None else None
+        raw_types = p.get("msg_types")
+        msg_types_set = {str(x).strip().lower() for x in raw_types if str(x).strip()} if isinstance(raw_types, list) and raw_types else {"video", "file", "image", "voice"}
+        expand_forward = bool(p.get("expand_forward", True))
+        since_ts = float(p["since_ts"]) if p.get("since_ts") is not None else None
+        cursor_seq = int(p["cursor_seq"]) if p.get("cursor_seq") is not None else None
+        wait_s = max(0.0, min(60.0, float(p.get("wait_seconds", 0.0) or 0.0)))
+        poll_s = max(0.05, min(5.0, float(p.get("poll_interval", 0.4) or 0.4)))
+        stable_s = max(0.0, min(5.0, float(p.get("stable_seconds", 0.6) or 0.6)))
+        dur_tol = max(0.5, min(30.0, float(p.get("duration_tolerance", 3.0) or 3.0)))
+        allow_ui_fallback = bool(p.get("allow_ui_fallback", False))
+        restore_chat = bool(p.get("restore_chat", True))
+        freshness = str(p.get("freshness", "auto") or "auto").lower()
+        limit = max(1, min(50, int(p.get("limit", 20) or 20)))
+        out_dir = str(p.get("out_dir") or (Path.home() / ".wecom-agent" / "extracted_media"))
+        excl_paths = [str(x).strip() for x in (p.get("exclude_paths") or []) if str(x).strip()]
+
+        # 1. Fetch candidate messages from chat (lock-free when Shadow cache is clean)
+        list_params: Dict[str, Any] = {"target": target, "limit": max(limit * 3, 60), "freshness": freshness}
+        if self._can_serve_shadow_lockfree("message.list", list_params):
+            msg_data, _ = self._handlers["message.list"](list_params)
+        else:
+            with self._exec_lock:
+                orig_chat = ""
+                if restore_chat and target:
+                    try:
+                        orig_chat = self.adapter.get_current_chat()
+                    except Exception:
+                        orig_chat = ""
+                try:
+                    msg_data, _ = self._handlers["message.list"](list_params)
+                finally:
+                    if restore_chat and orig_chat and target and orig_chat != target:
+                        try:
+                            self.adapter.switch_chat(orig_chat, exact=True)
+                        except Exception:
+                            pass
+
+        chat_name = str(msg_data.get("chat") or target or "")
+        raw_msgs = list(msg_data.get("messages") or [])
+        by_idx = {int(m.get("index", -1)): m for m in raw_msgs}
+
+        selected_msgs: List[Dict[str, Any]] = []
+        if msg_indices is not None:
+            for idx in sorted(dict.fromkeys(msg_indices)):
+                selected_msgs.append(by_idx.get(idx, {"index": idx, "msg_type": "unknown", "content": ""}))
+        else:
+            for m in raw_msgs:
+                idx = int(m.get("index", -1))
+                if since_msg_index is not None and idx <= since_msg_index:
+                    continue
+                mtype = str(m.get("msg_type") or "").lower()
+                card = m.get("card") if isinstance(m.get("card"), dict) else {}
+                is_vid_file = mtype == "file" and str(card.get("file_type") or "").lower() == "video"
+                if mtype in msg_types_set or ("video" in msg_types_set and is_vid_file):
+                    selected_msgs.append(m)
+                elif expand_forward and mtype == "forward":
+                    lines = " ".join(str(x) for x in (card.get("lines") or []))
+                    if _re.search(r"\[(?:影片|视频|圖片|图片|檔案|文件|語音|语音|Video|Image|File)", lines, _re.IGNORECASE) or "forward" in msg_types_set:
+                        selected_msgs.append(m)
+            selected_msgs = selected_msgs[-limit:]
+
+        # 2. Parse each message into a structured media spec
+        spec_entries: List[Dict[str, Any]] = []
+        needed_kinds: set[str] = set()
+        for m in selected_msgs:
+            idx = int(m.get("index", -1))
+            mtype = str(m.get("msg_type") or "unknown").lower()
+            content = str(m.get("content") or "").strip()
+            card = m.get("card") if isinstance(m.get("card"), dict) else {}
+            spec: Dict[str, Any] = {
+                "msg_index": idx,
+                "msg_type": mtype,
+                "content": content,
+                "is_forward": mtype == "forward",
+                "kind": "",
+                "duration_seconds": None,
+                "filename": None,
+                "approx_size_bytes": None,
+            }
+            if mtype == "video" or _re.search(r"\[(?:影片|视频|Video)\b", content, _re.IGNORECASE):
+                spec["kind"] = "video"
+                spec["duration_seconds"] = parse_bubble_duration_seconds(content)
+                needed_kinds.add("video")
+            elif mtype == "file" or _re.match(r"^\[(?:檔案|文件|附件|File)\]\s+", content):
+                spec["kind"] = "file"
+                fname = str(card.get("title") or "").strip()
+                size_lbl = str(card.get("subtitle") or "").strip()
+                if not fname:
+                    fm = _re.match(r"^\[(?:檔案|文件|附件|File)\]\s+(.+?)(?:\s+\(([^()]+)\))?$", content)
+                    if fm:
+                        fname = fm.group(1).strip()
+                        size_lbl = (fm.group(2) or "").strip()
+                spec["filename"] = fname or None
+                spec["approx_size_bytes"] = parse_human_size_bytes(size_lbl) if size_lbl else None
+                needed_kinds.add("file")
+                if str(card.get("file_type") or "").lower() == "video" or (fname and Path(fname).suffix.lower() in (".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm")):
+                    needed_kinds.add("video")
+            elif mtype in ("image", "media") or _re.search(r"\[(?:圖片|图片|Image)\b", content, _re.IGNORECASE):
+                spec["kind"] = "image"
+                needed_kinds.add("image")
+            elif mtype == "voice" or _re.search(r"\[(?:語音|语音|Voice)\b", content, _re.IGNORECASE):
+                spec["kind"] = "audio"
+                needed_kinds.add("audio")
+            elif mtype == "forward":
+                needed_kinds.update(["video", "image", "file", "audio"])
+            spec_entries.append(spec)
+
+        non_fwd_indices = [i for i, s in enumerate(spec_entries) if not s["is_forward"] and s["kind"]]
+        non_fwd_specs = [spec_entries[i] for i in non_fwd_indices]
+
+        # 3. Lock-free disk candidate collection + bijective 1-to-1 matching (optionally waiting for burst downloads)
+        watcher = self._get_media_watcher()
+        is_mock = str(getattr(self.adapter, "adapter_id", "")) == "mock"
+        deadline = time.perf_counter() + wait_s
+        candidates: List[Dict[str, Any]] = []
+        matched_map: Dict[int, Dict[str, Any]] = {}
+        inflight_cnt = 0
+        kind_list = sorted(needed_kinds) if needed_kinds else ["video", "file", "image", "audio"]
+
+        while True:
+            if watcher is not None:
+                scan_res = watcher.scan_once(
+                    media_types=kind_list,
+                    since_ts=since_ts if (cursor_seq is None and since_ts is not None) else None,
+                    stable_seconds=stable_s if wait_s > 0 else 0.0,
+                    emit_events=True,
+                    limit=120,
+                )
+                inflight_cnt = int(scan_res.get("inflight_count") or 0)
+
+            if self.shadow is not None and watcher is not None:
+                candidates = self.shadow.list_media_ledger(
+                    cursor_seq=cursor_seq or 0,
+                    media_types=kind_list,
+                    since_ts=since_ts if cursor_seq is None else since_ts,
+                    exclude_paths=excl_paths,
+                    order="asc",
+                    only_existing=(not is_mock),
+                    limit=120,
+                )
+            else:
+                raw_cands = list(
+                    self.adapter.find_cached_media(
+                        media_types=kind_list,
+                        since_ts=since_ts,
+                        include_duration=True,
+                        exclude_paths=excl_paths,
+                        order="asc",
+                        limit=120,
+                    )
+                    or []
+                )
+                candidates = []
+                for c in raw_cands:
+                    p_str = str(c.get("path") or "")
+                    k = str(c.get("kind") or "file")
+                    if not is_mock and (not p_str or not Path(p_str).is_file() or not has_valid_media_magic(Path(p_str), k)):
+                        continue
+                    candidates.append(dict(c))
+
+            matched_map = match_media_bijective(non_fwd_specs, candidates, duration_tolerance=dur_tol)
+            all_non_fwd_matched = len(matched_map) >= len(non_fwd_specs)
+            has_forward_specs = any(s["is_forward"] for s in spec_entries)
+            forward_satisfied = (not has_forward_specs) or (len(candidates) > len(matched_map) and inflight_cnt == 0)
+            rem = deadline - time.perf_counter()
+            if (all_non_fwd_matched and forward_satisfied) or rem <= 0:
+                break
+            time.sleep(min(poll_s, rem))
+
+        # 4. Materialize matched items (1-to-1) + expand forward cards + optional UI fallback
+        consumed_paths: set[str] = set(excl_paths)
+        matched_by_entry: Dict[int, Dict[str, Any]] = {}
+        for local_i, cand in matched_map.items():
+            entry_idx = non_fwd_indices[local_i]
+            matched_by_entry[entry_idx] = cand
+            if cand.get("path"):
+                consumed_paths.add(str(cand["path"]))
+
+        result_items: List[Dict[str, Any]] = []
+        flat_media: List[Dict[str, Any]] = []
+        max_cursor_seen = int(cursor_seq or 0)
+
+        for ei, spec in enumerate(spec_entries):
+            idx = spec["msg_index"]
+            if ei in matched_by_entry:
+                cand = matched_by_entry[ei]
+                mat = self._materialize_media_copy(cand, out_dir, source_tag="local_cache_batch")
+                if int(cand.get("cursor_seq") or 0) > max_cursor_seen:
+                    max_cursor_seen = int(cand["cursor_seq"])
+                flat_media.append(mat)
+                result_items.append(
+                    {
+                        "msg_index": idx,
+                        "msg_type": spec["msg_type"],
+                        "content": spec["content"],
+                        "status": "matched",
+                        "media": mat,
+                    }
+                )
+            elif spec["is_forward"] and expand_forward:
+                fwd_media: List[Dict[str, Any]] = []
+                for cand in candidates:
+                    cpath = str(cand.get("path") or "")
+                    if cpath in consumed_paths:
+                        continue
+                    consumed_paths.add(cpath)
+                    mat = self._materialize_media_copy(cand, out_dir, source_tag="local_cache_forward_batch")
+                    if int(cand.get("cursor_seq") or 0) > max_cursor_seen:
+                        max_cursor_seen = int(cand["cursor_seq"])
+                    fwd_media.append(mat)
+                    flat_media.append(mat)
+                result_items.append(
+                    {
+                        "msg_index": idx,
+                        "msg_type": spec["msg_type"],
+                        "content": spec["content"],
+                        "status": "matched" if fwd_media else "pending",
+                        "media": fwd_media[0] if fwd_media else None,
+                        "media_items": fwd_media,
+                    }
+                )
+            elif allow_ui_fallback:
+                # Explicit UI fallback for any uncached row
+                try:
+                    with self._exec_lock:
+                        orig_chat = ""
+                        if restore_chat and target:
+                            try:
+                                orig_chat = self.adapter.get_current_chat()
+                            except Exception:
+                                orig_chat = ""
+                        try:
+                            self._ensure_target(target)
+                            kw: Dict[str, Any] = {
+                                "msg_index": idx,
+                                "out_dir": out_dir,
+                                "expected_content": spec["content"] or None,
+                                "allow_ui_fallback": True,
+                            }
+                            if since_ts is not None and _supports_kwarg(self.adapter.extract_message_media, "since_ts"):
+                                kw["since_ts"] = since_ts
+                            if _supports_kwarg(self.adapter.extract_message_media, "exclude_paths"):
+                                kw["exclude_paths"] = list(consumed_paths)
+                            info = self.adapter.extract_message_media(**kw)
+                            if info.get("source_path"):
+                                consumed_paths.add(str(info["source_path"]))
+                            elif info.get("path"):
+                                consumed_paths.add(str(info["path"]))
+                            flat_media.append(info)
+                            result_items.append(
+                                {
+                                    "msg_index": idx,
+                                    "msg_type": spec["msg_type"],
+                                    "content": spec["content"],
+                                    "status": "ui_fallback",
+                                    "media": info,
+                                }
+                            )
+                        finally:
+                            if restore_chat and orig_chat and target and orig_chat != target:
+                                try:
+                                    self.adapter.switch_chat(orig_chat, exact=True)
+                                except Exception:
+                                    pass
+                except Exception as exc:
+                    result_items.append(
+                        {
+                            "msg_index": idx,
+                            "msg_type": spec["msg_type"],
+                            "content": spec["content"],
+                            "status": "error",
+                            "error": str(exc),
+                            "media": None,
+                        }
+                    )
+            else:
+                result_items.append(
+                    {
+                        "msg_index": idx,
+                        "msg_type": spec["msg_type"],
+                        "content": spec["content"],
+                        "status": "pending",
+                        "media": None,
+                    }
+                )
+
+        matched_cnt = sum(1 for x in result_items if x["status"] in ("matched", "ui_fallback"))
+        pending_cnt = sum(1 for x in result_items if x["status"] == "pending")
+        latest_cseq = self.shadow.latest_media_seq() if self.shadow is not None else max_cursor_seen
+        last_msg_idx = max((int(s["msg_index"]) for s in spec_entries), default=since_msg_index if since_msg_index is not None else -1)
+
+        return {
+            "chat": chat_name,
+            "count": len(result_items),
+            "matched_count": matched_cnt,
+            "pending_count": pending_cnt,
+            "inflight_count": inflight_cnt,
+            "last_msg_index": last_msg_idx,
+            "next_cursor_seq": max_cursor_seen if max_cursor_seen > 0 else latest_cseq,
+            "latest_cursor_seq": latest_cseq,
+            "items": result_items,
+            "media_files": flat_media,
+            "source": "plaintext_cache_batch",
+        }, f"batch extracted {matched_cnt}/{len(result_items)} msgs ({len(flat_media)} files)"
 
     # ------------------------------------------------------------------
     # Declarative Domain Handler Registration
@@ -964,6 +1357,7 @@ class CommandBus:
             restore_chat = bool(p.get("restore_chat", False))
             allow_ui_fallback = bool(p.get("allow_ui_fallback", True))
             since_ts = float(p["since_ts"]) if p.get("since_ts") is not None else None
+            exclude_paths = [str(x).strip() for x in (p.get("exclude_paths") or []) if str(x).strip()] or None
             idx = int(p["msg_index"])
             out_dir = str(p.get("out_dir") or (Path.home() / ".wecom-agent" / "extracted_media"))
             expected = str(p["expected_content"]) if p.get("expected_content") else None
@@ -983,7 +1377,10 @@ class CommandBus:
             # Strict silent disk fast path: avoid even switching chats when expected_content resolves on disk
             if expected and hasattr(self.adapter, "_try_extract_from_local_index"):
                 try:
-                    fast = self.adapter._try_extract_from_local_index(expected, out_dir, since_ts=since_ts)  # type: ignore[attr-defined]
+                    fast_kw: Dict[str, Any] = {"since_ts": since_ts}
+                    if exclude_paths and _supports_kwarg(self.adapter._try_extract_from_local_index, "exclude_paths"):  # type: ignore[attr-defined]
+                        fast_kw["exclude_paths"] = exclude_paths
+                    fast = self.adapter._try_extract_from_local_index(expected, out_dir, **fast_kw)  # type: ignore[attr-defined]
                     if fast is not None:
                         result = {"chat": target or "", "msg_index": idx, **fast}
                         return result, f"extracted {fast.get('kind', 'media')} (cache) -> {fast.get('filename') or fast.get('path', '')}"
@@ -1007,6 +1404,8 @@ class CommandBus:
                     kwargs["allow_ui_fallback"] = allow_ui_fallback
                 if since_ts is not None and _supports_kwarg(self.adapter.extract_message_media, "since_ts"):
                     kwargs["since_ts"] = since_ts
+                if exclude_paths and _supports_kwarg(self.adapter.extract_message_media, "exclude_paths"):
+                    kwargs["exclude_paths"] = exclude_paths
                 info = self.adapter.extract_message_media(**kwargs)
                 result = {"chat": cur_chat, "msg_index": idx, **info}
                 return result, f"extracted {info.get('kind', 'media')} -> {info.get('filename') or info.get('path', '')}"
@@ -1118,6 +1517,7 @@ class CommandBus:
                 "message.voice.transcribe_batch": h_voice_transcribe_batch,
                 "message.media.open": h_media_open,
                 "message.media.extract": h_media_extract,
+                "message.media.extract_batch": self._handle_media_extract_batch_nonblocking,
             }
         )
 
@@ -1425,63 +1825,233 @@ class CommandBus:
             filename = str(p.get("filename") or "").strip() or None
             ext = str(p.get("ext") or "").strip() or None
             since_ts = float(p["since_ts"]) if p.get("since_ts") is not None else None
+            cursor_seq = int(p["cursor_seq"]) if p.get("cursor_seq") is not None else None
+            exclude_paths = [str(x).strip() for x in (p.get("exclude_paths") or []) if str(x).strip()] or None
+            order = str(p.get("order") or ("asc" if cursor_seq is not None else "desc")).lower()
             min_size = max(0, int(p.get("min_size", 0) or 0))
             max_size = int(p["max_size"]) if p.get("max_size") is not None else None
             include_duration = bool(p.get("include_duration", False))
             limit = max(1, min(200, int(p.get("limit", 20) or 20)))
-            items = list(
-                self.adapter.find_cached_media(
+
+            watcher = self._get_media_watcher()
+            is_mock = str(getattr(self.adapter, "adapter_id", "")) == "mock"
+            if watcher is not None:
+                try:
+                    watcher.scan_once(
+                        media_types=media_types,
+                        since_ts=since_ts if (cursor_seq is None and since_ts is not None) else 0.0,
+                        stable_seconds=0.0,
+                        emit_events=False,
+                        limit=max(limit * 2, 60),
+                    )
+                except Exception:
+                    pass
+
+            if self.shadow is not None and cursor_seq is not None:
+                items = self.shadow.list_media_ledger(
+                    cursor_seq=cursor_seq,
                     media_types=media_types,
                     filename=filename,
                     ext=ext,
                     min_size=min_size,
                     max_size=max_size,
                     since_ts=since_ts,
-                    include_duration=include_duration,
+                    exclude_paths=exclude_paths,
+                    order=order,
+                    only_existing=(not is_mock),
                     limit=limit,
                 )
-                or []
-            )
+            else:
+                find_kw: Dict[str, Any] = {
+                    "media_types": media_types,
+                    "filename": filename,
+                    "ext": ext,
+                    "min_size": min_size,
+                    "max_size": max_size,
+                    "since_ts": since_ts,
+                    "include_duration": include_duration,
+                    "limit": limit,
+                }
+                if exclude_paths and _supports_kwarg(self.adapter.find_cached_media, "exclude_paths"):
+                    find_kw["exclude_paths"] = exclude_paths
+                if _supports_kwarg(self.adapter.find_cached_media, "order"):
+                    find_kw["order"] = order
+                items = list(self.adapter.find_cached_media(**find_kw) or [])
+                if self.shadow is not None:
+                    for it in items:
+                        if "cursor_seq" not in it:
+                            seq, _ = self.shadow.record_media_ready(it)
+                            if seq > 0:
+                                it["cursor_seq"] = seq
+
+            latest_cseq = self.shadow.latest_media_seq() if self.shadow is not None else 0
+            next_cseq = max((int(it.get("cursor_seq") or 0) for it in items), default=int(cursor_seq or latest_cseq))
             return {
                 "count": len(items),
+                "latest_cursor_seq": latest_cseq,
+                "next_cursor_seq": next_cseq,
                 "media": items,
                 "source": "plaintext_cache",
-            }, f"{len(items)} cached media items"
+            }, f"{len(items)} cached media items (seq={latest_cseq})"
 
         def h_media_cache_wait(p: Dict[str, Any]) -> tuple[Any, str]:
             media_types = [str(x).strip().lower() for x in (p.get("media_types") or []) if str(x).strip()] or None
             filename = str(p.get("filename") or "").strip() or None
             ext = str(p.get("ext") or "").strip() or None
             since_ts = float(p["since_ts"]) if p.get("since_ts") is not None else None
+            cursor_seq = int(p["cursor_seq"]) if p.get("cursor_seq") is not None else None
+            exclude_paths = [str(x).strip() for x in (p.get("exclude_paths") or []) if str(x).strip()] or None
             duration_s = float(p["duration_seconds"]) if p.get("duration_seconds") is not None else None
             dur_tol = float(p.get("duration_tolerance", 2.5) or 2.5)
             min_size = max(1, int(p.get("min_size", 1) or 1))
             wait_s = max(0.0, min(120.0, float(p.get("wait_seconds", 15.0) or 0.0)))
             poll_s = max(0.05, min(5.0, float(p.get("poll_interval", 0.5) or 0.5)))
             stable_s = max(0.0, min(5.0, float(p.get("stable_seconds", 0.6) or 0.0)))
+            max_items = max(1, min(50, int(p.get("max_items", 1) or 1)))
+            settle_win_s = max(0.0, min(15.0, float(p.get("settle_window_seconds", 0.0) or 0.0)))
             copy_to_dir = str(p.get("copy_to_dir") or "").strip() or None
-            res = self.adapter.wait_for_cached_media(
-                media_types=media_types,
-                filename=filename,
-                ext=ext,
-                since_ts=since_ts,
-                duration_seconds=duration_s,
-                duration_tolerance=dur_tol,
-                min_size=min_size,
-                wait_seconds=wait_s,
-                poll_interval=poll_s,
-                stable_seconds=stable_s,
-                copy_to_dir=copy_to_dir,
-            )
+
+            # Ledger-backed FIFO zero-loss queue when ShadowStore is enabled (handles bursts & out-of-order downloads!)
+            watcher = self._get_media_watcher()
+            if self.shadow is not None and watcher is not None:
+                is_mock = str(getattr(self.adapter, "adapter_id", "")) == "mock"
+                eff_since = since_ts if since_ts is not None else (None if cursor_seq is not None else (time.time() - 5.0))
+                deadline = time.perf_counter() + wait_s
+                first_ready_mono: Optional[float] = None
+                need_dur = duration_s is not None and duration_s > 0
+                inflight_cnt = 0
+
+                def _materialize_list(batch_items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+                    if not copy_to_dir:
+                        return [dict(x) for x in batch_items]
+                    return [self._materialize_media_copy(x, copy_to_dir, source_tag="plaintext_cache") for x in batch_items]
+
+                while True:
+                    scan_res = watcher.scan_once(
+                        media_types=media_types,
+                        since_ts=eff_since if (cursor_seq is None and eff_since is not None) else None,
+                        stable_seconds=stable_s,
+                        emit_events=True,
+                        limit=max(80, max_items * 2),
+                    )
+                    inflight_cnt = int(scan_res.get("inflight_count") or 0)
+                    cands = self.shadow.list_media_ledger(
+                        cursor_seq=cursor_seq or 0,
+                        media_types=media_types,
+                        filename=filename,
+                        ext=ext,
+                        min_size=min_size,
+                        since_ts=eff_since if cursor_seq is None else since_ts,
+                        exclude_paths=exclude_paths,
+                        order="asc",
+                        only_existing=(not is_mock),
+                        limit=max(50, max_items * 2),
+                    )
+                    matched: List[Dict[str, Any]] = []
+                    for item in cands:
+                        if need_dur:
+                            dur = item.get("duration_seconds")
+                            if dur is None or abs(float(dur) - float(duration_s)) > dur_tol:
+                                continue
+                        matched.append(item)
+
+                    now_mono = time.perf_counter()
+                    if matched:
+                        if first_ready_mono is None:
+                            first_ready_mono = now_mono
+                        settle_done = (settle_win_s <= 0.0) or ((now_mono - first_ready_mono) >= settle_win_s)
+                        if len(matched) >= max_items or settle_done:
+                            batch = _materialize_list(matched[:max_items])
+                            next_cseq = max(int(x.get("cursor_seq") or 0) for x in batch)
+                            latest_cseq = self.shadow.latest_media_seq()
+                            fname = str(batch[0].get("filename") or "")
+                            return {
+                                "found": True,
+                                "timed_out": False,
+                                "count": len(batch),
+                                "media": batch[0],
+                                "items": batch,
+                                "next_cursor_seq": next_cseq,
+                                "latest_cursor_seq": latest_cseq,
+                                "inflight_count": inflight_cnt,
+                                "remaining_ready_count": max(0, len(matched) - len(batch)),
+                                "source": "plaintext_cache",
+                            }, (f"matched {len(batch)} cached media (first={fname}, seq->{next_cseq})")
+
+                    rem = deadline - time.perf_counter()
+                    if rem <= 0:
+                        if matched:
+                            batch = _materialize_list(matched[:max_items])
+                            next_cseq = max(int(x.get("cursor_seq") or 0) for x in batch)
+                            latest_cseq = self.shadow.latest_media_seq()
+                            fname = str(batch[0].get("filename") or "")
+                            return {
+                                "found": True,
+                                "timed_out": False,
+                                "count": len(batch),
+                                "media": batch[0],
+                                "items": batch,
+                                "next_cursor_seq": next_cseq,
+                                "latest_cursor_seq": latest_cseq,
+                                "inflight_count": inflight_cnt,
+                                "remaining_ready_count": max(0, len(matched) - len(batch)),
+                                "source": "plaintext_cache",
+                            }, (f"matched {len(batch)} cached media (first={fname}, seq->{next_cseq})")
+                        latest_cseq = self.shadow.latest_media_seq()
+                        return {
+                            "found": False,
+                            "timed_out": True,
+                            "count": 0,
+                            "media": None,
+                            "items": [],
+                            "next_cursor_seq": int(cursor_seq if cursor_seq is not None else latest_cseq),
+                            "latest_cursor_seq": latest_cseq,
+                            "inflight_count": inflight_cnt,
+                            "remaining_ready_count": 0,
+                            "source": "plaintext_cache",
+                        }, f"timeout after {wait_s}s"
+                    sleep_for = min(poll_s, rem)
+                    if first_ready_mono is not None and settle_win_s > 0.0:
+                        settle_rem = settle_win_s - (time.perf_counter() - first_ready_mono)
+                        if settle_rem > 0:
+                            sleep_for = min(sleep_for, settle_rem)
+                    time.sleep(max(0.02, sleep_for))
+
+            # Stateless fallback when ShadowStore is disabled
+            wait_kw: Dict[str, Any] = {
+                "media_types": media_types,
+                "filename": filename,
+                "ext": ext,
+                "since_ts": since_ts,
+                "duration_seconds": duration_s,
+                "duration_tolerance": dur_tol,
+                "min_size": min_size,
+                "wait_seconds": wait_s,
+                "poll_interval": poll_s,
+                "stable_seconds": stable_s,
+                "copy_to_dir": copy_to_dir,
+            }
+            if exclude_paths and _supports_kwarg(self.adapter.wait_for_cached_media, "exclude_paths"):
+                wait_kw["exclude_paths"] = exclude_paths
+            if _supports_kwarg(self.adapter.wait_for_cached_media, "max_items"):
+                wait_kw["max_items"] = max_items
+            if _supports_kwarg(self.adapter.wait_for_cached_media, "settle_window_seconds"):
+                wait_kw["settle_window_seconds"] = settle_win_s
+            res = self.adapter.wait_for_cached_media(**wait_kw)
             found = bool(res.get("found"))
             media = res.get("media") if isinstance(res, dict) else None
+            items_out = list(res.get("items") or ([media] if media else [])) if isinstance(res, dict) else []
             fname = (media or {}).get("filename", "") if isinstance(media, dict) else ""
             return {
                 "found": found,
                 "timed_out": bool(res.get("timed_out", not found)),
+                "count": len(items_out),
                 "media": media,
+                "items": items_out,
+                "inflight_count": int(res.get("inflight_count", 0)) if isinstance(res, dict) else 0,
+                "remaining_ready_count": int(res.get("remaining_ready_count", 0)) if isinstance(res, dict) else 0,
                 "source": "plaintext_cache",
-            }, (f"matched cached {fname}" if found else f"timeout after {wait_s}s")
+            }, (f"matched {len(items_out)} cached {fname}" if found else f"timeout after {wait_s}s")
 
         def h_index_conversations(p: Dict[str, Any]) -> tuple[Any, str]:
             keyword = str(p.get("keyword") or "").strip() or None

@@ -352,6 +352,8 @@ class BaseIMAdapter(ABC):
         max_size: Optional[int] = None,
         since_ts: Optional[float] = None,
         include_duration: bool = False,
+        exclude_paths: Optional[Sequence[str]] = None,
+        order: str = "desc",
         limit: int = 30,
     ) -> List[Dict[str, Any]]:
         """Query locally cached media/file metadata from unencrypted local indexes (zero UI touch)."""
@@ -371,6 +373,9 @@ class BaseIMAdapter(ABC):
         poll_interval: float = 0.5,
         stable_seconds: float = 0.6,
         copy_to_dir: Optional[str] = None,
+        exclude_paths: Optional[Sequence[str]] = None,
+        max_items: int = 1,
+        settle_window_seconds: float = 0.0,
     ) -> Dict[str, Any]:
-        """Non-blocking wait for a matching local cached media file (zero UI/mouse touch)."""
-        return {"found": False, "timed_out": True, "media": None}
+        """Non-blocking wait for one or more matching local cached media files (zero UI/mouse touch)."""
+        return {"found": False, "timed_out": True, "count": 0, "media": None, "items": []}

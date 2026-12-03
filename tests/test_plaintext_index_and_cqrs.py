@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import struct
 import tempfile
@@ -586,6 +587,303 @@ class TestGenericBackgroundActions(unittest.TestCase):
             sink.shutdown()
             sink.server_close()
             t.join(timeout=2.0)
+
+
+class TestMultiVideoAndBurstGenericActions(unittest.TestCase):
+    def test_burst_and_out_of_order_videos_zero_loss_with_cursor_seq_and_media_ready(self) -> None:
+        """Rapid burst + slow large video finishing after fast small videos -> 0 loss, 0 duplicates, FIFO order."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "docs"
+            out_dir = Path(tmp) / "out"
+            prof_dir = _build_synthetic_wecom_docs(root)
+            idx = WeComPlaintextIndex(documents_root=root)
+
+            vid_base = prof_dir / "Caches" / "Videos" / "2026-12"
+            (vid_base / "h0").mkdir(parents=True, exist_ok=True)
+            old_v = vid_base / "h0" / "old_baseline.mp4"
+            old_v.write_bytes(_make_minimal_mp4(10.0))
+            old_mtime = time.time() - 120.0
+            os.utime(old_v, (old_mtime, old_mtime))
+
+            class BurstAdapter(MockAdapter):
+                @property
+                def adapter_id(self) -> str:
+                    return "wecom_mac"
+
+                def find_cached_media(self, **kwargs: Any) -> List[Dict[str, Any]]:
+                    return idx.find_cached_media(**kwargs)
+
+                def wait_for_cached_media(self, **kwargs: Any) -> Dict[str, Any]:
+                    return idx.wait_for_cached_media(**kwargs)
+
+            bus = CommandBus(BurstAdapter())
+            bus.enable_shadow(db_path=Path(tmp) / "shadow.db", start_syncer=False)
+            try:
+                # 1. Snapshot baseline cursor (indexes old_baseline.mp4, returns latest_cursor_seq)
+                snap = bus.execute("media.cache.list", {"media_types": ["video"], "limit": 10})
+                self.assertTrue(snap["ok"])
+                base_cursor = int(snap["data"]["latest_cursor_seq"])
+                self.assertGreaterEqual(base_cursor, 1)
+
+                # 2. Simulate rapid burst + out-of-order completion:
+                #    - large_45s.mp4 starts writing incomplete header first, finishes 0.25s later
+                #    - small_a_12s.mp4 & small_b_12s.mp4 land 20ms apart and finish immediately!
+                for sub in ("h1", "h2", "h3"):
+                    (vid_base / sub).mkdir(parents=True, exist_ok=True)
+                large_p = vid_base / "h1" / "large_45s.mp4"
+                small_a = vid_base / "h2" / "small_a_12s.mp4"
+                small_b = vid_base / "h3" / "small_b_12s.mp4"
+
+                # Partial write of large_45s (invalid/incomplete header while downloading)
+                large_p.write_bytes(b"\x00\x00\x00\x04PART")
+                small_a.write_bytes(_make_minimal_mp4(12.0))
+                time.sleep(0.03)
+                small_b.write_bytes(_make_minimal_mp4(12.0))
+
+                def finish_large_later() -> None:
+                    time.sleep(0.28)
+                    large_p.write_bytes(_make_minimal_mp4(45.0) + b"\x00" * 2048)
+
+                w = threading.Thread(target=finish_large_later, daemon=True)
+                w.start()
+
+                # First batch wait collects both stabilized small videos FIFO while tracking large_45s as inflight!
+                ev_seq_before = bus.events.current_seq
+                r1 = bus.execute(
+                    "media.cache.wait",
+                    {
+                        "media_types": ["video"],
+                        "cursor_seq": base_cursor,
+                        "max_items": 10,
+                        "wait_seconds": 2.0,
+                        "poll_interval": 0.05,
+                        "stable_seconds": 0.08,
+                        "settle_window_seconds": 0.12,
+                        "copy_to_dir": str(out_dir),
+                    },
+                )
+                self.assertTrue(r1["ok"])
+                self.assertTrue(r1["data"]["found"])
+                got1 = [Path(it["source_path"]).name for it in r1["data"]["items"]]
+                self.assertEqual(got1, ["small_a_12s.mp4", "small_b_12s.mp4"])
+                self.assertGreaterEqual(r1["data"]["inflight_count"], 1)
+                c1 = int(r1["data"]["next_cursor_seq"])
+                self.assertGreater(c1, base_cursor)
+
+                # Second batch wait using cursor_seq=c1 catches the slower large_45s.mp4 once it finishes!
+                r2 = bus.execute(
+                    "media.cache.wait",
+                    {
+                        "media_types": ["video"],
+                        "cursor_seq": c1,
+                        "max_items": 10,
+                        "wait_seconds": 2.5,
+                        "poll_interval": 0.05,
+                        "stable_seconds": 0.08,
+                        "copy_to_dir": str(out_dir),
+                    },
+                )
+                w.join(timeout=2.0)
+                self.assertTrue(r2["ok"])
+                self.assertTrue(r2["data"]["found"])
+                got2 = [Path(it["source_path"]).name for it in r2["data"]["items"]]
+                self.assertEqual(got2, ["large_45s.mp4"])
+
+                # Third wait with next cursor -> timeout (zero duplicates!)
+                c2 = int(r2["data"]["next_cursor_seq"])
+                r3 = bus.execute(
+                    "media.cache.wait",
+                    {"media_types": ["video"], "cursor_seq": c2, "max_items": 10, "wait_seconds": 0.1, "poll_interval": 0.05},
+                )
+                self.assertTrue(r3["ok"])
+                self.assertFalse(r3["data"]["found"])
+
+                # Verify EventBus received ALL 3 `media.ready` events!
+                ev_res = bus.execute("event.poll", {"since_seq": ev_seq_before, "event_types": ["media.ready"], "limit": 20})
+                self.assertTrue(ev_res["ok"])
+                ready_names = [e["media"]["filename"] for e in ev_res["data"]["events"]]
+                self.assertEqual(ready_names, ["small_a_12s.mp4", "small_b_12s.mp4", "large_45s.mp4"])
+            finally:
+                bus.close_shadow()
+
+    def test_extract_media_batch_bijective_same_duration_videos_and_forward_bundle(self) -> None:
+        """One chat with 3 videos (two identical 15s + one 42s) + 1 forwarded multi-video bundle -> 5 distinct files."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "docs"
+            out_dir = Path(tmp) / "extracted"
+            prof_dir = _build_synthetic_wecom_docs(root)
+            idx = WeComPlaintextIndex(documents_root=root)
+
+            vid_base = prof_dir / "Caches" / "Videos" / "2026-12"
+            files_spec = [
+                ("b1", "clip_15s_first.mp4", 15.0),
+                ("b2", "clip_15s_second.mp4", 15.0),
+                ("b3", "clip_42s_third.mp4", 42.0),
+                ("b4", "fwd_vid_1.mp4", 20.0),
+                ("b5", "fwd_vid_2.mp4", 25.0),
+            ]
+            t0 = time.time() - 5.0
+            for i, (sub, fname, dur) in enumerate(files_spec):
+                d = vid_base / sub
+                d.mkdir(parents=True, exist_ok=True)
+                p = d / fname
+                p.write_bytes(_make_minimal_mp4(dur) + bytes([i]) * 2048)
+                os.utime(p, (t0 + i * 0.1, t0 + i * 0.1))
+
+            class BatchChatAdapter(MockAdapter):
+                @property
+                def adapter_id(self) -> str:
+                    return "wecom_mac"
+
+                def find_cached_media(self, **kwargs: Any) -> List[Dict[str, Any]]:
+                    return idx.find_cached_media(**kwargs)
+
+            ad = BatchChatAdapter()
+            ad._sessions.append(ChatSession(index=len(ad._sessions), name="產品設計群", preview="[聊天記錄]", time="20:09"))
+            ad._messages["產品設計群"] = [
+                ChatMessage(index=0, msg_type="text", content="連發三條影片", sender="KE.S", is_self=False),
+                ChatMessage(index=1, msg_type="video", content="[影片 00:15]", sender="KE.S", is_self=False),
+                ChatMessage(index=2, msg_type="video", content="[影片 00:15]", sender="KE.S", is_self=False),
+                ChatMessage(index=3, msg_type="video", content="[影片 00:42]", sender="KE.S", is_self=False),
+                ChatMessage(
+                    index=4,
+                    msg_type="forward",
+                    content="[聊天記錄] 客戶現場演示影片合集",
+                    sender="KE.S",
+                    is_self=False,
+                    card={"kind": "forward", "title": "客戶現場演示影片合集", "lines": ["KE.S: [影片]", "KE.S: [影片]"]},
+                ),
+            ]
+
+            bus = CommandBus(ad)
+            bus.enable_shadow(db_path=Path(tmp) / "shadow.db", start_syncer=False)
+            try:
+                res = bus.execute(
+                    "message.media.extract_batch",
+                    {
+                        "target": "產品設計群",
+                        "since_msg_index": 0,
+                        "msg_types": ["video", "forward"],
+                        "expand_forward": True,
+                        "since_ts": t0 - 1.0,
+                        "wait_seconds": 0.5,
+                        "stable_seconds": 0.0,
+                        "allow_ui_fallback": False,
+                        "out_dir": str(out_dir),
+                    },
+                )
+                self.assertTrue(res["ok"])
+                data = res["data"]
+                self.assertEqual(data["matched_count"], 4)
+                self.assertEqual(data["pending_count"], 0)
+                self.assertEqual(data["last_msg_index"], 4)
+
+                # Rows 1, 2, 3 must map 1-to-1 to THREE DISTINCT files without collision!
+                by_row = {it["msg_index"]: it for it in data["items"]}
+                src_1 = Path(by_row[1]["media"]["source_path"]).name
+                src_2 = Path(by_row[2]["media"]["source_path"]).name
+                src_3 = Path(by_row[3]["media"]["source_path"]).name
+                self.assertEqual(src_1, "clip_15s_first.mp4")
+                self.assertEqual(src_2, "clip_15s_second.mp4")
+                self.assertEqual(src_3, "clip_42s_third.mp4")
+
+                # Forwarded bundle row 4 expands to the remaining 2 videos!
+                fwd_names = [Path(m["source_path"]).name for m in by_row[4]["media_items"]]
+                self.assertEqual(fwd_names, ["fwd_vid_1.mp4", "fwd_vid_2.mp4"])
+
+                # Flat FIFO `media_files` contains all 5 distinct extracted files on disk
+                self.assertEqual(len(data["media_files"]), 5)
+                self.assertEqual(len({m["source_path"] for m in data["media_files"]}), 5)
+                for mf in data["media_files"]:
+                    self.assertTrue(Path(mf["path"]).is_file())
+            finally:
+                bus.close_shadow()
+
+    def test_shadow_diff_and_start_listening_handle_identical_burst_videos(self) -> None:
+        """Consecutive identical `[影片 00:10]` messages across sliding window & same-minute unread bursts must never be dropped."""
+        # 1. ShadowStore.replace_chat_messages with sliding window + identical consecutive videos
+        store = ShadowStore(db_path=":memory:")
+        try:
+            initial = [
+                {"index": 10, "msg_type": "text", "content": "開始發影片", "sender": "KE.S", "time": "20:09", "is_self": False},
+                {"index": 11, "msg_type": "text", "content": "看下面", "sender": "KE.S", "time": "20:09", "is_self": False},
+                {"index": 12, "msg_type": "video", "content": "[影片 00:10]", "sender": "KE.S", "time": "20:09", "is_self": False},
+            ]
+            store.replace_chat_messages("KE.S", initial)
+
+            # Fixed 3-row sliding window shifts left by 2 as TWO MORE identical `[影片 00:10]` arrive (without index advance!)
+            after_burst = [
+                {"index": 10, "msg_type": "video", "content": "[影片 00:10]", "sender": "KE.S", "time": "20:09", "is_self": False},
+                {"index": 11, "msg_type": "video", "content": "[影片 00:10]", "sender": "KE.S", "time": "20:09", "is_self": False},
+                {"index": 12, "msg_type": "video", "content": "[影片 00:10]", "sender": "KE.S", "time": "20:09", "is_self": False},
+            ]
+            new_tail = store.replace_chat_messages("KE.S", after_burst)
+            self.assertEqual(len(new_tail), 2, f"Expected both identical burst videos detected, got {new_tail}")
+        finally:
+            store.close()
+
+        # 2. WeComMacAdapter.start_listening same-minute unread jump (`1 -> 3`) emits ALL newly arrived videos!
+        ad = WeComMacAdapter.__new__(WeComMacAdapter)
+        ad._ui_lock = threading.RLock()
+        ad._listeners = {}
+        ad._global_callback = None
+        ad._listen_mode = "whitelist"
+        ad._filter_mute = True
+        ad._last_seen = {}
+        ad._last_chat_tail = {}
+        ad._stop_event = threading.Event()
+        ad._listen_thread = None
+        ad._listening = False
+
+        poll_step = {"n": 0}
+        events_seen: List[Any] = []
+
+        def fake_list_sessions(limit: int = 40) -> List[ChatSession]:
+            poll_step["n"] += 1
+            if poll_step["n"] == 1:
+                return [ChatSession(index=0, name="KE.S", preview="[视频]", time="20:09", unread="1")]
+            # Same minute, same preview `[视频]`, unread jumped from 1 -> 3 (2 new burst videos!)
+            return [ChatSession(index=0, name="KE.S", preview="[视频]", time="20:09", unread="3")]
+
+        def fake_get_messages(limit: int = 15) -> List[ChatMessage]:
+            return [
+                ChatMessage(index=0, msg_type="video", content="[影片 00:10]", sender="KE.S", time="20:09", is_self=False),
+                ChatMessage(index=1, msg_type="video", content="[影片 00:15]", sender="KE.S", time="20:09", is_self=False),
+                ChatMessage(index=2, msg_type="video", content="[影片 00:20]", sender="KE.S", time="20:09", is_self=False),
+            ]
+
+        ad.list_sessions = fake_list_sessions  # type: ignore[method-assign]
+        ad.get_current_chat = lambda: "KE.S"  # type: ignore[method-assign]
+        ad.get_messages = fake_get_messages  # type: ignore[method-assign]
+        ad._is_user_actively_in_wecom = lambda idle_threshold_s=3.0: False  # type: ignore[method-assign]
+
+        ad.add_listener("KE.S", lambda ev: events_seen.append(ev))
+        ad.start_listening(interval=0.03)
+        try:
+            deadline = time.time() + 1.5
+            while len(events_seen) < 2 and time.time() < deadline:
+                time.sleep(0.02)
+        finally:
+            ad.stop_listening()
+
+        self.assertEqual([e.message.content for e in events_seen], ["[影片 00:15]", "[影片 00:20]"])
+
+    def test_mcp_initialize_includes_burst_and_batch_instructions(self) -> None:
+        from wecom_agent.transports.mcp_server import MCPStdioServer
+
+        srv = MCPStdioServer(adapter_name="mock", daemon_url=None)
+        init_resp = srv.handle_request({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        assert init_resp is not None
+        instr = init_resp["result"].get("instructions", "")
+        self.assertIn("wecom_extract_media_batch", instr)
+        self.assertIn("wecom_wait_cached_media", instr)
+        self.assertIn("media.ready", instr)
+
+        list_resp = srv.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        assert list_resp is not None
+        names = [t["name"] for t in list_resp["result"]["tools"]]
+        self.assertEqual(len(names), 53)
+        self.assertIn("wecom_extract_media_batch", names)
 
 
 if __name__ == "__main__":

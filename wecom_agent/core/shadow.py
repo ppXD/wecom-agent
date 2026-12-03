@@ -28,14 +28,15 @@ from .timeparse import parse_wecom_timestamp
 DEFAULT_SHADOW_DB = Path.home() / ".wecom-agent" / "shadow.db"
 
 
-def message_signature(m: Dict[str, Any]) -> str:
+def message_signature(m: ChatMessage | Dict[str, Any]) -> str:
     """Stable lightweight signature for deduplication and transcript/media retention."""
-    q = m.get("quote") or {}
+    d: Dict[str, Any] = asdict(m) if isinstance(m, ChatMessage) else m
+    q = d.get("quote") or {}
     q_part = f"{q.get('author', '')}:{q.get('text', '')[:32]}" if isinstance(q, dict) else ""
     return (
-        f"{m.get('msg_type', '')}|{m.get('is_self')}|"
-        f"{(m.get('sender') or '').strip()}|{(m.get('time') or '').strip()}|"
-        f"{(m.get('content') or '').strip()[:120]}|{q_part}"
+        f"{d.get('msg_type', '')}|{d.get('is_self')}|"
+        f"{(d.get('sender') or '').strip()}|{(d.get('time') or '').strip()}|"
+        f"{(d.get('content') or '').strip()[:120]}|{q_part}"
     )
 
 
@@ -123,6 +124,25 @@ class ShadowStore:
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS media_ledger (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    identity_key TEXT NOT NULL UNIQUE,
+                    path TEXT NOT NULL,
+                    rel_path TEXT NOT NULL DEFAULT '',
+                    kind TEXT NOT NULL DEFAULT 'file',
+                    filename TEXT NOT NULL DEFAULT '',
+                    ext TEXT NOT NULL DEFAULT '',
+                    md5 TEXT NOT NULL DEFAULT '',
+                    size_bytes INTEGER NOT NULL DEFAULT 0,
+                    duration_seconds REAL,
+                    mtime_ns INTEGER NOT NULL DEFAULT 0,
+                    mtime_ts REAL NOT NULL DEFAULT 0,
+                    mtime_iso TEXT NOT NULL DEFAULT '',
+                    ready_at REAL NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_media_ledger_kind_seq ON media_ledger(kind, seq);
+                CREATE INDEX IF NOT EXISTS idx_media_ledger_path ON media_ledger(path);
                 """
             )
             # Safe schema migration for existing shadow.db files
@@ -523,13 +543,18 @@ class ShadowStore:
                         if idx_new and (not at_prev or message_signature(at_prev[-1]) == prev_sigs[-1]):
                             new_tail = idx_new
 
-                    # 3. Exact sliding-window shift detection (e.g. WeCom fixed 20-row window shifting left by k rows)
-                    if not new_tail and len(prev_tail_sigs) == tail_len and tail_len >= 4:
-                        max_k = min(10, tail_len - 1)
-                        for k in range(1, max_k + 1):
-                            if prev_tail_sigs[k:] == norm_sigs[:-k]:
-                                new_tail = normalized[-k:]
+                    # 3. Exact longest suffix-prefix overlap (handles fixed sliding windows AND consecutive identical videos/stickers!)
+                    if not new_tail and len(prev_sigs) >= 1 and len(norm_sigs) >= 2:
+                        max_ov = min(len(prev_sigs), len(norm_sigs) - 1)
+                        # Prefer overlaps of length >= 2 to prevent single-message false positives
+                        for ov in range(max_ov, 1, -1):
+                            if prev_sigs[-ov:] == norm_sigs[:ov]:
+                                new_tail = normalized[ov:]
                                 break
+                        if not new_tail and max_ov >= 1 and prev_sigs[-1] == norm_sigs[0]:
+                            # Safe 1-row overlap when prev only has 1 row or the tail advances monotonically
+                            if len(prev_sigs) == 1 or norm_last_idx >= prev_last_idx:
+                                new_tail = normalized[1:]
 
                     # 4. General suffix match fallback (e.g. after history pagination)
                     if not new_tail:
@@ -934,6 +959,196 @@ class ShadowStore:
             ).fetchall()
         return [str(r["asset_key"]) for r in rows]
 
+    # --- Persistent Media Ledger (Zero-Loss Burst & Multi-Video Cursor Queue) ---
+
+    @staticmethod
+    def _compute_media_identity(item: Dict[str, Any]) -> Tuple[str, int]:
+        path_str = str(item.get("path") or "").strip()
+        mtime_ns = int(item.get("mtime_ns") or 0)
+        if path_str:
+            try:
+                st = Path(path_str).stat()
+                mtime_ns = int(st.st_mtime_ns)
+                return f"ino:{st.st_dev}:{st.st_ino}:{path_str}", mtime_ns
+            except OSError:
+                pass
+        md5_val = str(item.get("md5") or "").strip()
+        if path_str:
+            return f"path:{path_str}", mtime_ns
+        return f"md5:{md5_val}:{item.get('filename', '')}", mtime_ns
+
+    def record_media_ready(self, item: Dict[str, Any]) -> Tuple[int, bool]:
+        """Idempotently record a stabilized cached media file and return `(cursor_seq, is_new)`."""
+        path_str = str(item.get("path") or "").strip()
+        if not path_str:
+            return 0, False
+        ident, mtime_ns = self._compute_media_identity(item)
+        now = time.time()
+        rel_path = str(item.get("rel_path") or "")
+        kind = str(item.get("kind") or "file").strip().lower() or "file"
+        filename = str(item.get("filename") or Path(path_str).name)
+        ext = str(item.get("ext") or Path(path_str).suffix.lower()).lower()
+        md5_val = str(item.get("md5") or "")
+        size_bytes = int(item.get("size_bytes") or 0)
+        dur_raw = item.get("duration_seconds")
+        duration_seconds = float(dur_raw) if dur_raw is not None else None
+        mtime_ts = float(item.get("mtime_ts") or 0.0)
+        if mtime_ts <= 0.0 and mtime_ns > 0:
+            mtime_ts = round(mtime_ns / 1_000_000_000.0, 3)
+        mtime_iso = str(item.get("mtime") or "")
+
+        with self._lock:
+            cur = self._conn.cursor()
+            existing = cur.execute(
+                "SELECT seq, size_bytes, duration_seconds, md5 FROM media_ledger WHERE identity_key = ?",
+                (ident,),
+            ).fetchone()
+            if existing is not None:
+                seq = int(existing["seq"])
+                upd_dur = duration_seconds if duration_seconds is not None else existing["duration_seconds"]
+                upd_md5 = md5_val or str(existing["md5"] or "")
+                upd_sz = size_bytes if size_bytes > 0 else int(existing["size_bytes"] or 0)
+                if (
+                    upd_dur != existing["duration_seconds"]
+                    or upd_md5 != existing["md5"]
+                    or upd_sz != existing["size_bytes"]
+                ):
+                    cur.execute(
+                        "UPDATE media_ledger SET size_bytes = ?, duration_seconds = ?, md5 = ? WHERE seq = ?",
+                        (upd_sz, upd_dur, upd_md5, seq),
+                    )
+                    self._conn.commit()
+                return seq, False
+
+            cur.execute(
+                """
+                INSERT INTO media_ledger (
+                    identity_key, path, rel_path, kind, filename, ext, md5,
+                    size_bytes, duration_seconds, mtime_ns, mtime_ts, mtime_iso, ready_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ident,
+                    path_str,
+                    rel_path,
+                    kind,
+                    filename,
+                    ext,
+                    md5_val,
+                    size_bytes,
+                    duration_seconds,
+                    mtime_ns,
+                    mtime_ts,
+                    mtime_iso,
+                    now,
+                ),
+            )
+            seq = int(cur.lastrowid or 0)
+            self._conn.commit()
+            return seq, True
+
+    def latest_media_seq(self) -> int:
+        with self._lock:
+            row = self._conn.execute("SELECT COALESCE(MAX(seq), 0) FROM media_ledger").fetchone()
+            return int(row[0] or 0) if row else 0
+
+    def list_media_ledger(
+        self,
+        *,
+        cursor_seq: int = 0,
+        media_types: Optional[Sequence[str]] = None,
+        filename: Optional[str] = None,
+        ext: Optional[str] = None,
+        min_size: int = 0,
+        max_size: Optional[int] = None,
+        since_ts: Optional[float] = None,
+        exclude_paths: Optional[Sequence[str]] = None,
+        order: str = "asc",
+        only_existing: bool = False,
+        limit: int = 50,
+    ) -> List[Dict[str, Any]]:
+        """Query recorded stabilized media files by monotonic `cursor_seq` (default FIFO oldest-first)."""
+        clauses: List[str] = []
+        params: List[Any] = []
+        if int(cursor_seq) > 0:
+            clauses.append("seq > ?")
+            params.append(int(cursor_seq))
+        norm_types = [str(t).strip().lower() for t in (media_types or []) if str(t).strip()]
+        if norm_types:
+            ph = ",".join("?" for _ in norm_types)
+            clauses.append(f"kind IN ({ph})")
+            params.extend(norm_types)
+        if filename and filename.strip():
+            like = f"%{filename.strip()}%"
+            clauses.append("(filename LIKE ? OR rel_path LIKE ?)")
+            params.extend([like, like])
+        if ext and ext.strip():
+            want_ext = ext.strip().lower()
+            if not want_ext.startswith("."):
+                want_ext = "." + want_ext
+            clauses.append("ext = ?")
+            params.append(want_ext)
+        if int(min_size or 0) > 0:
+            clauses.append("size_bytes >= ?")
+            params.append(int(min_size))
+        if max_size is not None and int(max_size) >= 0:
+            clauses.append("size_bytes <= ?")
+            params.append(int(max_size))
+        if since_ts is not None and float(since_ts) > 0:
+            clauses.append("mtime_ts >= ?")
+            params.append(float(since_ts))
+
+        excl_set = {str(Path(p).expanduser()) for p in (exclude_paths or []) if str(p or "").strip()}
+        excl_raw = {str(p).strip() for p in (exclude_paths or []) if str(p or "").strip()}
+        excl_all = excl_set | excl_raw
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        order_sql = "DESC" if str(order).lower() == "desc" else "ASC"
+        fetch_lim = max(1, min(500, int(limit) * (3 if (excl_all or only_existing) else 1)))
+        params.append(fetch_lim)
+
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                SELECT seq, path, rel_path, kind, filename, ext, md5, size_bytes,
+                       duration_seconds, mtime_ns, mtime_ts, mtime_iso, ready_at
+                FROM media_ledger
+                {where_sql}
+                ORDER BY seq {order_sql}
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            p_str = str(r["path"])
+            if p_str in excl_all:
+                continue
+            exists = Path(p_str).is_file()
+            if only_existing and not exists:
+                continue
+            item: Dict[str, Any] = {
+                "cursor_seq": int(r["seq"]),
+                "kind": str(r["kind"]),
+                "md5": str(r["md5"]),
+                "filename": str(r["filename"]),
+                "ext": str(r["ext"]),
+                "rel_path": str(r["rel_path"]),
+                "path": p_str,
+                "size_bytes": int(r["size_bytes"]),
+                "exists": exists,
+                "mtime": str(r["mtime_iso"]),
+                "mtime_ts": float(r["mtime_ts"]),
+                "ready_at": round(float(r["ready_at"]), 3),
+            }
+            if r["duration_seconds"] is not None:
+                item["duration_seconds"] = float(r["duration_seconds"])
+            out.append(item)
+            if len(out) >= max(1, int(limit)):
+                break
+        return out
+
     def stats(self) -> Dict[str, Any]:
         with self._lock:
             s_cnt = self._conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
@@ -942,6 +1157,8 @@ class ShadowStore:
             h_cnt = self._conn.execute("SELECT COUNT(DISTINCT chat) FROM messages").fetchone()[0]
             m_cnt = self._conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
             a_cnt = self._conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
+            ml_cnt = self._conn.execute("SELECT COUNT(*) FROM media_ledger").fetchone()[0]
+            ml_seq = self._conn.execute("SELECT COALESCE(MAX(seq), 0) FROM media_ledger").fetchone()[0]
         return {
             "db_path": str(self.db_path),
             "fts5_enabled": bool(self._has_fts5),
@@ -951,6 +1168,8 @@ class ShadowStore:
             "hydrated_chats": int(h_cnt),
             "messages": int(m_cnt),
             "assets": int(a_cnt),
+            "media_ledger": int(ml_cnt),
+            "latest_media_seq": int(ml_seq),
             "cache_hits": int(self._cache_hits),
             "live_fetches": int(self._live_fetches),
             "incremental_appends": int(self._incremental_appends),
@@ -969,8 +1188,176 @@ def probe_wecom_activity_mtime_ns() -> int:
         return 0
 
 
+class MediaCacheWatcher:
+    """Lock-free, zero-UI disk cache watcher that stabilizes concurrent downloads into `ShadowStore.media_ledger`.
+
+    Tracks every downloading/writing file independently so slow large videos (50MB+) and fast small
+    videos (2MB) arriving milliseconds apart never block, collide, or skip each other. Once a file's
+    magic header is valid and its byte size has stabilized, it is committed FIFO into `media_ledger`
+    with a strictly monotonic `cursor_seq` and broadcast as a `media.ready` event on the EventBus.
+    """
+
+    def __init__(
+        self,
+        adapter: Any,
+        store: ShadowStore,
+        on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
+        *,
+        stable_seconds: float = 0.6,
+        lookback_seconds: float = 600.0,
+    ) -> None:
+        self.adapter = adapter
+        self.store = store
+        self.on_event = on_event
+        self.stable_seconds = max(0.0, float(stable_seconds))
+        self.lookback_seconds = max(30.0, float(lookback_seconds))
+        self._lock = threading.RLock()
+        # path -> (last_size_bytes, stable_since_mono, last_seen_mono)
+        self._inflight: Dict[str, Tuple[int, float, float]] = {}
+        self._warmed_up = False
+        self._ready_emitted_count = 0
+        self._last_scan_at = 0.0
+
+    @staticmethod
+    def _validate_magic(path_str: str, kind: str, *, is_mock: bool) -> bool:
+        p = Path(path_str)
+        if not p.is_file():
+            return bool(is_mock)
+        try:
+            from ..adapters.wecom_mac.local_index import has_valid_media_magic
+
+            return bool(has_valid_media_magic(p, kind))
+        except Exception:
+            return True
+
+    def scan_once(
+        self,
+        *,
+        media_types: Optional[Sequence[str]] = None,
+        since_ts: Optional[float] = None,
+        stable_seconds: Optional[float] = None,
+        emit_events: bool = True,
+        limit: int = 80,
+    ) -> Dict[str, Any]:
+        """Scan recent cached media, commit newly stabilized files FIFO into `media_ledger`, and emit `media.ready`."""
+        find_fn = getattr(self.adapter, "find_cached_media", None)
+        if find_fn is None:
+            return {
+                "newly_ready": [],
+                "inflight_count": 0,
+                "latest_cursor_seq": self.store.latest_media_seq(),
+            }
+
+        now_wall = time.time()
+        now_mono = time.perf_counter()
+        eff_stable = self.stable_seconds if stable_seconds is None else max(0.0, float(stable_seconds))
+        eff_since = float(since_ts) if since_ts is not None else max(0.0, now_wall - self.lookback_seconds)
+        is_mock = str(getattr(self.adapter, "adapter_id", "")) == "mock"
+
+        try:
+            raw_cands = list(
+                find_fn(
+                    media_types=media_types or ["video", "image", "audio", "file"],
+                    since_ts=eff_since if eff_since > 0 else None,
+                    include_duration=True,
+                    limit=max(20, int(limit)),
+                )
+                or []
+            )
+        except Exception:
+            raw_cands = []
+
+        # Process chronologically oldest-first (FIFO) so monotonic `cursor_seq` mirrors real arrival order!
+        raw_cands.sort(key=lambda x: (float(x.get("mtime_ts") or 0.0), str(x.get("path") or "")))
+
+        newly_ready: List[Dict[str, Any]] = []
+        active_inflight: List[str] = []
+
+        with self._lock:
+            self._last_scan_at = now_wall
+            for item in raw_cands:
+                p_str = str(item.get("path") or "").strip()
+                if not p_str:
+                    continue
+                kind = str(item.get("kind") or "file").strip().lower() or "file"
+                size_bytes = int(item.get("size_bytes") or 0)
+                if size_bytes <= 0:
+                    continue
+                mtime_ts = float(item.get("mtime_ts") or 0.0)
+
+                if not self._validate_magic(p_str, kind, is_mock=is_mock):
+                    # File header incomplete (still downloading); keep in inflight tracker
+                    self._inflight[p_str] = (size_bytes, now_mono, now_mono)
+                    active_inflight.append(p_str)
+                    continue
+
+                # Check independent per-file write stability (skip artificial wait if file mtime is already settled)
+                mtime_settled = (mtime_ts > 0.0) and ((now_wall - mtime_ts) >= max(eff_stable + 0.5, 1.5))
+                if eff_stable > 0.0 and not is_mock and not mtime_settled:
+                    prev = self._inflight.get(p_str)
+                    if prev is None or prev[0] != size_bytes:
+                        self._inflight[p_str] = (size_bytes, now_mono, now_mono)
+                        active_inflight.append(p_str)
+                        continue
+                    if (now_mono - prev[1]) < eff_stable:
+                        self._inflight[p_str] = (prev[0], prev[1], now_mono)
+                        active_inflight.append(p_str)
+                        continue
+
+                self._inflight.pop(p_str, None)
+                seq, is_new = self.store.record_media_ready(item)
+                if is_new and seq > 0:
+                    enriched = {**item, "cursor_seq": seq, "ready_at": round(now_wall, 3)}
+                    newly_ready.append(enriched)
+                    if emit_events and self.on_event is not None:
+                        self._ready_emitted_count += 1
+                        try:
+                            self.on_event(
+                                {
+                                    "type": "media.ready",
+                                    "kind": kind,
+                                    "cursor_seq": seq,
+                                    "media": enriched,
+                                    "timestamp": now_wall,
+                                }
+                            )
+                        except Exception:
+                            pass
+
+            # Prune stale inflight entries that disappeared or stopped updating >120s ago
+            stale_keys = [k for k, v in self._inflight.items() if (now_mono - v[2]) > 120.0]
+            for k in stale_keys:
+                self._inflight.pop(k, None)
+
+            inflight_cnt = len(self._inflight)
+
+        return {
+            "newly_ready": newly_ready,
+            "inflight_count": inflight_cnt,
+            "latest_cursor_seq": self.store.latest_media_seq(),
+        }
+
+    def warmup(self) -> Dict[str, Any]:
+        """Index pre-existing settled cache files into `media_ledger` without flooding startup events."""
+        with self._lock:
+            if self._warmed_up:
+                return {"already_warm": True, "latest_cursor_seq": self.store.latest_media_seq()}
+            self._warmed_up = True
+        return self.scan_once(since_ts=0.0, stable_seconds=0.0, emit_events=False, limit=120)
+
+    def stats(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "warmed_up": self._warmed_up,
+                "inflight_count": len(self._inflight),
+                "ready_emitted_count": self._ready_emitted_count,
+                "last_scan_at": round(self._last_scan_at, 3) if self._last_scan_at else 0.0,
+                "latest_cursor_seq": self.store.latest_media_seq(),
+            }
+
+
 class RealtimeShadowSyncer:
-    """Platform-agnostic CQRS Read-Model Syncer: activity wakeup + lazy full sweep + idle dirty hydration."""
+    """Platform-agnostic CQRS Read-Model Syncer: activity wakeup + lazy full sweep + idle dirty hydration + media cache watcher."""
 
     def __init__(
         self,
@@ -987,6 +1374,8 @@ class RealtimeShadowSyncer:
         enable_idle_hydration: bool = False,
         idle_hydrate_after_s: float = 45.0,
         bus_lock: Optional[threading.RLock] = None,
+        enable_media_watcher: bool = True,
+        media_poll_s: float = 0.45,
     ) -> None:
         self.adapter = adapter
         self.store = store
@@ -1006,6 +1395,10 @@ class RealtimeShadowSyncer:
         self.enable_full_sweep = enable_full_sweep
         self.enable_idle_hydration = enable_idle_hydration
         self.idle_hydrate_after_s = idle_hydrate_after_s
+        self.enable_media_watcher = enable_media_watcher
+        self.media_poll_s = max(0.15, float(media_poll_s))
+        self.media_watcher = MediaCacheWatcher(adapter=adapter, store=store, on_event=on_event)
+        self._last_media_scan_at: float = 0.0
 
         self._stop = threading.Event()
         self._manual_wake = threading.Event()
@@ -1310,18 +1703,30 @@ class RealtimeShadowSyncer:
 
     def _loop(self) -> None:
         # Initial warm sync right on startup
+        if self.enable_media_watcher:
+            try:
+                self.media_watcher.warmup()
+                self._last_media_scan_at = time.time()
+            except Exception:
+                pass
         self.sync_once(force_active=True)
         while not self._stop.is_set():
             triggered = self._manual_wake.wait(timeout=self.wakeup_poll_s)
             if self._stop.is_set():
                 break
+            now = time.time()
+            if self.enable_media_watcher and (triggered or (now - self._last_media_scan_at) >= self.media_poll_s):
+                try:
+                    self.media_watcher.scan_once(emit_events=True)
+                    self._last_media_scan_at = time.time()
+                except Exception:
+                    pass
             if triggered:
                 self._manual_wake.clear()
                 self._wakeup_count += 1
                 self.sync_once(force_active=True)
                 continue
 
-            now = time.time()
             cur_mtime = self.mtime_probe()
             mtime_bumped = cur_mtime > 0 and cur_mtime != self._last_mtime_ns
             if mtime_bumped:
@@ -1330,6 +1735,12 @@ class RealtimeShadowSyncer:
                 # Short 120ms settle so WeCom finishes painting both session_table and msg_table before AX reads them
                 time.sleep(0.12)
                 self.sync_once(force_active=True)
+                if self.enable_media_watcher:
+                    try:
+                        self.media_watcher.scan_once(emit_events=True)
+                        self._last_media_scan_at = time.time()
+                    except Exception:
+                        pass
             elif (now - self._last_sync_at) >= self.heartbeat_s:
                 # Adaptive quiet-heartbeat backoff: when the OS mtime bell is active (> 0), unchanged,
                 # and the active chat is already clean in ShadowStore, skip redundant AX polling until
@@ -1376,5 +1787,6 @@ class RealtimeShadowSyncer:
             "sweep_passes": self._sweep_passes,
             "idle_hydrated_count": self._idle_hydrated_count,
             "idle_hydrate_after_s": self.idle_hydrate_after_s,
+            "media_watcher": self.media_watcher.stats(),
             "store": self.store.stats(),
         }

@@ -231,11 +231,16 @@ class MockAdapter(BaseIMAdapter):
         max_size: Optional[int] = None,
         since_ts: Optional[float] = None,
         include_duration: bool = False,
+        exclude_paths: Optional[Sequence[str]] = None,
+        order: str = "desc",
         limit: int = 30,
     ) -> List[Dict[str, object]]:
         types_set = {t.lower() for t in (media_types or []) if t} or None
+        excl = {str(p).strip() for p in (exclude_paths or ()) if str(p or "").strip()}
         out: List[Dict[str, object]] = []
         for item in self._cached_media:
+            if str(item.get("path", "")) in excl:
+                continue
             if types_set and str(item.get("kind", "")).lower() not in types_set:
                 continue
             if filename and filename.lower() not in str(item.get("filename", "")).lower():
@@ -252,6 +257,10 @@ class MockAdapter(BaseIMAdapter):
             if since_ts is not None and float(item.get("mtime_ts", 0.0)) < float(since_ts):
                 continue
             out.append(dict(item))
+        if str(order).lower() == "asc":
+            out.sort(key=lambda x: (float(x.get("mtime_ts", 0.0)), str(x.get("path", ""))))
+        else:
+            out.sort(key=lambda x: (-float(x.get("mtime_ts", 0.0)), str(x.get("path", ""))))
         return out[: max(1, int(limit))]
 
     def wait_for_cached_media(
@@ -268,9 +277,13 @@ class MockAdapter(BaseIMAdapter):
         poll_interval: float = 0.5,
         stable_seconds: float = 0.6,
         copy_to_dir: Optional[str] = None,
+        exclude_paths: Optional[Sequence[str]] = None,
+        max_items: int = 1,
+        settle_window_seconds: float = 0.0,
     ) -> Dict[str, object]:
         import time as _t
 
+        target_max = max(1, min(50, int(max_items or 1)))
         deadline = _t.perf_counter() + max(0.0, min(5.0, float(wait_seconds)))
         while True:
             hits = self.find_cached_media(
@@ -280,17 +293,31 @@ class MockAdapter(BaseIMAdapter):
                 min_size=min_size,
                 since_ts=since_ts,
                 include_duration=True,
-                limit=10,
+                exclude_paths=exclude_paths,
+                order="asc",
+                limit=max(20, target_max * 2),
             )
+            matched: List[Dict[str, object]] = []
             for h in hits:
                 if duration_seconds is not None and duration_seconds > 0:
                     d = h.get("duration_seconds")
                     if d is None or abs(float(d) - float(duration_seconds)) > float(duration_tolerance):
                         continue
-                return {"found": True, "timed_out": False, "media": h}
+                matched.append(h)
+            if matched:
+                batch = matched[:target_max]
+                return {
+                    "found": True,
+                    "timed_out": False,
+                    "count": len(batch),
+                    "media": batch[0],
+                    "items": batch,
+                    "inflight_count": 0,
+                    "remaining_ready_count": max(0, len(matched) - len(batch)),
+                }
             rem = deadline - _t.perf_counter()
             if rem <= 0:
-                return {"found": False, "timed_out": True, "media": None}
+                return {"found": False, "timed_out": True, "count": 0, "media": None, "items": [], "inflight_count": 0, "remaining_ready_count": 0}
             _t.sleep(min(max(0.02, float(poll_interval)), rem))
 
     def get_draft(self, target: Optional[str] = None) -> str:

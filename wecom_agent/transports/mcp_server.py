@@ -101,7 +101,7 @@ class MCPStdioServer:
                 req_timeout = max(
                     30.0,
                     float(arguments.get("timeout_seconds", 0) or 0) + 10.0,
-                    float(arguments.get("wait_seconds", 0) or 0) + 15.0,
+                    float(arguments.get("wait_seconds", 0) or 0) + float(arguments.get("settle_window_seconds", 0) or 0) + 15.0,
                     float(arguments.get("idle_timeout_seconds", 0) or 0) + 15.0,
                 )
                 with urllib.request.urlopen(req, timeout=req_timeout) as resp:
@@ -139,6 +139,14 @@ class MCPStdioServer:
                     "protocolVersion": params.get("protocolVersion", "2024-11-05"),
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": "wecom-agent", "version": __version__},
+                    "instructions": (
+                        "WeCom Agent zero-focus operating rules: "
+                        "(1) For continuous or burst multi-video/media monitoring (even rapid back-to-back sends or muted background chats), "
+                        "first snapshot `cursor_seq = wecom_list_cached_media().latest_cursor_seq` (or `since_seq = wecom_poll_events().current_seq`), "
+                        "then loop `wecom_wait_cached_media(media_types=['video'], cursor_seq=..., max_items=20, settle_window_seconds=1.0)` "
+                        "or `wecom_poll_events(since_seq=..., event_types=['media.ready','message.created'], wait_seconds=30)` and advance using `next_cursor_seq`/`next_seq` — NEVER advance using wall-clock timestamps. "
+                        "(2) To extract multiple videos/files from one chat (including same-duration bursts or forwarded bundles), call `wecom_extract_media_batch` instead of looping `wecom_extract_media`."
+                    ),
                 },
             }
 

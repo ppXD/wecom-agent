@@ -3,8 +3,10 @@ description: Operate local WeCom (企业微信) safely via wecom-agent MCP tools
 alwaysApply: false
 ---
 
-Use the `wecom-agent` MCP server (48 generic IM actions) to read sessions, search local Shadow history, filter/extract media, poll events, draft messages, and send replies safely.
+Use the `wecom-agent` MCP server (53 generic IM actions) to read sessions, search local Shadow history, monitor burst/multi-video arrivals, filter/batch-extract media, poll real-time events (`media.ready` / `message.created`), draft messages, and send replies safely.
 
 - Prefer `wecom_search_history` / `wecom_filter_messages` before switching chats.
+- For rapid/burst multi-video monitoring, snapshot `latest_cursor_seq` via `wecom_list_cached_media` and loop `wecom_wait_cached_media(cursor_seq=..., max_items=20, settle_window_seconds=1.0)` or `wecom_poll_events(event_types=["media.ready"])`.
+- For multiple videos/files inside one chat, call `wecom_extract_media_batch` (1-to-1 non-colliding extraction) instead of looping `wecom_extract_media`.
 - Verify exact chat names via `wecom_list_sessions` before sending.
 - Prefer `wecom_set_draft` or `dry_run: true` unless the user explicitly instructs sending.
