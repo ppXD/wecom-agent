@@ -759,9 +759,10 @@ class CommandBus:
 
         while True:
             if watcher is not None:
+                scan_since = since_ts if since_ts is not None else (0.0 if cursor_seq is None else None)
                 scan_res = watcher.scan_once(
                     media_types=kind_list,
-                    since_ts=since_ts if (cursor_seq is None and since_ts is not None) else None,
+                    since_ts=scan_since,
                     stable_seconds=stable_s if wait_s > 0 else 0.0,
                     emit_events=True,
                     limit=120,
@@ -769,15 +770,27 @@ class CommandBus:
                 inflight_cnt = int(scan_res.get("inflight_count") or 0)
 
             if self.shadow is not None and watcher is not None:
-                candidates = self.shadow.list_media_ledger(
-                    cursor_seq=cursor_seq or 0,
-                    media_types=kind_list,
-                    since_ts=since_ts if cursor_seq is None else since_ts,
-                    exclude_paths=excl_paths,
-                    order="asc",
-                    only_existing=(not is_mock),
-                    limit=120,
-                )
+                if cursor_seq and int(cursor_seq) > 0:
+                    candidates = self.shadow.list_media_ledger(
+                        cursor_seq=int(cursor_seq),
+                        media_types=kind_list,
+                        since_ts=since_ts,
+                        exclude_paths=excl_paths,
+                        order="asc",
+                        only_existing=(not is_mock),
+                        limit=120,
+                    )
+                else:
+                    candidates = self.shadow.list_media_ledger(
+                        cursor_seq=0,
+                        media_types=kind_list,
+                        since_ts=since_ts,
+                        exclude_paths=excl_paths,
+                        order="desc",
+                        only_existing=(not is_mock),
+                        limit=200,
+                    )
+                    candidates.sort(key=lambda c: (float(c.get("mtime_ts") or 0.0), int(c.get("cursor_seq") or 0)))
             else:
                 raw_cands = list(
                     self.adapter.find_cached_media(

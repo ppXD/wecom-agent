@@ -885,6 +885,25 @@ class TestMultiVideoAndBurstGenericActions(unittest.TestCase):
         self.assertEqual(len(names), 53)
         self.assertIn("wecom_extract_media_batch", names)
 
+    def test_bijective_matching_prefers_recent_files_in_historical_pool(self) -> None:
+        from wecom_agent.adapters.wecom_mac.local_index import match_media_bijective
+
+        # Multi-hour historical cache pool: recent videos must win over stale equal-duration files
+        cands = [
+            {"kind": "video", "path": f"/cache/old_{k}.mov", "duration_seconds": 77.5 if k == 2 else 30.0 + k, "mtime_ts": 1000.0 + k}
+            for k in range(20)
+        ] + [
+            {"kind": "video", "path": "/cache/recent_v1.mov", "duration_seconds": 77.3, "mtime_ts": 9001.0},
+            {"kind": "video", "path": "/cache/recent_v2.mov", "duration_seconds": 602.9, "mtime_ts": 9002.0},
+        ]
+        specs = [
+            {"kind": "video", "duration_seconds": 77.0},
+            {"kind": "video", "duration_seconds": 602.0},
+        ]
+        matched = match_media_bijective(specs, cands, duration_tolerance=3.5)
+        self.assertEqual(matched[0]["path"], "/cache/recent_v1.mov")
+        self.assertEqual(matched[1]["path"], "/cache/recent_v2.mov")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -151,6 +151,12 @@ def match_media_bijective(
     if n == 0 or m == 0:
         return {}
 
+    # Determine whether candidates span a long historical cache (>30 min) vs a tight burst window
+    mtimes = [float(c.get("mtime_ts") or 0.0) for c in candidates if float(c.get("mtime_ts") or 0.0) > 0]
+    max_mtime = max(mtimes) if mtimes else 0.0
+    min_mtime = min(mtimes) if mtimes else 0.0
+    is_historical_pool = (max_mtime - min_mtime) > 1800.0
+
     # Build compatibility matrix: adj[i] = list of (cost, j) sorted by cost
     adj: List[List[Tuple[float, int]]] = []
     for i, spec in enumerate(message_specs):
@@ -165,7 +171,13 @@ def match_media_bijective(
                 # Allow video files sent as file cards if extension is video
                 if not (s_kind == "file" and s_fname and s_fname == str(cand.get("filename") or "").lower()):
                     continue
-            order_drift = abs(i - j) * 0.15
+            if is_historical_pool:
+                c_mt = float(cand.get("mtime_ts") or 0.0)
+                age_hours = max(0.0, (max_mtime - c_mt) / 3600.0) if (max_mtime > 0 and c_mt > 0) else 0.0
+                expected_j = (m - n + i) if m >= n else i
+                order_drift = min(20.0, age_hours * 0.5) + min(2.0, abs(expected_j - j) * 0.05)
+            else:
+                order_drift = abs(i - j) * 0.15
             if s_kind == "file" and s_fname:
                 c_fname = str(cand.get("filename") or "").strip().lower()
                 if c_fname != s_fname:
@@ -719,11 +731,11 @@ class WeComPlaintextIndex:
                 abs_path = (self.documents_root / rel_path).resolve()
                 _append_candidate(abs_path, rel_path, str(r["md5"] or ""), int(r["size"] or 0))
 
+        results.sort(key=lambda x: (-float(x.get("mtime_ts") or 0.0), -int(x.get("size_bytes") or 0)))
+        top = results[: max(1, int(limit))]
         if str(order).lower() == "asc":
-            results.sort(key=lambda x: (float(x.get("mtime_ts") or 0.0), str(x.get("path") or "")))
-        else:
-            results.sort(key=lambda x: (-float(x.get("mtime_ts") or 0.0), -int(x.get("size_bytes") or 0)))
-        return results[: max(1, int(limit))]
+            top.sort(key=lambda x: (float(x.get("mtime_ts") or 0.0), str(x.get("path") or "")))
+        return top
 
     def resolve_recent_video(
         self,
