@@ -24,12 +24,15 @@ def is_timestamp_text(text: str) -> bool:
     s = text.strip()
     if not s or len(s) > 32:
         return False
+    m_time = _RE_TIME_ONLY.match(s)
+    if m_time:
+        hh, mm = int(m_time.group(1)), int(m_time.group(2))
+        return 0 <= hh <= 23 and 0 <= mm <= 59
     return bool(
         _RE_FULL_DATE.search(s)
         or _RE_MONTH_DAY.search(s)
         or _RE_WEEKDAY.search(s)
         or _RE_REL_DAY.match(s)
-        or _RE_TIME_ONLY.match(s)
         or _RE_SLASH_DATE.fullmatch(s)
     )
 
@@ -91,6 +94,8 @@ def parse_wecom_timestamp(text: str, now: Optional[datetime] = None) -> Optional
         hh, mm = int(m.group(1)), int(m.group(2))
         if ("下午" in s or "晚上" in s) and hh < 12:
             hh += 12
+        if not (0 <= hh <= 23 and 0 <= mm <= 59):
+            return None
         return datetime(ref.year, ref.month, ref.day, hh, mm)
 
     m = _RE_SLASH_DATE.fullmatch(s)

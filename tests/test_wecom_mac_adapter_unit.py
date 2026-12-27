@@ -407,6 +407,58 @@ class TestWeComMacAdapterRealLogic(unittest.TestCase):
         self.assertIsNone(ad._try_extract_from_local_index("[影片 ]", "/tmp/out", since_ts=None))
         mock_idx.resolve_recent_video.assert_not_called()
 
+    def test_offscreen_long_video_duration_not_hijacked_as_timestamp(self) -> None:
+        """Offscreen >=10:00 video rows without time dividers must put '10:21' / '25:10' in duration, NOT time."""
+        from wecom_agent.core.timeparse import is_timestamp_text, parse_wecom_timestamp
+
+        self.assertFalse(is_timestamp_text("25:10"))
+        self.assertIsNone(parse_wecom_timestamp("25:10"))
+
+        fake_ax = FakeAXBackend()
+        rows = [
+            # Row 0: Previous Thursday video with explicit timestamp banner
+            _make_row(
+                [
+                    FakeAXNode("AXImage", pos=(1380.0, -500.0), size=(30.0, 30.0)),
+                    FakeAXNode("AXButton", title="Alice", pos=(1420.0, -500.0), size=(50.0, 16.0)),
+                    FakeAXNode("AXStaticText", value="星期四 3:50", pos=(0.0, 0.0), size=(0.0, 0.0)),
+                    FakeAXNode("AXImage", description="wwsecurity play action play 40", pos=(0.0, 0.0), size=(0.0, 0.0)),
+                    FakeAXNode("AXStaticText", value="02:49", pos=(0.0, 0.0), size=(0.0, 0.0)),
+                ],
+                y=-510.0,
+            ),
+            # Row 1: Offscreen 10:21 video with NO time divider and unlaid-out (0,0) coordinates!
+            _make_row(
+                [
+                    FakeAXNode("AXImage", pos=(1380.0, -300.0), size=(30.0, 30.0)),
+                    FakeAXNode("AXButton", title="Alice", pos=(1420.0, -300.0), size=(50.0, 16.0)),
+                    FakeAXNode("AXImage", description="wwsecurity play action play 40", pos=(0.0, 0.0), size=(0.0, 0.0)),
+                    FakeAXNode("AXStaticText", value="10:21", pos=(0.0, 0.0), size=(0.0, 0.0)),
+                ],
+                y=-310.0,
+            ),
+            # Row 2: Offscreen 25:10 video with NO time divider
+            _make_row(
+                [
+                    FakeAXNode("AXImage", pos=(1380.0, -100.0), size=(30.0, 30.0)),
+                    FakeAXNode("AXButton", title="Alice", pos=(1420.0, -100.0), size=(50.0, 16.0)),
+                    FakeAXNode("AXImage", description="wwsecurity play action play 40", pos=(0.0, 0.0), size=(0.0, 0.0)),
+                    FakeAXNode("AXStaticText", value="25:10", pos=(0.0, 0.0), size=(0.0, 0.0)),
+                ],
+                y=-110.0,
+            ),
+        ]
+        ad, _ = _make_adapter(fake_ax, rows, chat_title="管理測試群", is_group=True)
+        with mock.patch("wecom_agent.adapters.wecom_mac.adapter.ax", fake_ax):
+            msgs = ad.get_messages(limit=0)
+        self.assertEqual(len(msgs), 3)
+        self.assertEqual(msgs[0].time, "星期四 3:50")
+        self.assertEqual(msgs[0].content, "[影片 02:49]")
+        self.assertEqual(msgs[1].time, "")
+        self.assertEqual(msgs[1].content, "[影片 10:21]")
+        self.assertEqual(msgs[2].time, "")
+        self.assertEqual(msgs[2].content, "[影片 25:10]")
+
 
 if __name__ == "__main__":
     unittest.main()

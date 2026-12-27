@@ -136,14 +136,20 @@ def match_media_bijective(
     message_specs: Sequence[Dict[str, Any]],
     candidates: Sequence[Dict[str, Any]],
     *,
-    duration_tolerance: float = 3.0,
+    duration_tolerance: float = 1.5,
+    causal_skew_seconds: Optional[float] = 120.0,
+    preferred_since_ts: Optional[float] = None,
 ) -> Dict[int, Dict[str, Any]]:
     """Compute a 1-to-1 non-colliding assignment from chronological message specs to FIFO cached media files.
 
     Each message spec may carry `{"kind": "video"|"image"|"audio"|"file", "duration_seconds": float|None,
-    "filename": str|None, "approx_size_bytes": int|None}`.
+    "filename": str|None, "approx_size_bytes": int|None, "msg_ts": float|None}`.
     Each cached file in `candidates` (ordered oldest-first) can be assigned to AT MOST ONE message.
-    Maximizes matched count first, then minimizes total `(duration/size error + chronological order drift)`.
+    When `msg_ts` and `causal_skew_seconds >= 0` are provided, media files cached strictly before
+    `msg_ts - causal_skew_seconds` are rejected (a media file cannot be downloaded before the message was sent).
+    When `preferred_since_ts` is provided (e.g. just before switching to the target chat), freshly downloaded
+    files (`mtime_ts >= preferred_since_ts`) receive a strong provenance advantage over older pre-existing files.
+    Maximizes matched count first, then minimizes total `(duration/size error + provenance + chronological drift)`.
     Returns `{spec_index: matched_candidate_dict}`.
     """
     n = len(message_specs)
@@ -156,6 +162,9 @@ def match_media_bijective(
     max_mtime = max(mtimes) if mtimes else 0.0
     min_mtime = min(mtimes) if mtimes else 0.0
     is_historical_pool = (max_mtime - min_mtime) > 1800.0
+    use_causal_floor = causal_skew_seconds is not None and float(causal_skew_seconds) >= 0.0
+    eff_skew = float(causal_skew_seconds) if use_causal_floor else 0.0
+    eff_pref_ts = float(preferred_since_ts) if (preferred_since_ts is not None and float(preferred_since_ts) > 0.0) else 0.0
 
     # Build compatibility matrix: adj[i] = list of (cost, j) sorted by cost
     adj: List[List[Tuple[float, int]]] = []
@@ -164,6 +173,7 @@ def match_media_bijective(
         s_dur = spec.get("duration_seconds")
         s_fname = str(spec.get("filename") or "").strip().lower()
         s_size = spec.get("approx_size_bytes")
+        s_msg_ts = float(spec.get("msg_ts") or 0.0)
         edges: List[Tuple[float, int]] = []
         for j, cand in enumerate(candidates):
             c_kind = str(cand.get("kind") or "").strip().lower()
@@ -171,13 +181,25 @@ def match_media_bijective(
                 # Allow video files sent as file cards if extension is video
                 if not (s_kind == "file" and s_fname and s_fname == str(cand.get("filename") or "").lower()):
                     continue
+            c_mt = float(cand.get("mtime_ts") or 0.0)
+            # Physical causality guard: received media cannot have been cached before the message was sent
+            if use_causal_floor and s_msg_ts > 0.0 and c_mt > 0.0 and s_kind in ("video", "image", "audio"):
+                if c_mt < (s_msg_ts - eff_skew):
+                    continue
+            prov_penalty = 18.0 if (eff_pref_ts > 0.0 and c_mt > 0.0 and c_mt < eff_pref_ts) else 0.0
             if is_historical_pool:
-                c_mt = float(cand.get("mtime_ts") or 0.0)
-                age_hours = max(0.0, (max_mtime - c_mt) / 3600.0) if (max_mtime > 0 and c_mt > 0) else 0.0
+                if eff_pref_ts > 0.0 and c_mt >= eff_pref_ts:
+                    # Freshly downloaded after switching to this chat -> zero age penalty
+                    age_hours = 0.0
+                elif s_msg_ts > 0.0 and c_mt > 0.0 and eff_pref_ts > 0.0 and c_mt < eff_pref_ts:
+                    # Pre-existing cache hit: prefer files cached closest AFTER the message was sent
+                    age_hours = max(0.0, (c_mt - s_msg_ts) / 3600.0)
+                else:
+                    age_hours = max(0.0, (max_mtime - c_mt) / 3600.0) if (max_mtime > 0 and c_mt > 0) else 0.0
                 expected_j = (m - n + i) if m >= n else i
-                order_drift = min(20.0, age_hours * 0.5) + min(2.0, abs(expected_j - j) * 0.05)
+                order_drift = min(20.0, age_hours * 0.5) + min(2.0, abs(expected_j - j) * 0.05) + prov_penalty
             else:
-                order_drift = abs(i - j) * 0.15
+                order_drift = abs(i - j) * 0.15 + prov_penalty
             if s_kind == "file" and s_fname:
                 c_fname = str(cand.get("filename") or "").strip().lower()
                 if c_fname != s_fname:

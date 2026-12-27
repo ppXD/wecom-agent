@@ -904,6 +904,133 @@ class TestMultiVideoAndBurstGenericActions(unittest.TestCase):
         self.assertEqual(matched[0]["path"], "/cache/recent_v1.mov")
         self.assertEqual(matched[1]["path"], "/cache/recent_v2.mov")
 
+    def test_bijective_matching_enforces_causal_msg_ts_and_preferred_since_ts(self) -> None:
+        from wecom_agent.adapters.wecom_mac.local_index import match_media_bijective
+
+        # Stale video cached hours BEFORE the message was sent must be strictly rejected
+        msg_ts = 1_798_300_000.0
+        stale_cands = [
+            {"kind": "video", "path": "/cache/other_chat_hours_earlier.mov", "duration_seconds": 40.3, "mtime_ts": msg_ts - 36000.0},
+            {"kind": "video", "path": "/cache/other_chat_earlier.mov", "duration_seconds": 62.2, "mtime_ts": msg_ts - 18000.0},
+        ]
+        specs = [
+            {"kind": "video", "duration_seconds": 64.0, "msg_ts": msg_ts},
+            {"kind": "video", "duration_seconds": 39.0, "msg_ts": msg_ts},
+        ]
+        self.assertEqual(match_media_bijective(specs, stale_cands, duration_tolerance=3.5), {})
+
+        # When both a pre-switch causal candidate and a post-switch fresh download exist, post-switch wins
+        open_ts = msg_ts + 7200.0
+        mixed_cands = [
+            {"kind": "video", "path": "/cache/other_chat_same_night.mov", "duration_seconds": 39.0, "mtime_ts": msg_ts + 60.0},
+            {"kind": "video", "path": "/cache/fresh_post_switch.mov", "duration_seconds": 39.4, "mtime_ts": open_ts + 2.0},
+        ]
+        matched = match_media_bijective(
+            [{"kind": "video", "duration_seconds": 39.0, "msg_ts": msg_ts}],
+            mixed_cands,
+            duration_tolerance=1.5,
+            preferred_since_ts=open_ts,
+        )
+        self.assertEqual(matched[0]["path"], "/cache/fresh_post_switch.mov")
+
+        # When both candidates predate open_ts (user already opened chat earlier), prefer the one cached right after msg_ts
+        pre_only_cands = [
+            {"kind": "video", "path": "/cache/opened_right_after_msg.mov", "duration_seconds": 39.0, "mtime_ts": msg_ts + 60.0},
+            {"kind": "video", "path": "/cache/other_chat_hours_later.mov", "duration_seconds": 39.0, "mtime_ts": msg_ts + 18000.0},
+        ]
+        matched_pre = match_media_bijective(
+            [{"kind": "video", "duration_seconds": 39.0, "msg_ts": msg_ts}],
+            pre_only_cands,
+            duration_tolerance=1.5,
+            preferred_since_ts=msg_ts + 21600.0,
+        )
+        self.assertEqual(matched_pre[0]["path"], "/cache/opened_right_after_msg.mov")
+
+    def test_extract_media_batch_waits_for_inflight_and_rejects_pre_message_stale_cache(self) -> None:
+        """Stale pre-message videos from other chats must never hijack a batch while real downloads finish."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "docs"
+            out_dir = Path(tmp) / "extracted"
+            prof_dir = _build_synthetic_wecom_docs(root)
+            idx = WeComPlaintextIndex(documents_root=root)
+
+            vid_base = prof_dir / "Caches" / "Videos" / "2026-12"
+            now_dt = datetime.now()
+            msg_dt = (now_dt - timedelta(minutes=15)).replace(second=0, microsecond=0)
+            msg_time_str = msg_dt.strftime("%H:%M")
+
+            # Stale video cached 3 hours BEFORE the message was sent (similar duration)
+            stale_dir = vid_base / "stale1"
+            stale_dir.mkdir(parents=True, exist_ok=True)
+            stale_p = stale_dir / "other_chat_40s.mov"
+            stale_p.write_bytes(_make_minimal_mp4(40.3))
+            stale_mt = msg_dt.timestamp() - 10800.0
+            os.utime(stale_p, (stale_mt, stale_mt))
+
+            # Another chat's video cached AFTER msg_dt but BEFORE we opened this chat
+            pre_open_dir = vid_base / "preopen1"
+            pre_open_dir.mkdir(parents=True, exist_ok=True)
+            pre_open_p = pre_open_dir / "other_chat_same_dur.mov"
+            pre_open_p.write_bytes(_make_minimal_mp4(39.0) + b"\x11" * 1024)
+            pre_open_mt = msg_dt.timestamp() + 30.0
+            os.utime(pre_open_p, (pre_open_mt, pre_open_mt))
+
+            class RaceChatAdapter(MockAdapter):
+                @property
+                def adapter_id(self) -> str:
+                    return "wecom_mac"
+
+                def find_cached_media(self, **kwargs: Any) -> List[Dict[str, Any]]:
+                    return idx.find_cached_media(**kwargs)
+
+            ad = RaceChatAdapter()
+            ad._sessions.append(ChatSession(index=len(ad._sessions), name="目標群組", preview="[影片]", time=msg_time_str))
+            ad._messages["目標群組"] = [
+                ChatMessage(index=10, msg_type="video", content="[影片 01:04]", sender="Alice", time=msg_time_str, is_self=False),
+                ChatMessage(index=11, msg_type="video", content="[影片 00:39]", sender="Alice", time="", is_self=False),
+            ]
+
+            bus = CommandBus(ad)
+            bus.enable_shadow(db_path=Path(tmp) / "shadow.db", start_syncer=False)
+            try:
+                open_ts = time.time() - 0.1
+
+                def finish_real_downloads() -> None:
+                    time.sleep(0.18)
+                    d1 = vid_base / "real1"
+                    d2 = vid_base / "real2"
+                    d1.mkdir(parents=True, exist_ok=True)
+                    d2.mkdir(parents=True, exist_ok=True)
+                    (d1 / "real_64s.mov").write_bytes(_make_minimal_mp4(63.96) + b"\x22" * 2048)
+                    (d2 / "real_39s.mov").write_bytes(_make_minimal_mp4(39.0) + b"\x33" * 2048)
+
+                t = threading.Thread(target=finish_real_downloads, daemon=True)
+                t.start()
+
+                res = bus.execute(
+                    "message.media.extract_batch",
+                    {
+                        "target": "目標群組",
+                        "msg_indices": [10, 11],
+                        "msg_types": ["video"],
+                        "preferred_since_ts": open_ts,
+                        "wait_seconds": 2.5,
+                        "settle_seconds": 0.6,
+                        "poll_interval": 0.05,
+                        "stable_seconds": 0.08,
+                        "duration_tolerance": 1.2,
+                        "allow_ui_fallback": False,
+                        "out_dir": str(out_dir),
+                    },
+                )
+                t.join(timeout=2.0)
+                self.assertTrue(res["ok"])
+                by_row = {it["msg_index"]: it for it in res["data"]["items"]}
+                self.assertEqual(Path(by_row[10]["media"]["source_path"]).name, "real_64s.mov")
+                self.assertEqual(Path(by_row[11]["media"]["source_path"]).name, "real_39s.mov")
+            finally:
+                bus.close_shadow()
+
 
 if __name__ == "__main__":
     unittest.main()

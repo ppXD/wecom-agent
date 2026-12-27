@@ -627,12 +627,14 @@ class CommandBus:
         cache scanning, stability waiting, and bijective matching run completely lock-free.
         """
         import re as _re
+        from datetime import datetime as _datetime
         from ..adapters.wecom_mac.local_index import (
             has_valid_media_magic,
             match_media_bijective,
             parse_bubble_duration_seconds,
             parse_human_size_bytes,
         )
+        from .timeparse import parse_wecom_timestamp
 
         target = str(p.get("target") or "").strip() or None
         raw_indices = p.get("msg_indices")
@@ -642,11 +644,15 @@ class CommandBus:
         msg_types_set = {str(x).strip().lower() for x in raw_types if str(x).strip()} if isinstance(raw_types, list) and raw_types else {"video", "file", "image", "voice"}
         expand_forward = bool(p.get("expand_forward", True))
         since_ts = float(p["since_ts"]) if p.get("since_ts") is not None else None
+        pref_since_ts = float(p["preferred_since_ts"]) if p.get("preferred_since_ts") is not None else None
+        causal_skew_raw = p.get("causal_skew_seconds", 120.0)
+        causal_skew_s: Optional[float] = float(causal_skew_raw) if causal_skew_raw is not None else None
         cursor_seq = int(p["cursor_seq"]) if p.get("cursor_seq") is not None else None
         wait_s = max(0.0, min(60.0, float(p.get("wait_seconds", 0.0) or 0.0)))
+        settle_s = max(0.0, min(wait_s, float(p.get("settle_seconds", 0.0) or 0.0)))
         poll_s = max(0.05, min(5.0, float(p.get("poll_interval", 0.4) or 0.4)))
         stable_s = max(0.0, min(5.0, float(p.get("stable_seconds", 0.6) or 0.6)))
-        dur_tol = max(0.5, min(30.0, float(p.get("duration_tolerance", 3.0) or 3.0)))
+        dur_tol = max(0.5, min(30.0, float(p.get("duration_tolerance", 1.5) or 1.5)))
         allow_ui_fallback = bool(p.get("allow_ui_fallback", False))
         restore_chat = bool(p.get("restore_chat", True))
         freshness = str(p.get("freshness", "auto") or "auto").lower()
@@ -659,6 +665,8 @@ class CommandBus:
         if self._can_serve_shadow_lockfree("message.list", list_params):
             msg_data, _ = self._handlers["message.list"](list_params)
         else:
+            if pref_since_ts is None and freshness == "live":
+                pref_since_ts = time.time() - 1.0
             with self._exec_lock:
                 orig_chat = ""
                 if restore_chat and target:
@@ -678,6 +686,20 @@ class CommandBus:
         chat_name = str(msg_data.get("chat") or target or "")
         raw_msgs = list(msg_data.get("messages") or [])
         by_idx = {int(m.get("index", -1)): m for m in raw_msgs}
+
+        # Propagate WeCom cluster timestamps forward across consecutive undated bubbles
+        now_local = _datetime.now()
+        running_msg_ts: Optional[float] = None
+        msg_ts_by_idx: Dict[int, float] = {}
+        for m in raw_msgs:
+            idx_m = int(m.get("index", -1))
+            t_raw = str(m.get("time") or "").strip()
+            if t_raw:
+                dt_m = parse_wecom_timestamp(t_raw, now=now_local)
+                if dt_m is not None:
+                    running_msg_ts = dt_m.timestamp()
+            if running_msg_ts is not None and idx_m >= 0:
+                msg_ts_by_idx[idx_m] = running_msg_ts
 
         selected_msgs: List[Dict[str, Any]] = []
         if msg_indices is not None:
@@ -716,6 +738,7 @@ class CommandBus:
                 "duration_seconds": None,
                 "filename": None,
                 "approx_size_bytes": None,
+                "msg_ts": msg_ts_by_idx.get(idx),
             }
             if mtype == "video" or _re.search(r"\[(?:影片|视频|Video)\b", content, _re.IGNORECASE):
                 spec["kind"] = "video"
@@ -748,10 +771,24 @@ class CommandBus:
         non_fwd_indices = [i for i, s in enumerate(spec_entries) if not s["is_forward"] and s["kind"]]
         non_fwd_specs = [spec_entries[i] for i in non_fwd_indices]
 
+        # Derive a safe causal lower bound from message timestamps when caller did not specify `since_ts`
+        eff_since_ts = since_ts
+        if (
+            eff_since_ts is None
+            and causal_skew_s is not None
+            and causal_skew_s >= 0.0
+            and non_fwd_specs
+            and all(s.get("msg_ts") is not None and s.get("kind") in ("video", "image", "audio") for s in non_fwd_specs)
+        ):
+            min_msg_ts = min(float(s["msg_ts"]) for s in non_fwd_specs)
+            if min_msg_ts <= time.time() + 300.0:
+                eff_since_ts = max(0.0, min_msg_ts - causal_skew_s)
+
         # 3. Lock-free disk candidate collection + bijective 1-to-1 matching (optionally waiting for burst downloads)
         watcher = self._get_media_watcher()
         is_mock = str(getattr(self.adapter, "adapter_id", "")) == "mock"
-        deadline = time.perf_counter() + wait_s
+        loop_start = time.perf_counter()
+        deadline = loop_start + wait_s
         candidates: List[Dict[str, Any]] = []
         matched_map: Dict[int, Dict[str, Any]] = {}
         inflight_cnt = 0
@@ -759,7 +796,7 @@ class CommandBus:
 
         while True:
             if watcher is not None:
-                scan_since = since_ts if since_ts is not None else (0.0 if cursor_seq is None else None)
+                scan_since = eff_since_ts if eff_since_ts is not None else (0.0 if cursor_seq is None else None)
                 scan_res = watcher.scan_once(
                     media_types=kind_list,
                     since_ts=scan_since,
@@ -774,7 +811,7 @@ class CommandBus:
                     candidates = self.shadow.list_media_ledger(
                         cursor_seq=int(cursor_seq),
                         media_types=kind_list,
-                        since_ts=since_ts,
+                        since_ts=eff_since_ts,
                         exclude_paths=excl_paths,
                         order="asc",
                         only_existing=(not is_mock),
@@ -784,7 +821,7 @@ class CommandBus:
                     candidates = self.shadow.list_media_ledger(
                         cursor_seq=0,
                         media_types=kind_list,
-                        since_ts=since_ts,
+                        since_ts=eff_since_ts,
                         exclude_paths=excl_paths,
                         order="desc",
                         only_existing=(not is_mock),
@@ -795,7 +832,7 @@ class CommandBus:
                 raw_cands = list(
                     self.adapter.find_cached_media(
                         media_types=kind_list,
-                        since_ts=since_ts,
+                        since_ts=eff_since_ts,
                         include_duration=True,
                         exclude_paths=excl_paths,
                         order="asc",
@@ -811,12 +848,28 @@ class CommandBus:
                         continue
                     candidates.append(dict(c))
 
-            matched_map = match_media_bijective(non_fwd_specs, candidates, duration_tolerance=dur_tol)
+            matched_map = match_media_bijective(
+                non_fwd_specs,
+                candidates,
+                duration_tolerance=dur_tol,
+                causal_skew_seconds=causal_skew_s,
+                preferred_since_ts=pref_since_ts,
+            )
             all_non_fwd_matched = len(matched_map) >= len(non_fwd_specs)
             has_forward_specs = any(s["is_forward"] for s in spec_entries)
             forward_satisfied = (not has_forward_specs) or (len(candidates) > len(matched_map) and inflight_cnt == 0)
+            inflight_satisfied = (inflight_cnt == 0) or (wait_s <= 0.0)
+            all_matches_fresh = (
+                pref_since_ts is None
+                or all(float(c.get("mtime_ts") or 0.0) >= pref_since_ts for c in matched_map.values())
+            )
+            settle_satisfied = (
+                all_matches_fresh
+                or settle_s <= 0.0
+                or (time.perf_counter() - loop_start) >= settle_s
+            )
             rem = deadline - time.perf_counter()
-            if (all_non_fwd_matched and forward_satisfied) or rem <= 0:
+            if (all_non_fwd_matched and forward_satisfied and inflight_satisfied and settle_satisfied) or rem <= 0:
                 break
             time.sleep(min(poll_s, rem))
 

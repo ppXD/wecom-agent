@@ -1362,7 +1362,10 @@ class WeComMacAdapter(BaseIMAdapter):
                         dur_candidates = [t for t in non_ts_texts if _dur_re.match(t)]
                         if not dur_candidates and len(ts_candidates) >= 2 and _dur_re.match(ts_candidates[-1]):
                             dur_candidates = [ts_candidates[-1]]
-                        elif not dur_candidates and len(ts_candidates) == 1 and re.match(r"^0\d:\d{2}$", ts_candidates[0]):
+                        elif not dur_candidates and len(ts_candidates) == 1 and _dur_re.match(ts_candidates[0]):
+                            # Every WeCom video bubble has a duration badge (`MM:SS` / `HH:MM:SS`).
+                            # On offscreen rows with no time divider, a lone `10:21` / `00:03` text is
+                            # the video duration badge, NEVER a "today HH:MM" chat timestamp!
                             dur_candidates = [ts_candidates[0]]
                             ts = ""
                         dur = dur_candidates[-1] if dur_candidates else (non_ts_texts[-1] if non_ts_texts else "")
